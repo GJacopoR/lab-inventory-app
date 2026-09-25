@@ -82,6 +82,11 @@ OCR processing lives in `src/util/ocr.ts` (using Tesseract.js). The flow:
 | `recipePreparations` | `src/domain/recipeTypes.ts` | Preparation records for label printing |
 | `documents` | `src/domain/documentTypes.ts` | OCR metadata (binaries stored separately) |
 
+**Table classification:**
+- **Total live Dexie tables**: 13
+- **Backup-exported tables** (11): `users`, `suppliers`, `products`, `inventoryItems`, `inventoryLots`, `inventoryMovements`, `recipes`, `recipeIngredients`, `productionBatches`, `recipePreparations`, `documents`
+- **Legacy tables excluded from backup** (2): `lots`, `movements`
+
 ## Backup/Restore
 
 - All 11 active entity tables exported via `backupRepository.ts`

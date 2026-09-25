@@ -40,3 +40,12 @@ Metadata: `version` ('1.0'), `exportedAt` (ISO timestamp).
 2. Store backup files securely
 3. Restore via Settings → Ripristina dati
 4. Verify Dashboard and Recipes load after restore
+
+## Future Direction
+
+The current backup/restore mechanism described in this file reflects the per-device local-first model. Once the centralized data backend is implemented, this mechanism is expected to change significantly.
+
+Related Architecture Decision Records:
+- [ADR 007: Centralized Data Backend](../decisions/007-centralized-data-backend.md)
+- [ADR 008: Sync Conflict Resolution](../decisions/008-sync-conflict-resolution.md)
+- [ADR 009: Data Migration Strategy](../decisions/009-data-migration-strategy.md)

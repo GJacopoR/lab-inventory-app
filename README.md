@@ -29,10 +29,21 @@ npm run quality      # Run all: typecheck + test + verify:pwa
 ## Build & Deploy
 
 ```bash
-npm run build      # Build to /dist
-GITHUB_PAGES=true npm run build  # Build with /lab-inventory-app/ base path
-npm run deploy     # Deploy to GitHub Pages (gh-pages branch)
+npm run build        # Local build (base path: /)
+npm run build:pages  # GitHub Pages build (base path: /lab-inventory-app/)
+npm run deploy       # Deploy to GitHub Pages — runs predeploy → build:pages → gh-pages -d dist
 ```
+
+**Canonical deployment sequence:**
+```bash
+npm run quality
+npm run deploy
+```
+
+`npm run deploy` automatically invokes:
+1. `predeploy` → `npm run build:pages`
+2. `build:pages` → `GITHUB_PAGES=true npm run build` (sets base path to `/lab-inventory-app/`)
+3. `gh-pages -d dist` (publishes `dist/` to `gh-pages` branch)
 
 ## Features
 

@@ -42,3 +42,12 @@ For exhaustive checks, see `MANUAL_CHECKLIST.md`.
 | Offline not working | Verify NavigationRoute in /dist/sw.js; check network tab for uncached requests |
 
 See `docs/pwa-and-deploy.md` for PWA configuration details.
+
+## Future Direction
+
+The current manual smoke-test steps reflect the per-device local-first model and will need revision once the centralized data backend and sync mechanism are implemented.
+
+Related Architecture Decision Records:
+- [ADR 007: Centralized Data Backend](../decisions/007-centralized-data-backend.md)
+- [ADR 008: Sync Conflict Resolution](../decisions/008-sync-conflict-resolution.md)
+- [ADR 009: Data Migration Strategy](../decisions/009-data-migration-strategy.md)
