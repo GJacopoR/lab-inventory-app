@@ -66,6 +66,9 @@ backend/.venv/
 backend/**/__pycache__/
 backend/.pytest_cache/
 
+# --- Local test backend port ---
+.test-backend-port
+
 # --- Temporary test env files ---
 test_env.js
 test_env2.js
