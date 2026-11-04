@@ -1,0 +1,93 @@
+"""Application configuration via Pydantic Settings."""
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from typing import Optional, List, Union
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Database
+    database_url: str = Field(
+        default="postgresql+asyncpg://postgres:postgres@localhost:5432/inventory",
+        description="PostgreSQL connection URL",
+    )
+
+    # JWT
+    jwt_secret: str = Field(
+        default="",
+        description="Secret key for JWT signing (required in production)",
+    )
+    jwt_algorithm: str = Field(default="HS256", description="JWT algorithm")
+    access_token_expire_minutes: int = Field(default=15, description="Access token lifetime in minutes")
+    refresh_token_expire_days: int = Field(default=7, description="Refresh token lifetime in days")
+
+    # Security
+    bcrypt_rounds: int = Field(default=12, description="bcrypt cost factor")
+    cookie_secure: bool = Field(default=True, description="Secure cookie flag (HTTPS)")
+    cookie_samesite: str = Field(default="lax", description="Cookie SameSite policy")
+    cookie_domain: str = Field(default="", description="Cookie domain (empty for host-only)")
+
+    # Application
+    app_host: str = Field(default="0.0.0.0", description="Server host")
+    app_port: int = Field(default=8009, description="Server port")
+    environment: str = Field(default="development", description="Environment: development, production")
+
+    # Trusted hosts for TrustedHostMiddleware
+    trusted_hosts: List[str] = Field(
+        default=["localhost", "127.0.0.1", "test"],
+        description="Allowed host headers (comma-separated)",
+    )
+
+    # CORS allowed origins
+    cors_origins: List[str] = Field(
+        default=["http://localhost:5173", "http://127.0.0.1:5173"],
+        description="Allowed CORS origins (comma-separated)",
+    )
+
+    # OCR (external service, not loaded in M1A tests)
+    ocr_service_url: str = Field(
+        default="http://localhost:8001",
+        description="OCR service URL for readiness check",
+    )
+    ocr_timeout_seconds: float = Field(default=5.0, description="OCR service health check timeout")
+
+    @field_validator("cookie_samesite")
+    @classmethod
+    def validate_cookie_samesite(cls, v: str) -> str:
+        allowed = {"lax", "strict", "none"}
+        v_lower = v.lower()
+        if v_lower not in allowed:
+            raise ValueError(f"cookie_samesite must be one of {allowed}")
+        return v_lower
+
+    @field_validator("environment")
+    @classmethod
+    def validate_environment(cls, v: str) -> str:
+        allowed = {"development", "production", "test"}
+        v_lower = v.lower()
+        if v_lower not in allowed:
+            raise ValueError(f"environment must be one of {allowed}")
+        return v_lower
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, v: Union[str, List[str]]) -> List[str]:
+        if isinstance(v, str):
+            return [origin.strip() for origin in v.split(",") if origin.strip()]
+        return v
+
+    @field_validator("trusted_hosts", mode="before")
+    @classmethod
+    def parse_trusted_hosts(cls, v: Union[str, List[str]]) -> List[str]:
+        if isinstance(v, str):
+            return [host.strip() for host in v.split(",") if host.strip()]
+        return v
+
+
+settings = Settings()

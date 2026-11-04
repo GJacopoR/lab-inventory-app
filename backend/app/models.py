@@ -1,0 +1,139 @@
+"""SQLAlchemy models for M1A: users, refresh_sessions, idempotency_keys, unit_conversions."""
+import enum
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class RoleEnum(str, enum.Enum):
+    LETTURA = "lettura"
+    OPERATORE = "operatore"
+    ADMIN = "admin"
+
+
+class CapabilityEnum(str, enum.Enum):
+    CAN_READ = "canRead"
+    CAN_CREATE = "canCreate"
+    CAN_EDIT = "canEdit"
+    CAN_DELETE = "canDelete"
+    CAN_ACCESS_SETTINGS = "canAccessSettings"
+    CAN_PRINT_LABELS = "canPrintLabels"
+
+
+ROLE_CAPABILITIES = {
+    RoleEnum.LETTURA: {
+        CapabilityEnum.CAN_READ,
+        CapabilityEnum.CAN_PRINT_LABELS,
+    },
+    RoleEnum.OPERATORE: {
+        CapabilityEnum.CAN_READ,
+        CapabilityEnum.CAN_CREATE,
+        CapabilityEnum.CAN_EDIT,
+        CapabilityEnum.CAN_PRINT_LABELS,
+    },
+    RoleEnum.ADMIN: {
+        CapabilityEnum.CAN_READ,
+        CapabilityEnum.CAN_CREATE,
+        CapabilityEnum.CAN_EDIT,
+        CapabilityEnum.CAN_DELETE,
+        CapabilityEnum.CAN_ACCESS_SETTINGS,
+        CapabilityEnum.CAN_PRINT_LABELS,
+    },
+}
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+    email: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[RoleEnum] = mapped_column(String(20), nullable=False, default=RoleEnum.LETTURA)
+    is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    refresh_sessions: Mapped[list["RefreshSession"]] = relationship(
+        "RefreshSession", back_populates="user", cascade="all, delete-orphan"
+    )
+
+    def get_capabilities(self) -> set[CapabilityEnum]:
+        return ROLE_CAPABILITIES.get(self.role, set())
+
+
+class RefreshSession(Base):
+    __tablename__ = "refresh_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ip: Mapped[Optional[str]] = mapped_column(String(45), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    replaced_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("refresh_sessions.id"), nullable=True)
+
+    user: Mapped[User] = relationship("User", back_populates="refresh_sessions")
+    replacement: Mapped[Optional["RefreshSession"]] = relationship(
+        "RefreshSession", remote_side=[id], backref="replaced_session"
+    )
+
+    __table_args__ = (
+        Index("ix_refresh_sessions_user_active", "user_id", "revoked_at", postgresql_where=None),
+    )
+
+    def is_valid(self) -> bool:
+        return self.revoked_at is None and self.expires_at > utcnow()
+
+
+class IdempotencyKey(Base):
+    __tablename__ = "idempotency_keys"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_method: Mapped[str] = mapped_column(String(10), nullable=False)
+    request_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response_status: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+    __table_args__ = (
+        Index("ix_idempotency_keys_expires", "expires_at"),
+    )
+
+
+class UnitConversion(Base):
+    __tablename__ = "unit_conversions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    from_unit: Mapped[str] = mapped_column(String(20), nullable=False)
+    to_unit: Mapped[str] = mapped_column(String(20), nullable=False)
+    factor: Mapped[str] = mapped_column(String(50), nullable=False)  # Stored as string for precision
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("from_unit", "to_unit", name="uq_unit_conversion"),
+    )

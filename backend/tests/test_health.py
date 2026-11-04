@@ -1,0 +1,66 @@
+"""Tests for health and readiness endpoints."""
+import pytest
+from httpx import AsyncClient
+from unittest.mock import AsyncMock, patch, MagicMock
+
+
+class TestHealth:
+    async def test_health_liveness(self, client: AsyncClient):
+        """Health endpoint returns 200 with status ok."""
+        response = await client.get("/health")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+
+
+class TestReadiness:
+    async def test_readiness_db_ok(self, client: AsyncClient):
+        """Readiness returns db=true when database is accessible."""
+        response = await client.get("/ready")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["db"] is True
+
+    async def test_readiness_ocr_false_when_unavailable(self, client: AsyncClient):
+        """Readiness returns ocr=false when OCR service is not reachable."""
+        response = await client.get("/ready")
+        data = response.json()
+        # OCR service not running in tests
+        assert data["ocr"] is False
+
+    @patch("app.api.v1.health.httpx.AsyncClient")
+    async def test_readiness_ocr_true_when_healthy(self, mock_client_class, client: AsyncClient):
+        """Readiness returns ocr=true when OCR service responds 200."""
+        mock_client = AsyncMock()
+        mock_response = AsyncMock()
+        mock_response.status_code = 200
+        mock_client.get.return_value = mock_response
+        mock_client_class.return_value.__aenter__.return_value = mock_client
+
+        response = await client.get("/ready")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["ocr"] is True
+
+    @patch("app.api.v1.health.httpx.AsyncClient")
+    async def test_readiness_ocr_false_on_timeout(self, mock_client_class, client: AsyncClient):
+        """Readiness returns ocr=false on OCR timeout."""
+        import httpx
+        mock_client = AsyncMock()
+        mock_client.get.side_effect = httpx.TimeoutException("Timeout")
+        mock_client_class.return_value.__aenter__.return_value = mock_client
+
+        response = await client.get("/ready")
+        data = response.json()
+        assert data["ocr"] is False
+
+    @patch("app.api.v1.health.httpx.AsyncClient")
+    async def test_readiness_ocr_false_on_connection_error(self, mock_client_class, client: AsyncClient):
+        """Readiness returns ocr=false on connection error."""
+        import httpx
+        mock_client = AsyncMock()
+        mock_client.get.side_effect = httpx.ConnectError("Connection refused")
+        mock_client_class.return_value.__aenter__.return_value = mock_client
+
+        response = await client.get("/ready")
+        data = response.json()
+        assert data["ocr"] is False
