@@ -50,3 +50,22 @@ desktop.ini
 .vite/
 # Tesseract language data (downloaded at runtime by tesseract.js)
 *.traineddata
+
+# --- Frontend local env ---
+.env.development
+.env.*.local
+
+# --- Test artifacts ---
+playwright-report/
+test-results/
+
+# --- Backend artifacts and secrets ---
+backend/.env
+backend/.env.db
+backend/.venv/
+backend/**/__pycache__/
+backend/.pytest_cache/
+
+# --- Temporary test env files ---
+test_env.js
+test_env2.js

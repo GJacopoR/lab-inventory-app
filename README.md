@@ -17,13 +17,29 @@ npm install          # Install dependencies
 npm run dev          # Start dev server at http://localhost:5173
 ```
 
+## E2E Test Commands
+
+| Command | Description |
+|---------|-------------|
+| `npm run test:e2e:ocr` | Serial journey (mocked OCR) — **default** |
+| `npm run test:e2e:ocr:journey` | Explicit serial workflow |
+| `npm run test:e2e:ocr:isolated` | Parallel isolated tests (mocked OCR) |
+| `npm run test:e2e:ocr:all` | Both suites |
+
+**Important**: All E2E tests mock `POST /ocr/extract`. They:
+- Do NOT start PaddleOCR/Docker
+- Do NOT verify real OCR accuracy
+- Do NOT write persistent data
+- Real backend verification is a separate concern (not in this repo)
+
 ## Quality Gate
 
 ```bash
-npm run typecheck    # TypeScript check
-npm run test         # Unit tests (Vitest)
-npm run verify:pwa   # Static PWA verification
-npm run quality      # Run all: typecheck + test + verify:pwa
+npm run typecheck        # TypeScript check
+npm run test             # Unit tests (Vitest)
+npm run test:e2e:ocr     # E2E tests for Documents/OCR workflow (Playwright)
+npm run verify:pwa       # Static PWA verification
+npm run quality          # Run all: typecheck + test + verify:pwa
 ```
 
 ## Build & Deploy

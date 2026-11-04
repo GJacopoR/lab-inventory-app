@@ -2,41 +2,43 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { SectionContainer } from '../components/ui/SectionContainer';
 import { Button } from '../components/ui/Button';
-import { userRepo } from '../repositories/userRepo';
 import { useAuth } from '../auth/AuthContext';
-import bcrypt from 'bcryptjs';
 import { AnimatedPage } from '../components/ui/PageHeader';
 
 /**
- * Login screen with role-based seeded users.
- * Credentials: username = role name (admin/operatore/lettura), password = "password"
+ * Login screen with server-side authentication.
  */
 const Login: React.FC = () => {
-  const { login } = useAuth();
+  const { login, isLoading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const isLoading = authLoading || loading;
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
     try {
-      const user = await userRepo.getByUsername(username);
-      if (!user) {
-        throw new Error('Utente non trovato');
-      }
-      const isValid = await bcrypt.compare(password, user.passwordHash);
-      if (!isValid) {
-        throw new Error('Password non valida');
-      }
-      login(user);
+      await login({ username, password });
       navigate('/dashboard', { replace: true });
     } catch (err: any) {
       const msg = err instanceof Error ? err.message : String(err);
-      setError(msg);
+      // Backend returns structured errors
+      if (err?.response?.data?.detail) {
+        setError(err.response.data.detail);
+      } else if (err?.response?.status === 401) {
+        setError('Credenziali non valide');
+      } else if (err?.response?.status === 403) {
+        setError('Utente disattivato');
+      } else if (!err?.response) {
+        setError('Server non raggiungibile. Verifica la connessione e riprova.');
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -76,7 +78,8 @@ const Login: React.FC = () => {
                 className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
                 placeholder="admin, operatore, o lettura"
                 required
-                disabled={loading}
+                disabled={isLoading}
+                autoComplete="username"
               />
             </div>
             <div>
@@ -90,16 +93,14 @@ const Login: React.FC = () => {
                 className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
                 placeholder="password"
                 required
-                disabled={loading}
+                disabled={isLoading}
+                autoComplete="current-password"
               />
             </div>
-            <Button onClick={handleLogin} disabled={loading} block>
-              {loading ? 'Caricamento…' : 'Entra'}
+            <Button onClick={handleLogin} disabled={isLoading} block>
+              {isLoading ? 'Caricamento…' : 'Entra'}
             </Button>
           </form>
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-4 text-center">
-            Utenti demo: <strong>admin</strong>, <strong>operatore</strong>, <strong>lettura</strong> (password: <strong>password</strong>)
-          </p>
         </SectionContainer>
       </main>
     </AnimatedPage>

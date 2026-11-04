@@ -1,10 +1,7 @@
-import React, { createContext, useContext, useState, ReactNode, useMemo } from 'react';
-import { User } from '../models';
+import React, { createContext, useContext, ReactNode } from 'react';
+import { useAuth as useAuthHook, UseAuthReturn, hasCapability } from '../hooks/useAuth';
 
-/** Role hierarchy: lettura < operatore < admin */
-export type Role = 'lettura' | 'operatore' | 'admin';
-
-/** Capability definitions */
+/** Capability definitions (kept for backward compatibility) */
 export interface Capabilities {
   /** Can read any page except Settings */
   canRead: boolean;
@@ -20,74 +17,44 @@ export interface Capabilities {
   canPrintLabels: boolean;
 }
 
-/** Map roles to capabilities */
-const roleCapabilities: Record<Role, Capabilities> = {
-  lettura: {
-    canRead: true,
-    canCreate: false,
-    canEdit: false,
-    canDelete: false,
-    canAccessSettings: false,
-    canPrintLabels: true,
-  },
-  operatore: {
-    canRead: true,
-    canCreate: true,
-    canEdit: true,
-    canDelete: false,
-    canAccessSettings: false,
-    canPrintLabels: true,
-  },
-  admin: {
-    canRead: true,
-    canCreate: true,
-    canEdit: true,
-    canDelete: true,
-    canAccessSettings: true,
-    canPrintLabels: true,
-  },
-};
+/** Convert string[] capabilities to Capabilities object */
+function capabilitiesArrayToObject(caps: string[] | undefined): Capabilities {
+  const capSet = new Set((caps ?? []).map((c) => c.toLowerCase()));
+  return {
+    canRead: capSet.has('canread'),
+    canCreate: capSet.has('cancreate'),
+    canEdit: capSet.has('canedit'),
+    canDelete: capSet.has('candelete'),
+    canAccessSettings: capSet.has('canaccesssettings'),
+    canPrintLabels: capSet.has('canprintlabels'),
+  };
+}
 
-interface AuthContextProps {
-  user: User | null;
-  login: (user: User) => void;
-  logout: () => void;
-  isAuthenticated: boolean;
-  /** Current user's role (derived from user) */
-  role: Role | null;
-  /** Current user's capabilities (derived from role) */
+interface AuthContextProps extends Omit<UseAuthReturn, 'capabilities'> {
+  /** Current user's capabilities as object for backward compatibility */
   capabilities: Capabilities;
+  /** Current user's role (derived from user) */
+  role: 'lettura' | 'operatore' | 'admin' | null;
+  /** True if user is authenticated */
+  isAuthenticated: boolean;
+  /** Logout all sessions for current user */
+  logoutAll: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextProps | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
+  const auth = useAuthHook();
 
-  const login = (u: User) => setUser(u);
-  const logout = () => setUser(null);
+  const capabilitiesObj = capabilitiesArrayToObject(auth.capabilities);
 
-  const role = useMemo(() => user?.role ?? null, [user]);
+  const role = auth.user?.role ?? null;
 
-  const capabilities = useMemo(() => {
-    if (!role) return {
-      canRead: false,
-      canCreate: false,
-      canEdit: false,
-      canDelete: false,
-      canAccessSettings: false,
-      canPrintLabels: false,
-    };
-    return roleCapabilities[role];
-  }, [role]);
-
-  const value = {
-    user,
-    login,
-    logout,
-    isAuthenticated: !!user,
+  const value: AuthContextProps = {
+    ...auth,
+    capabilities: capabilitiesObj,
     role,
-    capabilities,
+    isAuthenticated: !!auth.user,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -101,8 +68,11 @@ export const useAuth = () => {
   return ctx;
 };
 
-/** Hook for role-based access control */
+/** Hook for role-based access control (backward compatible) */
 export const useCapabilities = () => {
   const { capabilities } = useAuth();
   return capabilities;
 };
+
+/** Re-export hasCapability for components that need it */
+export { hasCapability };

@@ -1,0 +1,38 @@
+[Unit]
+Description=Lab Inventory Backend (FastAPI)
+Documentation=https://github.com/your-org/inventory-app
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=exec
+User=inventory
+Group=inventory
+WorkingDirectory=/opt/inventory/backend
+EnvironmentFile=/opt/inventory/backend/.env
+EnvironmentFile=/opt/inventory/backend/.env.db
+ExecStart=/opt/inventory/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8009 --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=inventory-backend
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/inventory/backend
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

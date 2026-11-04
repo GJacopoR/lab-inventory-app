@@ -1,0 +1,475 @@
+# Runbook Operativo M1B-A
+
+**Versione**: 1.0  
+**Data**: 2026-10-16  
+**Stato**: Approvato per M1B-A  
+**Perimetro**: Frontend auth integrata, nginx HTTPS, PostgreSQL nativo, Certbot DNS-01, systemd
+
+---
+
+## 1. Perimetro M1B-A
+
+### Incluso
+- Frontend auth integrata contro backend API reale (login, me, refresh, logout, logout-all, offline handling)
+- nginx reverse proxy HTTPS stesso origin (LAN)
+- PostgreSQL nativo (no Docker in produzione)
+- Certbot DNS-01 per certificati Let's Encrypt
+- systemd services per backend, nginx, certbot renewal
+- Installer guidato con dry-run (`scripts/install-m1b.sh`)
+- E2E auth tests contro backend reale (`npm run test:e2e:auth`)
+
+### Escluso (M1B-A)
+- **Nessun OCR service** (port 8001 libero)
+- **Nessuna API applicativa** (inventory, recipes, documents, labels)
+- **Nessuna migrazione dati aziendali** da IndexedDB a PostgreSQL
+- **Nessuna modifica automatica** a router, DNS, firewall
+- **Nessun backup automatico off-site**
+
+---
+
+## 2. Architettura
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        LAN HTTPS                             │
+│  https://lab.azienda.it  (Cloudflare DNS → IP pubblico)      │
+└─────────────────────────┬───────────────────────────────────┘
+                          │ 443
+                          ▼
+┌─────────────────────────────────────────────────────────────┐
+│                      nginx (port 443)                        │
+│  - TLS termination (Let's Encrypt via Certbot DNS-01)       │
+│  - Static frontend: / → /var/www/inventory/                 │
+│  - API proxy: /api/ → http://127.0.0.1:8009                 │
+│  - Health proxy: /health → http://127.0.0.1:8009/health     │
+│  - Rate limit: /api/v1/auth/* (login, refresh, logout)      │
+│  - Caching: hashed assets immutable, index.html/SW no-cache │
+└─────────────────────────┬───────────────────────────────────┘
+                          │ HTTP (interno)
+                          ▼
+┌─────────────────────────────────────────────────────────────┐
+│                  Backend FastAPI (port 8009)                 │
+│  - POST /api/v1/auth/login  → access_token + httpOnly cookie │
+│  - GET  /api/v1/auth/me     → user + capabilities (memory)   │
+│  - POST /api/v1/auth/refresh → rotated access_token + cookie │
+│  - POST /api/v1/auth/logout  → revoca sessione corrente      │
+│  - POST /api/v1/auth/logout-all → revoca tutte sessioni      │
+│  - GET  /health             → {"status":"ok"}                │
+│  - GET  /ready              → {"db":true,"ocr":false}        │
+└─────────────────────────┬───────────────────────────────────┘
+                          │ asyncpg
+                          ▼
+┌─────────────────────────────────────────────────────────────┐
+│                  PostgreSQL (port 5432)                      │
+│  - users, refresh_sessions, idempotency_keys,                │
+│    unit_conversions (tabelle future M1+)                     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Flussi Chiave
+| Flusso | Descrizione |
+|--------|-------------|
+| **Login** | `POST /api/v1/auth/login` → `access_token` (memoria React) + `refresh_token` (httpOnly Secure cookie, host-only, SameSite=Lax, 7 giorni) |
+| **Auth state** | `GET /api/v1/auth/me` ogni 10 min (polling) + a ogni navigazione protetta |
+| **Refresh** | Automatico prima scadenza (15 min) via `POST /api/v1/auth/refresh` (cookie) → nuovo access_token + cookie rotato |
+| **Logout** | `POST /api/v1/auth/logout` → revoca sessione corrente, pulisce cookie |
+| **Logout All** | `POST /api/v1/auth/logout-all` → revoca tutte sessioni utente, pulisce cookie |
+| **Offline** | Event `offline`/`online` nativi browser → banner "Server non raggiungibile" in `AuthenticatedShell` |
+| **Dexie** | Resta per pagine locali (inventory, recipes, documents, labels) — **non blocca** avvio auth |
+
+---
+
+## 3. Prerequisiti Operativi
+
+| Prerequisito | Descrizione | Verifica |
+|--------------|-------------|----------|
+| **IP statico DHCP** | Server ha IP LAN fisso (es. 192.168.1.50) | `ip addr show` |
+| **Override DNS router** | `lab.azienda.it` → IP LAN server | `nslookup lab.azienda.it` da client LAN |
+| **Record Cloudflare/TXT** | Zone `azienda.it`, token con permessi `Zone:Read`, `DNS:Edit` | `dig TXT _acme-challenge.lab.azienda.it` |
+| **Token Cloudflare** | Salvato in `/etc/certbot/cloudflare.ini` (chmod 600) | File esiste, solo root leggibile |
+| **Firewall LAN → 443** | Porta 443 aperta da subnet LAN (es. 192.168.1.0/24) | `ufw status` o `iptables -L` |
+| **Nessuna modifica auto** | Installer **NON** tocca router/DNS/firewall | Verifica manuale post-install |
+
+> ⚠️ **Importante**: L'installer richiede conferma manuale per ogni passo critico. Nessuna azione automatica su infrastruttura di rete.
+
+---
+
+## 4. Installazione
+
+### Dry-run (Obbligatorio Prima di --apply)
+```bash
+./scripts/install-m1b.sh --dry-run
+```
+
+**Output atteso**:
+```
+=== M1B-A Installer — Dry Run ===
+[✓] OS: Ubuntu 22.04/24.04
+[✓] Root/sudo disponibile
+[✓] Pacchetti richiesti installati (nginx, postgresql, certbot, python3-certbot-dns-cloudflare, ...)
+[✓] PostgreSQL attivo e accessibile
+[✓] nginx installato e syntax OK
+[✓] certbot e dns-cloudflare plugin packages installati
+[✓] DNS locale lab.azienda.it risolve all'IP server LAN
+[✓] Porta 443 disponibile
+[✓] Certificato non ancora presente (verrà ottenuto durante --apply via Certbot DNS-01)
+[✓] Percorsi mancanti (verranno creati durante --apply)
+[✓] systemd unit templates presenti in repository
+
+=== Installation Plan (--apply will execute) ===
+[PLAN] 1. Create inventory user and directories
+[PLAN] 2. Copy backend to /opt/inventory/backend
+[PLAN] 3. Create Python venv and install dependencies
+[PLAN] 4. Generate JWT_SECRET and POSTGRES_PASSWORD
+[PLAN] 5. Write .env and .env.db (chmod 600)
+[PLAN] 6. Run PostgreSQL user/db creation
+[PLAN] 7. Run alembic migrations
+[PLAN] 8. Create admin user (password via hidden input)
+[PLAN] 9. Build frontend to /opt/inventory/frontend/dist
+[PLAN] 10. Install nginx configs (inventory.conf, limits.conf)
+[PLAN] 11. Install systemd units (inventory-backend, certbot-renewal)
+[PLAN] 12. Configure certbot Cloudflare credentials (chmod 600)
+[PLAN] 13. Obtain Let's Encrypt certificate via DNS-01 (creates temporary TXT record via Cloudflare API)
+[PLAN] 14. Enable and start services (postgresql, inventory-backend, nginx, certbot.timer)
+[PLAN] 15. Run status-m1b.sh verification
+
+No changes to: router DNS, firewall, OCR, application APIs, business data
+
+⚠️  NON ESEGUITO (read-only): usa --apply per procedere (richiede conferma esplicita 'yes')
+```
+
+### Quando usare --apply
+```bash
+# Solo dopo aver verificato TUTTI i check del dry-run
+./scripts/install-m1b.sh --apply
+```
+
+### Cosa NON fa l'installer
+- ❌ Non modifica router/DNS/firewall
+- ❌ Non richiede certificati reali in dry-run
+- ❌ Non avvia servizi in dry-run
+- ❌ Non migra dati
+- ❌ Non configura OCR service
+
+### Cosa richiede conferma manuale
+- Password admin PostgreSQL (input nascosto)
+- Token Cloudflare (input nascosto, mai stampato)
+- Generazione JWT_SECRET / DB_PASSWORD (conferma sovrascrittura)
+- Avvio servizi systemd
+- Ricarica nginx
+
+---
+
+## 5. Operazioni Quotidiane
+
+### Status Completo
+```bash
+./scripts/status-m1b.sh
+```
+Output: stato systemd, porte, certificato, DB, spazio disco, ultime backup.
+
+### Backend
+```bash
+# Stato
+systemctl status inventory-backend
+
+# Log live
+journalctl -u inventory-backend -f
+
+# Log ultimi 100 righe
+journalctl -u inventory-backend -n 100
+
+# Riavvio
+systemctl restart inventory-backend
+```
+
+### nginx
+```bash
+# Stato
+systemctl status nginx
+
+# Test config
+nginx -t
+
+# Riavvio (graceful)
+systemctl reload nginx
+
+# Log access/error
+tail -f /var/log/nginx/inventory-access.log
+tail -f /var/log/nginx/inventory-error.log
+```
+
+### Verifica Health/Ready
+```bash
+# Locale (bypass nginx)
+curl -s http://127.0.0.1:8009/health
+curl -s http://127.0.0.1:8009/ready
+
+# Tramite nginx (produzione)
+curl -s https://lab.azienda.it/health
+curl -s https://lab.azienda.it/ready
+```
+
+**Atteso**:
+- `/health` → `200 {"status":"ok"}`
+- `/ready` → `200 {"db":true,"ocr":false}` (OCR non in M1B-A)
+
+---
+
+## 6. Backup
+
+### Esecuzione
+```bash
+./scripts/backup-m1b.sh
+```
+
+### Cosa include
+- `pg_dump -Fc` database `inventory` → `/var/backups/inventory/inventory-YYYYMMDD-HHMM.dump`
+- `rsync -a /var/www/inventory/ /var/backups/inventory/frontend-YYYYMMDD-HHMM/` (asset statici)
+- Metadati: `backup-meta-YYYYMMDD-HHMM.json` (timestamp, size, checksum)
+
+### Dove sono i backup
+```
+/var/backups/inventory/
+├── inventory-20261015-020000.dump
+├── inventory-20261016-020000.dump
+├── frontend-20261015-020000/
+├── frontend-20261016-020000/
+└── backup-meta-*.json
+```
+
+### Retention
+- Default: **7 giorni** (configurabile in `/etc/inventory/backup.conf`)
+- Verifica dimensione: `du -sh /var/backups/inventory/`
+
+### Restore (Concettuale — NO comandi distruttivi automatici)
+```bash
+# 1. Arresta backend
+systemctl stop inventory-backend
+
+# 2. Ripristina DB (manuale, conferma richiesta)
+pg_restore -d inventory /var/backups/inventory/inventory-20261016-020000.dump
+
+# 3. Ripristina frontend (opzionale)
+rsync -a /var/backups/inventory/frontend-20261016-020000/ /var/www/inventory/
+
+# 4. Riavvia backend
+systemctl start inventory-backend
+
+# 5. Verifica
+./scripts/status-m1b.sh
+```
+
+> ⚠️ **Mai** usare `pg_restore --clean --if-exists` senza conferma esplicita. Il backup script include solo `pg_dump` e `rsync`, nessun comando distruttivo.
+
+---
+
+## 7. Rotazione Segreti
+
+### Esecuzione
+```bash
+./scripts/rotate-secrets.sh
+```
+
+### Differenza JWT vs PostgreSQL
+| Segreto | Impatto | Rotazione |
+|---------|---------|-----------|
+| **JWT_SECRET** | Invalida **tutti** access_token e refresh_token esistenti → **tutti gli utenti sloggati** | Genera nuovo, aggiorna `/etc/inventory/backend.env`, riavvia backend |
+| **DB_PASSWORD** | Solo connessione backend→PostgreSQL → backend non riparte finché non aggiornato | Genera nuovo, aggiorna `/etc/inventory/backend.env` E utente PostgreSQL, riavvia backend |
+
+### Impatto Sessioni
+- **JWT_SECRET rotato**: Tutte le sessioni attive diventano invalide. Utenti devono rifare login.
+- **DB_PASSWORD rotato**: Nessun impatto su sessioni esistenti (cookie JWT validi), ma backend non si connette a DB finché non riavviato.
+
+### Conferme Richieste
+- Input nascosto per nuovo JWT_SECRET / DB_PASSWORD
+- Conferma "Sì, invalida tutte le sessioni" per JWT_SECRET
+- Conferma "Sì, aggiorna password DB e riavvia backend" per DB_PASSWORD
+
+### Mai Stampare Segreti
+- Script usa `read -s` per input password
+- Output mostra solo `***` o hash
+- Log systemd **non** contengono segreti
+
+---
+
+## 8. Rinnovo Certificati
+
+### Certbot Timer (Automatico)
+```bash
+# Verifica timer attivo
+systemctl list-timers | grep certbot
+
+# Output atteso:
+# Fri 2026-10-17 03:15:00  12h left  certbot-renewal.timer  certbot-renewal.service
+```
+
+### Dry-run Manuale
+```bash
+certbot renew --dry-run
+```
+**Atteso**: `Cert not due for renewal, but simulating renewal...` + `Congratulations, all renewals succeeded.`
+
+### Hook nginx Reload
+File: `/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.sh`
+```bash
+#!/bin/bash
+systemctl reload nginx
+```
+Eseguito **automaticamente** da certbot dopo rinnovo riuscito.
+
+### Verifica Scadenza
+```bash
+# Certificato attuale
+openssl x509 -in /etc/letsencrypt/live/lab.azienda.it/fullchain.pem -text -noout | grep "Not After"
+
+# Tutti i certificati
+certbot certificates
+```
+
+### HSTS (Attivare SOLO Dopo Verifica)
+1. Verifica certificato valido e rinnovo funziona (almeno 1 ciclo completato)
+2. Aggiungi in nginx `inventory.conf`:
+   ```nginx
+   add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+   ```
+3. `nginx -t && systemctl reload nginx`
+4. Verifica su [SSL Labs](https://www.ssllabs.com/ssltest/)
+
+---
+
+## 9. Test
+
+| Suite | Comando | Cosa Copre | Cosa NON Copre |
+|-------|---------|------------|----------------|
+| **Backend Unit** | `cd backend && pytest -v` | Auth flow (26 test), health/ready, token rotation, reuse detection, capabilities | API applicative, OCR, migrazione dati |
+| **Frontend Typecheck** | `npx tsc --noEmit` | Tipi TypeScript, import, props | Runtime behavior |
+| **Frontend Quality** | `npm run quality` | Typecheck + unit tests (45) + PWA verify (9) | E2E, visual regression |
+| **Frontend Build** | `npm run build` | Produzione bundle, PWA manifest, SW | Runtime su device reali |
+| **E2E Auth** | `npm run test:e2e:auth` | **23 scenari**: login 3 ruoli, refresh, logout, logout-all, offline, protected routes, role-nav, error handling | API applicative, OCR, dati reali |
+| **E2E OCR** | `npm run test:e2e:ocr:all` | **35 test**: journey seriale (24) + isolati (11) — upload, review, save, create-lots, history | Auth flow, API applicative, migrazione |
+
+### Esecuzione Completa CI
+```bash
+# Backend
+cd backend && pytest -v
+
+# Frontend
+cd ..
+npx tsc --noEmit
+npm run quality
+npm run build
+npm run test:e2e:auth
+npm run test:e2e:ocr:all
+```
+
+### E2E Auth con PostgreSQL Esterno (TEST_DATABASE_URL)
+Se hai un PostgreSQL locale o di test accessibile, puoi evitare testcontainers
+(utile in CI o ambienti senza Docker veloce):
+
+```bash
+# Imposta l'URL del PostgreSQL di test (database 'postgres' per connessione admin)
+export TEST_DATABASE_URL="postgresql://<user>:<password>@127.0.0.1:5432/postgres"
+
+# Esegui i test auth (crea DB temporaneo isolato, fa migrazioni, pulisce dopo)
+npm run test:e2e:auth:external
+
+# Oppure usa DATABASE_URL (stesso comportamento)
+export DATABASE_URL="postgresql://<user>:<password>@127.0.0.1:5432/postgres"
+npm run test:e2e:auth
+```
+
+**Comportamento**:
+- `TEST_DATABASE_URL` ha priorità su `DATABASE_URL`
+- Viene creato un database temporaneo `test_auth_<timestamp>_<random>`
+- Migrazioni applicate sul DB temporaneo
+- Utenti di test creati (admin, operatore, lettura)
+- Backend avviato su porta dinamica libera
+- **Pulizia automatica**: DB temporaneo droppato a fine test
+- **MAI** usare un database di produzione per i test
+
+---
+
+## 10. Checklist Dispositivi
+
+| Dispositivo / Browser | Login Admin | Login Operatore | Refresh Auto | Logout | Logout-All | PWA Install | Riavvio Backend | Aggiornamento PWA |
+|----------------------|-------------|-----------------|--------------|--------|------------|-------------|-----------------|-------------------|
+| iPhone Safari        | ☐           | ☐               | ☐            | ☐      | ☐          | ☐           | ☐               | ☐                 |
+| Android Chrome       | ☐           | ☐               | ☐            | ☐      | ☐          | ☐           | ☐               | ☐                 |
+| Desktop Chrome       | ☐           | ☐               | ☐            | ☐      | ☐          | ☐           | ☐               | ☐                 |
+| Desktop Firefox      | ☐           | ☐               | ☐            | ☐      | ☐          | ☐           | ☐               | ☐                 |
+| Desktop Safari       | ☐           | ☐               | ☐            | ☐      | ☐          | ☐           | ☐               | ☐                 |
+
+### Procedura per Riga
+1. Apri `https://lab.azienda.it/`
+2. Login con credenziali ruolo
+3. Naviga Inventory → verifica "+ Lotto" visibile (admin/operatore) / nascosto (lettura)
+4. Attendi 20 min → verifica ancora loggato (refresh automatico)
+5. Click "Esci" → verifica redirect a login
+6. Login admin → Settings → "Esci da tutti i dispositivi" → conferma → verifica logout su **tutti** i device aperti
+7. "Aggiungi a Home" / "Installa app" → verifica icona, splash, apertura standalone
+8. `systemctl restart inventory-backend` → verifica recupero sessione (ancora loggato)
+9. Deploy nuova versione → verifica prompt "Aggiornamento disponibile" → click → ricarica
+
+---
+
+## 11. Limiti M1B-A
+
+| Limite | Descrizione | Workaround / Prossimo Step |
+|--------|-------------|----------------------------|
+| **Nessun OCR** | `/api/v1/ocr/extract` non esiste | M1B-B: deploy OCR service |
+| **Nessun upload documenti** | Documents page usa IndexedDB locale | M1B-B: API documents + storage |
+| **Nessuna API inventario** | CRUD lotti/movimenti solo locale | M1B-B: API inventory |
+| **Nessuna API ricette** | Preparazioni/etichette solo locali | M1B-B: API recipes |
+| **Nessuna API etichette** | Stampa da IndexedDB | M1B-B: API labels |
+| **Nessuna migrazione IndexedDB→PG** | Dati locali non sincronizzati | M1B-B: script migrazione |
+| **Nessun multi-tenant** | Singola azienda/DB | M2+: organizations table |
+| **Nessun backup off-site auto** | Solo locale `/var/backups` | M1B-B: rclone/S3 sync |
+
+---
+
+## 12. M1B-B — Roadmap (Solo Indicativa)
+
+| Milestone | Obiettivo | Criteri Accettazione |
+|-----------|-----------|---------------------|
+| **M1B-B.1** | Schema esteso + API CRUD | `inventory_items`, `inventory_lots`, `movements`, `recipes`, `documents`, `labels` — OpenAPI v1 generato |
+| **M1B-B.2** | Migrazione dati | Export IndexedDB → staging PG → riconciliazione → cutover DNS |
+| **M1B-B.3** | Documents + OCR | Upload → OCR async → review → save → create-lots (atomico) |
+| **M1B-B.4** | Inventory/Recipes/Labels API | CRUD completo, FEFO consumption, label preview/print |
+| **M1B-B.5** | Test dati reali | Fatture reali, scenari concorrenza, disaster recovery |
+
+> **Nota**: M1B-B richiede autorizzazione separata. Questo runbook non copre M1B-B.
+
+---
+
+## Appendice: Percorsi e File Chiave
+
+| Componente | Percorso |
+|------------|----------|
+| Backend env | `/etc/inventory/backend.env` |
+| Backend systemd | `/etc/systemd/system/inventory-backend.service` |
+| nginx site | `/etc/nginx/sites-available/inventory` |
+| nginx limits | `/etc/nginx/nginx.d/inventory-limits.conf` |
+| Certbot cloudflare | `/etc/certbot/cloudflare.ini` (chmod 600) |
+| Certbot hook | `/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.sh` |
+| Backup config | `/etc/inventory/backup.conf` |
+| Scripts | `/usr/local/bin/install-m1b.sh`, `status-m1b.sh`, `backup-m1b.sh`, `rotate-secrets.sh` |
+| Frontend build | `/var/www/inventory/` (servito da nginx) |
+| Log backend | `journalctl -u inventory-backend` |
+| Log nginx | `/var/log/nginx/inventory-*.log` |
+| DB | `postgresql://inventory:****@127.0.0.1:5432/inventory` |
+
+---
+
+## Appendice: Ambienti
+
+| Ambiente | Base URL | Backend | DB | Note |
+|----------|----------|---------|-----|------|
+| **Sviluppo** | `http://localhost:5173` | `http://localhost:8009` | Docker PG locale | Vite dev server + proxy |
+| **Staging** | `https://lab-staging.azienda.it` | `https://lab-staging.azienda.it/api` | PG su server staging | Mirror produzione, dati test |
+| **Produzione** | `https://lab.azienda.it` | `https://lab.azienda.it/api` | PG su server prod | **Solo questo runbook copre prod** |
+
+---
+
+**Fine Runbook M1B-A**  
+*Per modifiche: aggiorna questo file e `migration_analysis.md` sezione M1B-A. Non duplicare info in altri doc.*

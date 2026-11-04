@@ -14,14 +14,17 @@ import { Button } from './Button';
  * - Offline connectivity awareness
  * - Role-based navigation filtering
  * - Mobile nav closes on outside click / Escape key
+ * - Logout / Logout-all with server sync
  */
 export const AuthenticatedShell: React.FC = () => {
-  const { user, logout } = useAuth();
+  const { user, logout, logoutAll, isLoading: authLoading, isOffline } = useAuth();
   const capabilities = useCapabilities();
   const navigate = useNavigate();
   const location = useLocation();
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [logoutLoading, setLogoutLoading] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   const navRef = useRef<HTMLDivElement>(null);
 
   // Close mobile nav on outside click
@@ -57,9 +60,43 @@ export const AuthenticatedShell: React.FC = () => {
     localStorage.setItem('theme', theme);
   }, [theme]);
 
-  const handleLogout = () => {
-    logout();
-    navigate('/', { replace: true });
+  const handleLogout = async () => {
+    setLogoutLoading(true);
+    setLogoutError(null);
+    try {
+      await logout();
+      navigate('/', { replace: true });
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || err?.message || 'Errore durante il logout';
+      if (!err?.response) {
+        setLogoutError('Server non raggiungibile. Il logout locale è stato eseguito, ma la sessione server potrebbe essere ancora attiva.');
+      } else {
+        setLogoutError(msg);
+      }
+      // Even on error, clear local auth state and redirect
+      navigate('/', { replace: true });
+    } finally {
+      setLogoutLoading(false);
+    }
+  };
+
+  const handleLogoutAll = async () => {
+    setLogoutLoading(true);
+    setLogoutError(null);
+    try {
+      await logoutAll();
+      navigate('/', { replace: true });
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || err?.message || 'Errore durante il logout da tutti i dispositivi';
+      if (!err?.response) {
+        setLogoutError('Server non raggiungibile. Il logout locale è stato eseguito.');
+      } else {
+        setLogoutError(msg);
+      }
+      navigate('/', { replace: true });
+    } finally {
+      setLogoutLoading(false);
+    }
   };
 
   const toggleTheme = () => {
@@ -135,14 +172,18 @@ export const AuthenticatedShell: React.FC = () => {
                   <span>{item.label}</span>
                 </a>
               ))}
+              {logoutError && (
+                <p className="text-red-600 dark:text-red-400 text-sm px-3 py-1" role="alert">{logoutError}</p>
+              )}
               <Button
                 onClick={handleLogout}
                 variant="ghost"
                 className="w-full justify-start"
                 aria-label="Esci"
+                disabled={logoutLoading}
               >
                 <span className="mr-2" aria-hidden="true">🚪</span>
-                Esci
+                {logoutLoading ? 'Uscita…' : 'Esci'}
               </Button>
             </div>
           </nav>
@@ -188,20 +229,42 @@ export const AuthenticatedShell: React.FC = () => {
               {theme === 'light' ? '🌙' : '☀️'}
             </button>
           </div>
+          {logoutError && (
+            <p className="text-red-600 dark:text-red-400 text-sm px-3 py-1" role="alert">{logoutError}</p>
+          )}
           <Button
             onClick={handleLogout}
             variant="ghost"
             className="w-full mt-2 justify-start"
             aria-label="Esci"
+            disabled={logoutLoading}
           >
             <span className="mr-2" aria-hidden="true">🚪</span>
-            Esci
+            {logoutLoading ? 'Uscita…' : 'Esci'}
           </Button>
+          {capabilities.canAccessSettings && (
+            <Button
+              onClick={handleLogoutAll}
+              variant="ghost"
+              className="w-full mt-2 justify-start"
+              aria-label="Esci da tutti i dispositivi"
+              disabled={logoutLoading}
+            >
+              <span className="mr-2" aria-hidden="true">🔒</span>
+              {logoutLoading ? 'Uscita da tutti…' : 'Esci da tutti i dispositivi'}
+            </Button>
+          )}
         </div>
       </aside>
 
       {/* Main content */}
       <main className="flex-1 p-4 md:p-6 mt-16 overflow-y-auto">
+        {isOffline && (
+          <div className="mb-4 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-200 text-sm flex items-center gap-2" role="alert">
+            <span aria-hidden="true">⚠️</span>
+            <span>Server non raggiungibile. Alcune funzioni potrebbero non essere disponibili.</span>
+          </div>
+        )}
         <OfflineIndicator />
         <UpdatePrompt />
         <Outlet />

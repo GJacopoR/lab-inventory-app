@@ -48,5 +48,19 @@ export default defineConfig(() => {
         },
       }),
     ],
+    server: {
+      proxy: {
+        '/api/v1': {
+          target: 'http://localhost:8009',
+          changeOrigin: true,
+          secure: false,
+        },
+        '/health': {
+          target: 'http://localhost:8009',
+          changeOrigin: true,
+          secure: false,
+        },
+      },
+    },
   };
 });
