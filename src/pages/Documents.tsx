@@ -1,34 +1,47 @@
-import React, { useState, useEffect } from 'react';
-import { extractTextFromFile, parseDocumentText, validateHeader, validateLineItem } from '../util/ocr';
+import React, { useEffect, useState } from 'react';
 import { documentRepo } from '../repositories/documentRepository';
 import { db } from '../repositories/db';
 import { createLot, createItem } from '../repositories/inventoryRepository';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { NumberStepper } from '../components/ui/NumberStepper';
-import { DocumentLineItem, DocumentHeader, DocumentFields } from '../domain/documentTypes';
+import { ReviewHeader } from '../components/ui/ReviewHeader';
+import { OCRReviewItems } from '../components/ui/OCRReviewItems';
+import { ConfidenceBadge, NeedsReviewBadge } from '../components/ui/ConfidenceBadge';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
+import { useOCRReview } from '../hooks/useOCRReview';
+import type { OCRReviewState, DocumentLineItem, ReviewLineItem } from '../../docs/ocr-api-types';
+import { validateHeader, validateLineItem } from '../util/ocr';
 
 /**
- * Documents page – full OCR workflow with supplier-aware parsing.
+ * Documents page – OCR workflow with backend API integration.
  * Create operations are restricted by role-based permissions.
- * Letture users can only view history, cannot process OCR or create inventory.
+ * Lettura users can only view history, cannot process OCR or create inventory.
  */
 const Documents: React.FC = () => {
-  const [file, setFile] = useState<File | null>(null);
-  const [ocrStatus, setOcrStatus] = useState<'idle' | 'processing' | 'error'>('idle');
-  const [rawText, setRawText] = useState('');
-  const [header, setHeader] = useState<DocumentHeader & { needsReview?: boolean }>({
-    documentNumber: '',
-    documentDate: '',
-    supplierName: '',
-    notes: '',
-    needsReview: true,
-  });
-  const [items, setItems] = useState<(DocumentLineItem & { needsReview?: boolean; reviewReasons?: string[] })[]>([]);
-  const [history, setHistory] = useState<Array<any>>([]);
   const { canCreate } = useCapabilities();
+  const {
+    state,
+    selectFile,
+    startOCR,
+    cancelOCR,
+    updateHeader,
+    updateItem,
+    removeItem,
+    applySuggestedLotCode,
+    applyGlobalLotCode,
+    reset,
+    hasItemsNeedingReview,
+    headerNeedsReview,
+    itemsNeedingReviewCount,
+    totalReviewCount,
+    headerAnomalyBreakdown,
+    itemAnomalyBreakdown,
+  } = useOCRReview();
+
+  const [history, setHistory] = useState<Array<any>>([]);
+  const [isDocumentSaved, setIsDocumentSaved] = useState(false);
 
   useEffect(() => {
     const load = async () => {
@@ -38,20 +51,6 @@ const Documents: React.FC = () => {
     load();
   }, []);
 
-  const resetForm = () => {
-    setFile(null);
-    setRawText('');
-    setHeader({
-      documentNumber: '',
-      documentDate: '',
-      supplierName: '',
-      notes: '',
-      needsReview: true,
-    });
-    setItems([]);
-    setOcrStatus('idle');
-  };
-
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!canCreate) return;
     const f = e.target.files?.[0] ?? null;
@@ -60,87 +59,29 @@ const Documents: React.FC = () => {
       alert('Formato file non supportato. Usa immagini o PDF.');
       return;
     }
-    setFile(f);
-  };
-
-  const runOcr = async (f: File) => {
-    if (!canCreate) return;
-    setOcrStatus('processing');
-    try {
-      let imageFile = f;
-      if (f.type === 'application/pdf') {
-        const pdfjsLib = await import('pdfjs-dist');
-        (pdfjsLib as any).GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${(pdfjsLib as any).version}/pdf.worker.min.js`;
-        const pdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
-        const page = await pdf.getPage(1);
-        const viewport = page.getViewport({ scale: 2 });
-        const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d');
-        canvas.height = viewport.height;
-        canvas.width = viewport.width;
-        const renderContext = { canvasContext: context!, viewport };
-        await page.render(renderContext).promise;
-        const blob = await new Promise<Blob>((res) => canvas.toBlob(res as any, 'image/png'));
-        imageFile = new File([blob], `${f.name}-page1.png`, { type: 'image/png' });
-      }
-      const text = await extractTextFromFile(imageFile);
-      setRawText(text);
-      const parsed = parseDocumentText(text);
-      setHeader({
-        documentNumber: parsed.header.documentNumber || '',
-        documentDate: parsed.header.documentDate || '',
-        supplierName: parsed.header.supplierName || '',
-        notes: parsed.header.notes || '',
-        needsReview: parsed.header.needsReview || false,
-      });
-      setItems(parsed.items as any);
-      setOcrStatus('idle');
-    } catch (e) {
-      console.error(e);
-      setOcrStatus('error');
-      alert('OCR fallito. Controlla il file e riprova.');
-    }
+    selectFile(f);
   };
 
   const handleUpload = async () => {
-    if (!canCreate || !file) return;
-    await runOcr(file);
+    if (!canCreate) return;
+    await startOCR();
   };
 
-  const handleHeaderChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (!canCreate) return;
-    const { name, value } = e.target;
-    setHeader((prev) => ({ ...prev, [name]: value, needsReview: false }));
+  const handleCancel = () => {
+    cancelOCR();
   };
 
-  const handleItemChange = (id: string, field: keyof DocumentLineItem, value: string | number | null | undefined) => {
-    if (!canCreate) return;
-    setItems((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, [field]: value, needsReview: false } : item
-      )
-    );
-  };
-
-  const removeItem = (id: string) => {
-    if (!canCreate) return;
-    setItems((prev) => prev.filter((item) => item.id !== id));
-  };
-
-  const addItem = () => {
-    if (!canCreate) return;
-    const newItem: DocumentLineItem & { needsReview: boolean } = {
-      id: genItemId(),
-      productName: '',
-      quantity: undefined,
-      unit: '',
-      lotCode: '',
-      expiryDate: '',
-      notes: '',
-      matchedItemId: null,
-      needsReview: true,
-    };
-    setItems((prev) => [newItem, ...prev]);
+  const handleReset = () => {
+    const hasUnsavedChanges = state.selectedFile || state.status === 'ready';
+    if (hasUnsavedChanges && !isDocumentSaved) {
+      if (window.confirm('Annulla e scarta? Le modifiche non salvate andranno perse.')) {
+        setIsDocumentSaved(false);
+        reset();
+      }
+    } else {
+      setIsDocumentSaved(false);
+      reset();
+    }
   };
 
   const fileToBase64 = (file: File): Promise<string> => {
@@ -153,15 +94,27 @@ const Documents: React.FC = () => {
   };
 
   const saveDocument = async () => {
-    if (!canCreate || !file) return;
-    const extractedFields: DocumentFields = {
-      header,
-      items: items.map(({ needsReview, reviewReasons, ...item }) => item) as DocumentLineItem[],
+    if (!canCreate || !state.selectedFile) return;
+    const extractedFields = {
+      header: {
+        documentNumber: state.header.documentNumber ?? undefined,
+        documentDate: state.header.documentDate ?? undefined,
+        supplierName: state.header.supplierName ?? undefined,
+        notes: state.header.notes ?? undefined,
+      },
+      items: state.items.map(({ originalValues, isModified, needsReview, confidence, reviewReasons, reviewCodes, reviewMessages, lotCodeSource, lotCodeNeedsReview, suggestedLotCode, suggestedLotCodeSource, ...item }: ReviewLineItem) => ({
+        ...item,
+        quantity: item.quantity ?? undefined,
+        unit: item.unit ?? undefined,
+        lotCode: item.lotCode ?? undefined,
+        expiryDate: item.expiryDate ?? undefined,
+        notes: item.notes ?? undefined,
+      })),
     };
     const doc = {
-      fileName: file.name,
-      fileData: await fileToBase64(file),
-      rawText,
+      fileName: state.selectedFile.name,
+      fileData: await fileToBase64(state.selectedFile),
+      rawText: state.rawText,
       extractedFields,
       status: 'saved' as const,
       createdAt: new Date().toISOString(),
@@ -170,12 +123,13 @@ const Documents: React.FC = () => {
     alert('Documento salvato.');
     const docs = await documentRepo.getAll();
     setHistory(docs.reverse());
-    resetForm();
+    setIsDocumentSaved(true);
+    reset();
   };
 
   const createInventoryFromItems = async () => {
     if (!canCreate) return;
-    const validItems = items.filter((item) => {
+    const validItems = state.items.filter((item: ReviewLineItem) => {
       const validation = validateLineItem(item);
       return !item.needsReview && validation.isValid;
     });
@@ -210,12 +164,12 @@ const Documents: React.FC = () => {
           if (window.confirm(`Creare lotto per "${item.productName}" con quantità ${item.quantity} ${unit}?`)) {
             await createLot({
               itemId,
-              lotNumber: item.lotCode,
+              lotNumber: item.lotCode ?? undefined,
               quantity: item.quantity || 0,
               unit,
-              expiryDate: item.expiryDate || null,
-              supplier: header.supplierName,
-              purchaseDocumentRef: header.documentNumber,
+              expiryDate: item.expiryDate ?? undefined,
+              supplier: state.header.supplierName ?? undefined,
+              purchaseDocumentRef: state.header.documentNumber ?? undefined,
             });
             createdCount++;
           }
@@ -228,12 +182,12 @@ const Documents: React.FC = () => {
       if (window.confirm(`Creare lotto per "${matches[0].name}" con quantità ${item.quantity} ${unit}?`)) {
         await createLot({
           itemId,
-          lotNumber: item.lotCode,
+          lotNumber: item.lotCode ?? undefined,
           quantity: item.quantity || 0,
           unit,
-          expiryDate: item.expiryDate || null,
-          supplier: header.supplierName,
-          purchaseDocumentRef: header.documentNumber,
+          expiryDate: item.expiryDate ?? undefined,
+          supplier: state.header.supplierName ?? undefined,
+          purchaseDocumentRef: state.header.documentNumber ?? undefined,
         });
         createdCount++;
       }
@@ -246,7 +200,6 @@ const Documents: React.FC = () => {
 
   // Open document from history - creates object URL from base64 data
   const handleViewDocument = async (docId: string) => {
-    // Open blank tab synchronously to avoid popup blocker
     const newTab = window.open('', '_blank');
     if (!newTab) {
       alert('Impossibile aprire il documento. Il browser sta bloccando i popup.');
@@ -261,7 +214,6 @@ const Documents: React.FC = () => {
         return;
       }
 
-      // Convert base64 to blob
       const base64Data = doc.fileData;
       const mimeMatch = base64Data.match(/^data:([^;]+);base64,/);
       const mimeType = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
@@ -278,10 +230,7 @@ const Documents: React.FC = () => {
       const blob = new Blob(byteArrays, { type: mimeType });
       const url = URL.createObjectURL(blob);
 
-      // Set the location of the new tab
       newTab.location.href = url;
-
-      // Revoke URL after page loads to free memory
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (e) {
       console.error('Error opening document:', e);
@@ -291,7 +240,7 @@ const Documents: React.FC = () => {
   };
 
   // ----- Render -----
-  const headerValidation = validateHeader(header);
+  const headerValidation = validateHeader(state.header);
 
   return (
     <AnimatedPage>
@@ -304,7 +253,6 @@ const Documents: React.FC = () => {
         {canCreate && (
           <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-6">
             <label className="block font-medium mb-2 text-gray-900 dark:text-white">Carica immagine o PDF</label>
-            {/* Visually hidden file input with accessible label */}
             <div className="flex flex-col sm:flex-row sm:items-center gap-2">
               <input
                 type="file"
@@ -312,28 +260,76 @@ const Documents: React.FC = () => {
                 onChange={handleFileChange}
                 id="file-upload"
                 className="sr-only"
+                disabled={state.status === 'uploading' || state.status === 'processing'}
               />
               <label
                 htmlFor="file-upload"
-                className="cursor-pointer px-4 py-2 bg-primary-600 text-white rounded-xl hover:bg-primary-700 text-center transition-colors"
+                className="cursor-pointer px-4 py-2 bg-primary-600 text-white rounded-xl hover:bg-primary-700 text-center transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Scegli file...
               </label>
-              {file && (
-                <span className="text-gray-700 dark:text-gray-300 break-all text-sm">{file.name}</span>
+              {state.selectedFile && (
+                <span className="text-gray-700 dark:text-gray-300 break-all text-sm flex items-center gap-2">
+                  {state.selectedFile.name}
+                  <Button
+                    variant="ghost"
+                    onClick={() => selectFile(null)}
+                    disabled={state.status === 'uploading' || state.status === 'processing'}
+                    className="px-2 py-1 text-red-600"
+                  >
+                    Rimuovi
+                  </Button>
+                </span>
               )}
             </div>
-            {file && (
+            {state.selectedFile && (
               <div className="flex flex-col sm:flex-row sm:items-center sm:space-x-2 space-y-2 sm:space-y-0 mt-4">
-                <Button onClick={handleUpload} disabled={ocrStatus === 'processing'} variant="primary" className="w-full sm:w-auto">
-                  {ocrStatus === 'processing' ? 'Elaborazione...' : 'Esegui OCR'}
-                </Button>
+                {state.status === 'idle' && (
+                  <Button onClick={handleUpload} variant="primary" className="w-full sm:w-auto">
+                    Esegui OCR
+                  </Button>
+                )}
+                {(state.status === 'uploading' || state.status === 'processing') && (
+                  <>
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                      <div className="animate-spin rounded-full h-5 w-5 border-2 border-primary-600 border-t-transparent" aria-hidden="true" />
+                      <span className="text-gray-700 dark:text-gray-300">
+                        {state.status === 'uploading' ? 'Caricamento...' : 'Elaborazione OCR in corso…'}
+                      </span>
+                    </div>
+                    <Button
+                      onClick={handleCancel}
+                      variant="ghost"
+                      className="w-full sm:w-auto"
+                    >
+                      Annulla
+                    </Button>
+                  </>
+                )}
+                {state.status === 'error' && (
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:space-x-2 space-y-2 sm:space-y-0 w-full">
+                    <span className="text-red-600 dark:text-red-400 text-sm flex items-center gap-1">
+                      ⚠ {state.error}
+                    </span>
+                    <Button onClick={handleUpload} variant="primary" className="w-full sm:w-auto">
+                      Riprova
+                    </Button>
+                    <Button onClick={handleReset} variant="ghost" className="w-full sm:w-auto">
+                      Annulla
+                    </Button>
+                  </div>
+                )}
               </div>
+            )}
+            {(state.status === 'uploading' || state.status === 'processing') && (
+              <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
+                L'analisi OCR può richiedere decine di secondi. Attendere prego.
+              </p>
             )}
           </div>
         )}
 
-        {/* Letture user notice */}
+        {/* Lettura user notice */}
         {!canCreate && (
           <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-700 rounded-xl p-4">
             <p className="text-blue-700 dark:text-blue-300 text-sm">
@@ -342,284 +338,115 @@ const Documents: React.FC = () => {
           </div>
         )}
 
-        {/* OCR progress / raw text */}
-        {ocrStatus === 'processing' && (
-          <p className="text-blue-600 dark:text-blue-400 animate-fade-fast">Elaborazione OCR in corso…</p>
-        )}
-        {rawText && canCreate && (
-          <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4">
-            <h2 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Testo estratto (OCR)</h2>
-            <textarea
-              readOnly
-              value={rawText}
-              rows={6}
-              className="w-full p-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-gray-50 dark:bg-gray-800 font-mono text-sm text-gray-900 dark:text-gray-100"
-            />
-          </div>
-        )}
-
-        {/* Editable header fields - only for create-capable users */}
-        {rawText && canCreate && (
-          <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Intestazione documento</h2>
-              {header.needsReview && (
-                <span className="text-xs bg-yellow-100 dark:bg-yellow-900/30 text-yellow-800 dark:text-yellow-400 px-2 py-1 rounded">
-                  Da verificare
-                </span>
-              )}
+        {/* Error state (non-uploading errors) */}
+        {state.status === 'error' && !state.selectedFile && (
+          <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 rounded-xl p-4">
+            <div className="flex items-center gap-2 mb-2">
+              <span className="text-red-600 dark:text-red-400" aria-hidden="true">⚠</span>
+              <span className="font-medium text-red-700 dark:text-red-300">Errore durante l'elaborazione</span>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block font-medium mb-1 text-gray-700 dark:text-gray-300">
-                  Numero documento {header.needsReview && headerValidation.missingFields.includes('documentNumber') && <span className="text-red-500">*</span>}
-                </label>
-                <input
-                  name="documentNumber"
-                  value={header.documentNumber || ''}
-                  onChange={handleHeaderChange}
-                  className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                  placeholder="Es. DDT-2024-001"
-                />
-              </div>
-              <div>
-                <label className="block font-medium mb-1 text-gray-700 dark:text-gray-300">
-                  Data documento {header.needsReview && headerValidation.missingFields.includes('documentDate') && <span className="text-red-500">*</span>}
-                </label>
-                <input
-                  name="documentDate"
-                  type="date"
-                  value={header.documentDate || ''}
-                  onChange={handleHeaderChange}
-                  className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                />
-              </div>
-              <div>
-                <label className="block font-medium mb-1 text-gray-700 dark:text-gray-300">
-                  Fornitore {header.needsReview && headerValidation.missingFields.includes('supplierName') && <span className="text-red-500">*</span>}
-                </label>
-                <input
-                  name="supplierName"
-                  value={header.supplierName || ''}
-                  onChange={handleHeaderChange}
-                  className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                  placeholder="Nome fornitore"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block font-medium mb-1 text-gray-700 dark:text-gray-300">Note documento</label>
-                <textarea
-                  name="notes"
-                  value={header.notes || ''}
-                  onChange={handleHeaderChange}
-                  rows={2}
-                  className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                  placeholder="Note aggiuntive"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Line items grid - only for create-capable users */}
-        {rawText && canCreate && (
-          <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Prodotti aggiunti</h2>
-              <Button onClick={addItem} variant="secondary" className="text-sm">
-                + Aggiungi riga prodotto
-              </Button>
-            </div>
-
-            {items.length === 0 ? (
-              <p className="text-gray-600 dark:text-gray-400">Nessun prodotto estratto. Aggiungi manualmente o verifica il testo OCR.</p>
-            ) : (
-              <>
-                {/* Mobile card view - stacked layout */}
-                <div className="md:hidden space-y-4">
-                  {items.map((item) => (
-                    <div key={item.id} className={`bg-white dark:bg-brand-700 rounded-xl border border-gray-200 dark:border-brand-600 p-4 space-y-3 ${item.needsReview ? 'border-l-4 border-yellow-400' : ''}`}>
-                      <div>
-                        <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">Prodotto</label>
-                        <input
-                          value={item.productName}
-                          onChange={(e) => handleItemChange(item.id, 'productName', e.target.value)}
-                          className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                          placeholder="Nome prodotto"
-                        />
-                        {item.reviewReasons && item.reviewReasons.length > 0 && (
-                          <div className="text-xs text-yellow-700 dark:text-yellow-400 mt-1">{item.reviewReasons.join(', ')}</div>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">Quantità</label>
-                          <NumberStepper
-                            value={item.quantity || 0}
-                            onChange={(v) => handleItemChange(item.id, 'quantity', v)}
-                            unit={item.unit || 'pz'}
-                            min={0}
-                          />
-                        </div>
-                        <div>
-                          <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">Unità</label>
-                          <select
-                            value={item.unit || ''}
-                            onChange={(e) => handleItemChange(item.id, 'unit', e.target.value)}
-                            className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                          >
-                            <option value="">Unità</option>
-                            <option value="kg">kg</option>
-                            <option value="g">g</option>
-                            <option value="l">l</option>
-                            <option value="ml">ml</option>
-                            <option value="pz">pz</option>
-                          </select>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">Lotto</label>
-                          <input
-                            value={item.lotCode || ''}
-                            onChange={(e) => handleItemChange(item.id, 'lotCode', e.target.value)}
-                            className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                            placeholder="Lotto"
-                          />
-                        </div>
-                        <div>
-                          <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">Scadenza</label>
-                          <input
-                            type="date"
-                            value={item.expiryDate || ''}
-                            onChange={(e) => handleItemChange(item.id, 'expiryDate', e.target.value)}
-                            className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">Note</label>
-                        <input
-                          value={item.notes || ''}
-                          onChange={(e) => handleItemChange(item.id, 'notes', e.target.value)}
-                          className="w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100"
-                          placeholder="Note"
-                        />
-                      </div>
-                      <div className="pt-2">
-                        <Button
-                          onClick={() => removeItem(item.id)}
-                          variant="ghost"
-                          className="w-full px-2 py-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
-                        >
-                          Rimuovi
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Desktop table view */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full table-auto border-collapse">
-                    <thead>
-                      <tr className="bg-gray-50 dark:bg-brand-700">
-                        <th className="p-2 text-left w-2/5 text-gray-900 dark:text-white">Prodotto</th>
-                        <th className="p-2 text-left w-1/6 text-gray-900 dark:text-white">Quantità</th>
-                        <th className="p-2 text-left w-1/6 text-gray-900 dark:text-white">Unità</th>
-                        <th className="p-2 text-left w-1/6 text-gray-900 dark:text-white">Lotto</th>
-                        <th className="p-2 text-left w-1/6 text-gray-900 dark:text-white">Scadenza</th>
-                        <th className="p-2 text-left w-1/6 text-gray-900 dark:text-white">Note</th>
-                        <th className="p-2 text-center w-16 text-gray-900 dark:text-white">Azioni</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {items.map((item) => (
-                        <tr key={item.id} className={`${item.needsReview ? 'bg-yellow-50/50 dark:bg-yellow-900/20' : ''}`}>
-                          <td className="p-1">
-                            <input
-                              value={item.productName}
-                              onChange={(e) => handleItemChange(item.id, 'productName', e.target.value)}
-                              className={`w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 ${item.needsReview ? 'border-yellow-400' : ''}`}
-                              placeholder="Nome prodotto"
-                            />
-                            {item.reviewReasons && item.reviewReasons.length > 0 && (
-                              <div className="text-xs text-yellow-700 dark:text-yellow-400 mt-1">{item.reviewReasons.join(', ')}</div>
-                            )}
-                          </td>
-                          <td className="p-1">
-                            <NumberStepper
-                              value={item.quantity || 0}
-                              onChange={(v) => handleItemChange(item.id, 'quantity', v)}
-                              unit={item.unit || 'pz'}
-                              min={0}
-                            />
-                          </td>
-                          <td className="p-1">
-                            <select
-                              value={item.unit || ''}
-                              onChange={(e) => handleItemChange(item.id, 'unit', e.target.value)}
-                              className={`w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 ${item.needsReview ? 'border-yellow-400' : ''}`}
-                            >
-                              <option value="">Unità</option>
-                              <option value="kg">kg</option>
-                              <option value="g">g</option>
-                              <option value="l">l</option>
-                              <option value="ml">ml</option>
-                              <option value="pz">pz</option>
-                            </select>
-                          </td>
-                          <td className="p-1">
-                            <input
-                              value={item.lotCode || ''}
-                              onChange={(e) => handleItemChange(item.id, 'lotCode', e.target.value)}
-                              className={`w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 ${item.needsReview ? 'border-yellow-400' : ''}`}
-                              placeholder="Lotto"
-                            />
-                          </td>
-                          <td className="p-1">
-                            <input
-                              type="date"
-                              value={item.expiryDate || ''}
-                              onChange={(e) => handleItemChange(item.id, 'expiryDate', e.target.value)}
-                              className={`w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 ${item.needsReview ? 'border-yellow-400' : ''}`}
-                            />
-                          </td>
-                          <td className="p-1">
-                            <input
-                              value={item.notes || ''}
-                              onChange={(e) => handleItemChange(item.id, 'notes', e.target.value)}
-                              className={`w-full border border-gray-300 dark:border-brand-600 rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 ${item.needsReview ? 'border-yellow-400' : ''}`}
-                              placeholder="Note"
-                            />
-                          </td>
-                          <td className="p-1 text-center">
-                            <Button
-                              onClick={() => removeItem(item.id)}
-                              variant="ghost"
-                              className="px-2 py-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
-                            >
-                              Rimuovi
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Action buttons - only for create-capable users */}
-        {rawText && canCreate && (
-          <div className="flex gap-3">
-            <Button onClick={saveDocument} variant="secondary">Salva Documento</Button>
-            <Button onClick={createInventoryFromItems} disabled={items.some(i => i.needsReview)}>
-              Crea lotti inventario {items.some(i => i.needsReview) && '(verifica righe)'}
+            <p className="text-red-600 dark:text-red-400 text-sm mb-3">{state.error}</p>
+            <Button onClick={handleReset} variant="secondary">
+              Riprova con un altro file
             </Button>
           </div>
+        )}
+
+        {/* Results panel - show when we have OCR results */}
+        {state.status === 'ready' && (
+          <>
+            {/* Raw text collapsible panel */}
+            {state.rawText && (
+              <details className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 group">
+                <summary className="flex items-center justify-between cursor-pointer list-none">
+                  <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Testo estratto (OCR)</h2>
+                  <span className="text-sm text-gray-500 dark:text-gray-400 group-open:rotate-180 transition-transform">▼</span>
+                </summary>
+                <textarea
+                  readOnly
+                  value={state.rawText}
+                  rows={6}
+                  className="mt-3 w-full p-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-gray-50 dark:bg-gray-800 font-mono text-sm text-gray-900 dark:text-gray-100"
+                  aria-label="Testo grezzo estratto dall'OCR"
+                />
+              </details>
+            )}
+
+            {/* Header review */}
+            <ReviewHeader
+              header={{
+                ...state.header,
+                originalValues: state.header.originalValues,
+                isModified: state.header.isModified,
+              }}
+              onChange={updateHeader}
+              disabled={!canCreate}
+              anomalyBreakdown={headerAnomalyBreakdown}
+            />
+
+            {/* Line items review */}
+            <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                  Prodotti estratti
+                  {hasItemsNeedingReview && (
+                    <NeedsReviewBadge needsReview={true} size="sm" />
+                  )}
+                  {itemsNeedingReviewCount > 0 && (
+                    <span className="text-xs bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded">
+                      {itemsNeedingReviewCount} da verificare
+                    </span>
+                  )}
+                </h2>
+                {totalReviewCount > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded">
+                      {totalReviewCount} anomalie totali
+                    </span>
+                  </div>
+                )}
+              </div>
+              <OCRReviewItems
+                items={state.items}
+                onUpdateItem={updateItem}
+                onRemoveItem={removeItem}
+                onApplySuggestedLotCode={applySuggestedLotCode}
+                onApplyGlobalLotCode={applyGlobalLotCode}
+                disabled={!canCreate}
+              />
+            </div>
+
+            {/* Diagnostic info */}
+            <div className="bg-gray-50 dark:bg-brand-900/30 rounded-xl border border-gray-200 dark:border-brand-700 p-4 text-sm text-gray-600 dark:text-gray-400">
+              <div className="flex flex-wrap gap-4">
+                <span>Motore: <code className="font-mono">{state.engine}</code></span>
+                <span>Tempo elaborazione: {state.processingTimeMs} ms</span>
+                <span>Righe: {state.items.length}</span>
+              </div>
+            </div>
+
+            {/* Action buttons */}
+            <div className="flex flex-wrap gap-3">
+              <Button onClick={saveDocument} variant="secondary" disabled={!canCreate}>
+                Salva Documento
+              </Button>
+              <Button
+                onClick={createInventoryFromItems}
+                disabled={!canCreate || hasItemsNeedingReview || headerNeedsReview || !isDocumentSaved}
+                variant="primary"
+              >
+                Crea lotti inventario
+              </Button>
+              {(hasItemsNeedingReview || headerNeedsReview || !isDocumentSaved) && (
+                <span className="flex items-center text-sm text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2">
+                  Rivedi e salva il documento prima di creare i lotti.
+                </span>
+              )}
+              <Button onClick={handleReset} variant="ghost" disabled={!canCreate}>
+                {isDocumentSaved ? 'Nuovo documento' : 'Annulla e scarta'}
+              </Button>
+            </div>
+          </>
         )}
 
         {/* History table - all users can view */}
@@ -675,9 +502,5 @@ const Documents: React.FC = () => {
     </AnimatedPage>
   );
 };
-
-function genItemId(): string {
-  return `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-}
 
 export default Documents;
