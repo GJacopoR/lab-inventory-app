@@ -100,6 +100,37 @@ export interface ProductListItem {
   defaultSupplierId?: number;
 }
 
+/** Lot — mirrors backend /api/v1/lots entity. Source of truth: PostgreSQL. */
+export interface LotDto {
+  id: number;
+  product_id: number;
+  supplier_id?: number;
+  quantity: number;
+  expiry_date?: string;
+  lot_number: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** Lot list item used by UI list views. */
+export interface LotListItem {
+  id: number;
+  product_id: number;
+  supplier_id?: number;
+  quantity: number;
+  expiry_date?: string;
+  lot_number: string;
+}
+
+/** Input for creating a lot. */
+export interface LotCreateInput {
+  product_id: number;
+  supplier_id?: number;
+  quantity: number;
+  expiry_date?: string;
+  lot_number: string;
+}
+
 /** Filter options for product listing. */
 export interface ProductFilter {
   search?: string;

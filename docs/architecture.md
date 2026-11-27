@@ -28,7 +28,8 @@ src/
 │   ├── inventoryRepository.ts
 │   ├── productRepository.ts      # Product: backend-first (PostgreSQL source, IndexedDB cache)
 │   ├── recipeRepository.ts
-│   └── supplierRepository.ts     # Supplier: backend-first (PostgreSQL source, IndexedDB cache)
+│   ├── supplierRepository.ts     # Supplier: backend-first (PostgreSQL source, IndexedDB cache)
+│   └── lotRepository.ts          # Lot: backend-first write-through (PostgreSQL source, IndexedDB cache)
 └── domain/               # Domain types (recipeTypes.ts, inventoryTypes.ts, documentTypes.ts)
 ```
 
@@ -125,6 +126,39 @@ Client UI  →  Repository (productRepository/supplierRepository)
 | Products | `GET /api/v1/products`, `GET /api/v1/products/{id}`, `POST /api/v1/products`, `PATCH /api/v1/products/{id}`, `DELETE /api/v1/products/{id}` | `canRead` / `canCreate` / `canEdit` / `canDelete` |
 
 Backend models: `app/models.py` (`Supplier`, `Product`). Schemas: `app/schemas/supplier.py`, `app/schemas/product.py`. Alembic migration: `003_suppliers_products`.
+
+## Backend-First: Lots (M1B-B-SYNC-3)
+
+Starting with M1B-B-SYNC-3, `lots` use PostgreSQL as the source of truth, exposed via REST API under `/api/v1/lots`. IndexedDB remains a read-through cache.
+
+### Data flow
+
+```
+Client UI  →  Repository (lotRepository)
+              │
+              ├─ WRITE: POST/PATCH/DELETE → REST API → PostgreSQL
+              │                                ↓
+              │                            on 2xx → update IndexedDB cache
+              │
+              └─ READ: IndexedDB (local, synchronous)
+                           ↓ stale/empty → fetchFromBackend() → PostgreSQL → update cache
+```
+
+### Guarantees
+
+- **No silent deletion**: deletes always go through the API; the local cache entry is removed only after the API returns success.
+- **No offline queue**: write operations fail fast if the backend is unreachable; no client-side write buffering.
+- **RBAC enforcement**: all mutating endpoints require the corresponding capability (`canCreate`, `canEdit`, `canDelete`) via FastAPI dependencies; reads require `canRead`.
+- **Existing flows untouched**: movements, recipes and legacy Dexie tables continue to use IndexedDB only — no changes to their repositories or UI flows.
+- **Legacy lots untouched**: legacy `lots` in IndexedDB are never modified by `lotRepository`.
+
+### API surface
+
+| Entity | Endpoints | Auth |
+|--------|-----------|------|
+| Lots | `GET /api/v1/lots`, `GET /api/v1/lots/{id}`, `POST /api/v1/lots`, `PATCH /api/v1/lots/{id}`, `DELETE /api/v1/lots/{id}` | `canRead` / `canCreate` / `canEdit` / `canDelete` |
+
+Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic migration: `004_lots`.
 
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 

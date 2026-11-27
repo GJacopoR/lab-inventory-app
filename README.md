@@ -85,5 +85,6 @@ npm run deploy     # Deploy to GitHub Pages (gh-pages branch)
 - **Offline support** via service worker
 - **Data backup/restore** for safety
 - **Data migration** Dexie (IndexedDB) → PostgreSQL backend (suppliers and products, admin-only)
+- **Lots backend-first** (M1B-B-SYNC-3): `/api/v1/lots` CRUD with write-through IndexedDB cache
 
 See `docs/` for detailed documentation.

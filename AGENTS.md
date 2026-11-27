@@ -14,6 +14,7 @@ See `README.md` for key commands and `docs/runbook.md` for the full command chec
 - **Router**: `src/App.tsx` - Protected routes wrapper
 - **Auth**: `src/auth/AuthContext.tsx` - Role-based capabilities (see below)
 - **DB**: `src/repositories/db.ts` - 13 Dexie tables (see `docs/architecture.md` for schema)
+- **Repositories**: `src/repositories/` - productRepository, supplierRepository, lotRepository (backend-first write-through), backupRepository (export/import, validation)
 - **PWA config**: `vite.config.mts` - base path via GITHUB_PAGES env var
 - **Backup**: `src/repositories/backupRepository.ts` (export/import, validation)
 - **Pages**: `src/pages/` - Dashboard, Inventory, Recipes, Labels, Settings, Documents, Migration

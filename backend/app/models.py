@@ -150,6 +150,7 @@ class Supplier(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     products: Mapped[list["Product"]] = relationship("Product", back_populates="supplier")
+    lots: Mapped[list["Lot"]] = relationship("Lot", back_populates="supplier")
 
 
 class Product(Base):
@@ -167,3 +168,29 @@ class Product(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     supplier: Mapped[Optional["Supplier"]] = relationship("Supplier", back_populates="products")
+    lots: Mapped[list["Lot"]] = relationship("Lot", back_populates="product")
+
+
+class Lot(Base):
+    """Lotto di magazzino — fonte di verità in PostgreSQL.
+
+    Riferisce un prodotto obbligatorio e un fornitore opzionale.
+    I movimenti restano in IndexedDB (frontend) e non sono rappresentati qui.
+    """
+    __tablename__ = "lots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    supplier_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    quantity: Mapped[float] = mapped_column(nullable=False, default=0.0)
+    expiry_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    lot_number: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    product: Mapped["Product"] = relationship("Product", back_populates="lots")
+    supplier: Mapped[Optional["Supplier"]] = relationship("Supplier", back_populates="lots")

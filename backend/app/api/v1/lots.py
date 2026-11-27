@@ -1,0 +1,150 @@
+"""Lot CRUD API endpoints."""
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.dependencies import require_capability
+from app.config import settings
+from app.database import get_db
+from app.models import CapabilityEnum, Lot, Product, Supplier
+from app.schemas.lot import (
+    LotCreate,
+    LotListItem,
+    LotResponse,
+    LotUpdate,
+)
+
+router = APIRouter(prefix="/lots", tags=["lots"])
+
+
+@router.get("", response_model=List[LotListItem])
+async def list_lots(
+    current_user: None = Depends(require_capability(CapabilityEnum.CAN_READ)),
+    db: AsyncSession = Depends(get_db),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    search: Optional[str] = Query(None, description="Cerca per numero di lotto"),
+    product_id: Optional[int] = Query(None, description="Filtra per prodotto"),
+    supplier_id: Optional[int] = Query(None, description="Filtra per fornitore"),
+) -> List[LotListItem]:
+    """List lots with optional search, pagination, and filters."""
+    stmt = select(Lot)
+    if search:
+        stmt = stmt.where(Lot.lot_number.ilike(f"%{search}%"))
+    if product_id is not None:
+        stmt = stmt.where(Lot.product_id == product_id)
+    if supplier_id is not None:
+        stmt = stmt.where(Lot.supplier_id == supplier_id)
+    stmt = stmt.offset(skip).limit(limit)
+    result = await db.execute(stmt)
+    lots = result.scalars().all()
+    return [LotListItem.model_validate(lot) for lot in lots]
+
+
+@router.get("/{lot_id}", response_model=LotResponse)
+async def get_lot(
+    lot_id: int,
+    current_user: None = Depends(require_capability(CapabilityEnum.CAN_READ)),
+    db: AsyncSession = Depends(get_db),
+) -> LotResponse:
+    """Get a single lot by ID."""
+    result = await db.execute(select(Lot).where(Lot.id == lot_id))
+    lot = result.scalar_one_or_none()
+    if not lot:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lotto non trovato")
+    return LotResponse.model_validate(lot)
+
+
+@router.post("", response_model=LotResponse, status_code=status.HTTP_201_CREATED)
+async def create_lot(
+    lot_in: LotCreate,
+    current_user: None = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> LotResponse:
+    """Create a new lot."""
+    # Validate product exists (mandatory)
+    result = await db.execute(select(Product).where(Product.id == lot_in.product_id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Prodotto di riferimento non esistente",
+        )
+
+    # Validate supplier exists if provided (optional)
+    if lot_in.supplier_id is not None:
+        result = await db.execute(select(Supplier).where(Supplier.id == lot_in.supplier_id))
+        if result.scalar_one_or_none() is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Fornitore di riferimento non esistente",
+            )
+
+    lot = Lot(
+        product_id=lot_in.product_id,
+        supplier_id=lot_in.supplier_id,
+        quantity=lot_in.quantity,
+        expiry_date=lot_in.expiry_date,
+        lot_number=lot_in.lot_number,
+    )
+    db.add(lot)
+    await db.commit()
+    await db.refresh(lot)
+    return LotResponse.model_validate(lot)
+
+
+@router.patch("/{lot_id}", response_model=LotResponse)
+async def update_lot(
+    lot_id: int,
+    lot_in: LotUpdate,
+    current_user: None = Depends(require_capability(CapabilityEnum.CAN_EDIT)),
+    db: AsyncSession = Depends(get_db),
+) -> LotResponse:
+    """Update an existing lot."""
+    result = await db.execute(select(Lot).where(Lot.id == lot_id))
+    lot = result.scalar_one_or_none()
+    if not lot:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lotto non trovato")
+
+    # Validate product exists if being changed
+    if lot_in.product_id is not None:
+        result = await db.execute(select(Product).where(Product.id == lot_in.product_id))
+        if result.scalar_one_or_none() is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Prodotto di riferimento non esistente",
+            )
+
+    # Validate supplier exists if being changed
+    if lot_in.supplier_id is not None:
+        result = await db.execute(select(Supplier).where(Supplier.id == lot_in.supplier_id))
+        if result.scalar_one_or_none() is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Fornitore di riferimento non esistente",
+            )
+
+    update_data = lot_in.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(lot, field, value)
+
+    await db.commit()
+    await db.refresh(lot)
+    return LotResponse.model_validate(lot)
+
+
+@router.delete("/{lot_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_lot(
+    lot_id: int,
+    current_user: None = Depends(require_capability(CapabilityEnum.CAN_DELETE)),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Delete a lot."""
+    result = await db.execute(select(Lot).where(Lot.id == lot_id))
+    lot = result.scalar_one_or_none()
+    if not lot:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lotto non trovato")
+
+    await db.delete(lot)
+    await db.commit()
