@@ -1,0 +1,231 @@
+/**
+ * E2E tests for M1B-INFRA-E2E-1: isolated E2E environment.
+ *
+ * These tests run against the isolated E2E stack:
+ *   - PostgreSQL on port 55433 (db: inventory_e2e)
+ *   - Backend FastAPI on port 8010
+ *   - Frontend Vite dev server on port 5174 (served via scripts/e2e-serve.mjs)
+ *
+ * Credentials: the E2E admin user (e2e-admin@local.test, role admin) is created
+ * by scripts/e2e-setup.mjs; its password lives ONLY in .env.e2e (never committed,
+ * never logged). The password is read at runtime from .env.e2e by loadEnvPassword().
+ *
+ * Scenarios:
+ *  1. Login as E2E admin → dashboard
+ *  2. Role-based navigation: Settings visible for admin
+ *  3. Main pages accessible (inventory, recipes, documents, labels)
+ *  4. Suppliers catalog API: CRUD via direct fetch (no UI exists yet)
+ *  5. Products catalog API: CRUD via direct fetch
+ *  6. Unauthenticated API calls return 401
+ */
+
+import { test, expect } from '@playwright/test';
+
+const E2E_ADMIN_EMAIL = process.env.E2E_ADMIN_EMAIL || 'e2e-admin@local.test';
+
+/**
+ * Legge la password E2E da .env.e2e se la variabile d'ambiente non è già stata
+ * iniettata nello shell.
+ */
+function loadEnvPassword(): string | undefined {
+  const fs = require('fs');
+  const path = require('path');
+  const envPath = path.join(__dirname, '../../.env.e2e');
+  if (!fs.existsSync(envPath)) return undefined;
+  const content = fs.readFileSync(envPath, 'utf8');
+  const m = content.match(/^E2E_ADMIN_PASSWORD=(.*)$/m);
+  return m ? m[1] : undefined;
+}
+
+const E2E_ADMIN_PASSWORD = loadEnvPassword() || process.env.E2E_ADMIN_PASSWORD;
+
+if (!E2E_ADMIN_PASSWORD) {
+  throw new Error(
+    'E2E_ADMIN_PASSWORD non impostato. Esegui prima: npm run e2e:env:up (scrive .env.e2e) '
+    + 'e fonteggia il segreto, oppure imposta E2E_ADMIN_PASSWORD manualmente.'
+  );
+}
+
+const FRONTEND_BASE = 'http://localhost:5174';
+const BACKEND_BASE = 'http://localhost:8010';
+
+/** Login via UI e redirect al dashboard. */
+async function login(page, email = E2E_ADMIN_EMAIL, password = E2E_ADMIN_PASSWORD) {
+  await page.goto(`${FRONTEND_BASE}/`);
+
+  await expect(page.locator('input[type="text"]')).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('input[type="password"]')).toBeVisible();
+
+  await page.fill('input[type="text"]', email);
+  await page.fill('input[type="password"]', password);
+  await page.click('button:has-text("Entra")');
+
+  await expect(page).toHaveURL(/.*\/dashboard/, { timeout: 15000 });
+}
+
+/** Ottieni access token effettuando login diretto contro l'API backend. */
+async function getAccessToken(email = E2E_ADMIN_EMAIL, password = E2E_ADMIN_PASSWORD) {
+  const res = await fetch(`${BACKEND_BASE}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: email, password }),
+  });
+  expect(res.status).toBe(200);
+  const data = await res.json();
+  return data.access_token;
+}
+
+async function apiFetch(path, { method = 'GET', body, token } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const res = await fetch(`${BACKEND_BASE}${path}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return res;
+}
+
+test.describe('E2E Environment - Auth & Navigation', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.context().clearCookies();
+  });
+
+  test('E2E-01. Login as E2E admin → dashboard', async ({ page }) => {
+    await login(page);
+    await expect(page.locator('h1:has-text("Operazioni di Inventario")').first()).toBeVisible({
+      timeout: 10000,
+    });
+    // La dashboard mostra l'email dell'utente loggato (non lo username "e2e_admin").
+    // L'utente E2E ha email e2e-admin@local.test, che appare nel body dopo il login.
+    await expect(page.locator('text=e2e-admin@local.test').first()).toBeVisible({ timeout: 5000 });
+  });
+
+  test('E2E-02. Admin sees Settings in navigation', async ({ page }) => {
+    await login(page);
+    await expect(
+      page.locator('a[href="/settings"], nav a:has-text("Impostazioni")').first()
+    ).toBeVisible({ timeout: 5000 });
+  });
+
+  test('E2E-03. Main pages accessible for admin', async ({ page }) => {
+    await login(page);
+
+    await page.click('a[href="/inventory"], nav a:has-text("Inventario")');
+    await page.waitForURL(/.*\/inventory/);
+    await expect(page.locator('h1:has-text("Inventario")').first()).toBeVisible({ timeout: 10000 });
+
+    await page.click('a[href="/recipes"], nav a:has-text("Ricette")');
+    await page.waitForURL(/.*\/recipes/);
+    await expect(page.locator('h1:has-text("Ricette")').first()).toBeVisible({ timeout: 10000 });
+
+    await page.click('a[href="/documents"], nav a:has-text("Documenti")');
+    await page.waitForURL(/.*\/documents/);
+    await expect(page.locator('h1:has-text("Documenti")').first()).toBeVisible({ timeout: 10000 });
+
+    await page.click('a[href="/labels"], nav a:has-text("Etichette")');
+    await page.waitForURL(/.*\/labels/);
+    await expect(page.locator('h1:has-text("Archivio etichette")').first()).toBeVisible({
+      timeout: 10000,
+    });
+  });
+
+  test('E2E-04. Session persists across reload', async ({ page }) => {
+    await login(page);
+    await page.reload();
+    await expect(page).toHaveURL(/.*\/dashboard/);
+    await expect(page.locator('h1:has-text("Operazioni di Inventario")').first()).toBeVisible({
+      timeout: 10000,
+    });
+  });
+});
+
+test.describe('E2E Environment - Catalog API (backend-first suppliers/products)', () => {
+  let token;
+
+  test.beforeAll(async () => {
+    token = await getAccessToken();
+  });
+
+  test('E2E-05. Unauthenticated API call returns 401', async () => {
+    const res = await apiFetch('/api/v1/suppliers');
+    expect(res.status).toBe(401);
+  });
+
+  test('E2E-06. Suppliers: list empty, create, get, update, delete', async () => {
+    // List empty
+    let res = await apiFetch('/api/v1/suppliers', { token });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([]);
+
+    // Create
+    res = await apiFetch('/api/v1/suppliers', {
+      method: 'POST',
+      token,
+      body: { name: 'Fornitore E2E', contact: 'e2e@test.it' },
+    });
+    expect(res.status).toBe(201);
+    const created = await res.json();
+    expect(created.name).toBe('Fornitore E2E');
+    expect(created.contact).toBe('e2e@test.it');
+    const supplierId = created.id;
+
+    // Get
+    res = await apiFetch(`/api/v1/suppliers/${supplierId}`, { token });
+    expect(res.status).toBe(200);
+    const got = await res.json();
+    expect(got.id).toBe(supplierId);
+
+    // Update
+    res = await apiFetch(`/api/v1/suppliers/${supplierId}`, {
+      method: 'PATCH',
+      token,
+      body: { name: 'Fornitore E2E Aggiornato' },
+    });
+    expect(res.status).toBe(200);
+    const updated = await res.json();
+    expect(updated.name).toBe('Fornitore E2E Aggiornato');
+
+    // Delete
+    res = await apiFetch(`/api/v1/suppliers/${supplierId}`, { method: 'DELETE', token });
+    expect(res.status).toBe(204);
+
+    res = await apiFetch(`/api/v1/suppliers/${supplierId}`, { token });
+    expect(res.status).toBe(404);
+  });
+
+  test('E2E-07. Products: list empty, create, get, update, delete', async () => {
+    let res = await apiFetch('/api/v1/products', { token });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([]);
+
+    res = await apiFetch('/api/v1/products', {
+      method: 'POST',
+      token,
+      body: { name: 'Prodotto E2E', sku: 'E2E-001', default_unit: 'kg' },
+    });
+    expect(res.status).toBe(201);
+    const created = await res.json();
+    expect(created.name).toBe('Prodotto E2E');
+    expect(created.sku).toBe('E2E-001');
+    const productId = created.id;
+
+    res = await apiFetch(`/api/v1/products/${productId}`, { token });
+    expect(res.status).toBe(200);
+
+    res = await apiFetch(`/api/v1/products/${productId}`, {
+      method: 'PATCH',
+      token,
+      body: { name: 'Prodotto E2E Aggiornato' },
+    });
+    expect(res.status).toBe(200);
+    const updated = await res.json();
+    expect(updated.name).toBe('Prodotto E2E Aggiornato');
+
+    res = await apiFetch(`/api/v1/products/${productId}`, { method: 'DELETE', token });
+    expect(res.status).toBe(204);
+
+    res = await apiFetch(`/api/v1/products/${productId}`, { token });
+    expect(res.status).toBe(404);
+  });
+});

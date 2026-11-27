@@ -19,9 +19,11 @@ lerna-debug.log*
 .env.development.local
 .env.test.local
 .env.production.local
+.env.e2e
 
 # NON ignorare il file di esempio se decidi di usarlo per mostrare la struttura delle variabili
 !.env.example
+!.env.e2e.example
 
 # --- File di sistema e OS ---
 DS_Store
@@ -58,6 +60,7 @@ desktop.ini
 # --- Test artifacts ---
 playwright-report/
 test-results/
+.e2e/
 
 # --- Backend artifacts and secrets ---
 backend/.env

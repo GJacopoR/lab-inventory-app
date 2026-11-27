@@ -39,6 +39,34 @@ Roles are hierarchical: `lettura` < `operatore` < `admin`.
 
 **Note**: Demo usernames happen to match role names, but this is temporary. Permissions are derived from the `role` field in the user record, not the username.
 
+L’agente è responsabile del ciclo di vita dell’ambiente E2E locale.
+
+Può:
+- avviare, verificare, riavviare e fermare lo stack E2E tramite `scripts/e2e-lifecycle.mjs`;
+- usare solo le porte E2E dedicate (PostgreSQL 55433, Backend 8010, Frontend 5174);
+- terminare esclusivamente i processi figli che ha avviato (tracciati in `.e2e/state.json`);
+- usare `child.kill('SIGTERM')` dal gestore di processo E2E.
+
+Non può:
+- usare pkill o kill generici da shell;
+- toccare servizi demo, produzione o processi non tracciati;
+- modificare credenziali reali;
+- eseguire push senza approvazione.
+
+### Comandi E2E
+
+| Comando | Descrizione |
+|---------|-------------|
+| `npm run e2e:env:up` | Crea ambiente E2E isolato (`.env.e2e`, container PG, DB, utente) |
+| `npm run e2e:start` | Avvia e verifica stack (PG 55433 + Backend 8010 + Frontend 5174) |
+| `npm run e2e:status` | Mostra stato e salute dello stack |
+| `npm run e2e:restart` | Riavvia tutto lo stack E2E |
+| `npm run e2e:restart:backend` | Riavvia solo il backend E2E (8010) |
+| `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
+| `npm run e2e:stop` | Ferma solo i processi tracciati |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue Playwright E2E |
+| `npm run test:e2e:e2e` | Esegue Playwright E2E contro stack esterno |
+
 ## Mobile vs Desktop Behavior
 
 **Mobile navigation** (`AuthenticatedShell.tsx`):

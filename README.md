@@ -25,12 +25,39 @@ npm run dev          # Start dev server at http://localhost:5173
 | `npm run test:e2e:ocr:journey` | Explicit serial workflow |
 | `npm run test:e2e:ocr:isolated` | Parallel isolated tests (mocked OCR) |
 | `npm run test:e2e:ocr:all` | Both suites |
+| `npm run test:e2e:e2e` | Isolated E2E suite (Auth & Catalog) against external stack |
+| `npm run e2e:start` | Start isolated E2E stack (PostgreSQL 55433 + Backend 8010 + Frontend 5174) |
+| `npm run e2e:status` | Show E2E stack status and health checks |
+| `npm run e2e:restart` | Restart entire E2E stack |
+| `npm run e2e:restart:backend` | Restart only E2E backend (uvicorn on 8010) |
+| `npm run e2e:restart:frontend` | Restart only E2E frontend (Vite on 5174) |
+| `npm run e2e:stop` | Stop only tracked E2E processes |
+| `npm run e2e:test` | Start stack, verify health, run Playwright E2E (stack stays up) |
+| `npm run e2e:env:up` | Create isolated E2E environment (`.env.e2e`, DB, user) |
+| `npm run e2e:serve` | Legacy: start E2E stack without PID tracking |
+
+### E2E Stack Ports
+
+| Service | Port | Notes |
+|---------|------|-------|
+| PostgreSQL E2E | 55433 | Container `inventory-e2e-postgres`, db `inventory_e2e` |
+| Backend E2E | 8010 | FastAPI uvicorn, tracked by `scripts/e2e-lifecycle.mjs` |
+| Frontend E2E | 5174 | Vite dev server, tracked by `scripts/e2e-lifecycle.mjs` |
+
+**Demo ports — fuori perimetro, NON toccare**: PostgreSQL demo 55432, backend demo 8009, frontend demo 5173.
 
 **Important**: All E2E tests mock `POST /ocr/extract`. They:
 - Do NOT start PaddleOCR/Docker
 - Do NOT verify real OCR accuracy
 - Do NOT write persistent data
 - Real backend verification is a separate concern (not in this repo)
+
+**Lifecycle rules**:
+- Use `npm run e2e:start` / `e2e:stop` / `e2e:restart:*` to manage the stack.
+- Only processes started by `scripts/e2e-lifecycle.mjs` are tracked in `.e2e/state.json` and can be terminated.
+- Never use `pkill`, `killall`, or shell `kill` to terminate E2E processes.
+- Never terminate untracked processes on E2E ports; report them instead.
+- `.e2e/state.json` contains no secrets.
 
 ## Quality Gate
 

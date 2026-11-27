@@ -471,5 +471,126 @@ npm run test:e2e:auth
 
 ---
 
+---
+
+## 13. Creazione utente amministratore (CLI)
+
+Il backend espone un comando CLI per creare un utente nel database configurato,
+con password inserita manualmente e mai stampata a video.
+
+### Comando
+
+```bash
+cd backend
+.venv/bin/python -m app.cli create-user
+```
+
+### Comportamento
+
+1. Chiede `email` (usata anche come username).
+2. Chiede `role` tra: `admin`, `operator`, `viewer`.
+3. Chiede `password` due volte con `getpass` (input nascosto, mai stampato).
+4. Verifica che le due password coincidano.
+5. Valida la lunghezza minima della password (8 caratteri).
+6. Hasha la password con bcrypt prima del salvataggio.
+7. Crea l'utente nel database configurato (`settings.database_url`).
+8. Restituisce exit code 0 se successo, 1 se errore.
+
+### Vincoli di sicurezza
+
+- La password NON viene mai accettata da argomento CLI.
+- La password NON viene mai stampata a video.
+- Non vengono creati utenti demo né password di default.
+- Ogni utente deve essere creato esplicitamente dall'operatore.
+
+### Esempio di output
+
+```
+Email: admin@azienda.it
+Role (admin, operator, viewer): admin
+Password: ••••••••••••••••
+Conferma password: ••••••••••••••••
+Utente creato con successo.
+```
+
+### Test
+
+```bash
+cd backend
+.venv/bin/pytest -q tests/test_cli.py
+```
+
+---
+
+## 14. Demo mobile validata
+
+URL locale: http://192.168.100.239:5173
+
+- Backend: uvicorn app.main:app su 0.0.0.0:8009
+- Database demo: Docker PostgreSQL su 127.0.0.1:55432
+- Server demo: node scripts/serve-demo.mjs
+- Admin: creato manualmente con `app.cli create-user`
+- Test superati:
+  - login
+  - dashboard
+  - refresh con sessione persistente
+  - logout
+  - nuovo login
+
+Nessuna email, password, token o segreto inserito in questa sezione.
+
+---
+
 **Fine Runbook M1B-A**  
 *Per modifiche: aggiorna questo file e `migration_analysis.md` sezione M1B-A. Non duplicare info in altri doc.*
+
+---
+## 15. Stack E2E Isolato (M1B-INFRA-E2E)
+
+### Scopo
+
+Stack isolato per test end-to-end autonomi, separato dai servizi demo e produzione:
+
+| Service | Porta | Descrizione |
+|---------|-------|-------------|
+| PostgreSQL E2E | 55433 | Container `inventory-e2e-postgres`, db `inventory_e2e` |
+| Backend E2E | 8010 | FastAPI uvicorn, tracciato da `scripts/e2e-lifecycle.mjs` |
+| Frontend E2E | 5174 | Vite dev server, tracciato da `scripts/e2e-lifecycle.mjs` |
+
+**Porte demo — fuori perimetro, NON toccare**: PostgreSQL demo 55432, backend demo 8009, frontend demo 5173.
+
+### Comandi Lifecycle
+
+| Comando | Descrizione |
+|---------|-------------|
+| `npm run e2e:env:up` | Crea ambiente E2E isolato (`.env.e2e`, container PG, DB, utente) |
+| `npm run e2e:start` | Avvia e verifica stack (PG 55433 + Backend 8010 + Frontend 5174); salva PID in `.e2e/state.json` |
+| `npm run e2e:status` | Mostra stato e salute (`/health`, `/ready`, `/`) |
+| `npm run e2e:restart` | Ferma e riavvia tutto lo stack |
+| `npm run e2e:restart:backend` | Riavvia solo il backend tracciato |
+| `npm run e2e:restart:frontend` | Riavvia solo il frontend tracciato |
+| `npm run e2e:stop` | Ferma solo i processi tracciati (SIGTERM via Node) |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue Playwright (stack resta attivo) |
+| `npm run test:e2e:e2e` | Esegue solo Playwright contro stack esterno (`E2E_EXTERNAL_STACK=1`) |
+
+### Regole di Gestione Processi
+
+- I PID dei processi avviati dal lifecycle sono salvati in `.e2e/state.json` (nessun segreto).
+- Solo i processi figli avviati dallo script possono essere terminati (`child.kill('SIGTERM')`).
+- **Vietato** usare `pkill`, `killall` o shell `kill` per terminare processi E2E.
+- Se una porta E2E è occupata da un processo **non tracciato**, non viene terminato: viene segnalato PID, porta e comando.
+- `.e2e/state.json` non contiene credenziali, token o segreti.
+
+### Esecuzione Test
+
+```bash
+# Avvia stack ed esegue test E2E (stack rimane attivo)
+npm run e2e:test
+
+# Oppure: avvia stack manualmente, poi esegui Playwright
+npm run e2e:start
+E2E_EXTERNAL_STACK=1 npx playwright test tests/e2e/auth-and-catalog.spec.ts --project=chromium-e2e
+
+# Ferma stack
+npm run e2e:stop
+```
