@@ -19,10 +19,21 @@ export default defineConfig({
   },
   projects: [
     {
-      // Auth tests - against real backend
+      // Auth tests - against real backend (demo, port 8009)
       name: 'chromium-auth',
       use: { ...devices['Desktop Chrome'] },
       testMatch: 'auth/**/*.spec.ts',
+      fullyParallel: false,
+      workers: 1,
+    },
+    {
+      // E2E tests - isolated environment (ports 55433/8010/5174)
+      name: 'chromium-e2e',
+      use: {
+        ...devices['Desktop Chrome'],
+        baseURL: 'http://localhost:5174',
+      },
+      testMatch: 'auth-and-catalog.spec.ts',
       fullyParallel: false,
       workers: 1,
     },

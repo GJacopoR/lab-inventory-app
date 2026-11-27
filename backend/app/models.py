@@ -137,3 +137,33 @@ class UnitConversion(Base):
     __table_args__ = (
         UniqueConstraint("from_unit", "to_unit", name="uq_unit_conversion"),
     )
+
+
+class Supplier(Base):
+    """Anagrafica fornitore — fonte di verità in PostgreSQL."""
+    __tablename__ = "suppliers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    contact: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    products: Mapped[list["Product"]] = relationship("Product", back_populates="supplier")
+
+
+class Product(Base):
+    """Articolo/inventario base — fonte di verità in PostgreSQL."""
+    __tablename__ = "products"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    sku: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    default_unit: Mapped[str] = mapped_column(String(20), nullable=False)
+    default_supplier_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    supplier: Mapped[Optional["Supplier"]] = relationship("Supplier", back_populates="products")

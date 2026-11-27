@@ -64,6 +64,50 @@ export interface Recipe {
   allergens?: string[];
 }
 
+/** Supplier — mirrors backend /api/v1/suppliers entity. Source of truth: PostgreSQL. */
+export interface SupplierDto {
+  id: number;
+  name: string;
+  contact?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Product — mirrors backend /api/v1/products entity. Source of truth: PostgreSQL. */
+export interface ProductDto {
+  id: number;
+  name: string;
+  sku?: string;
+  defaultUnit: string;
+  defaultSupplierId?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Paginated/supplier list item used by UI list views. */
+export interface SupplierListItem {
+  id: number;
+  name: string;
+  contact?: string;
+}
+
+/** Product list item used by UI list views. */
+export interface ProductListItem {
+  id: number;
+  name: string;
+  sku?: string;
+  defaultUnit: string;
+  defaultSupplierId?: number;
+}
+
+/** Filter options for product listing. */
+export interface ProductFilter {
+  search?: string;
+  supplierId?: number;
+  skip?: number;
+  limit?: number;
+}
+
 export interface ProductionBatch {
   id: string;
   recipeId: string;

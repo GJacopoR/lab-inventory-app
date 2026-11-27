@@ -49,14 +49,15 @@ export default defineConfig(() => {
       }),
     ],
     server: {
+      port: Number(process.env.VITE_PORT) || 5173,
       proxy: {
         '/api/v1': {
-          target: 'http://localhost:8009',
+          target: process.env.VITE_API_BASE || 'http://localhost:8009',
           changeOrigin: true,
           secure: false,
         },
         '/health': {
-          target: 'http://localhost:8009',
+          target: process.env.VITE_API_BASE || 'http://localhost:8009',
           changeOrigin: true,
           secure: false,
         },

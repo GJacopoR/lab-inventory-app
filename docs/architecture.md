@@ -25,7 +25,9 @@ src/
 │   ├── backupRepository.ts # Export/restore functions
 │   ├── documentRepository.ts
 │   ├── inventoryRepository.ts
-│   └── recipeRepository.ts
+│   ├── productRepository.ts      # Product: backend-first (PostgreSQL source, IndexedDB cache)
+│   ├── recipeRepository.ts
+│   └── supplierRepository.ts     # Supplier: backend-first (PostgreSQL source, IndexedDB cache)
 └── domain/               # Domain types (recipeTypes.ts, inventoryTypes.ts, documentTypes.ts)
 ```
 
@@ -69,8 +71,8 @@ OCR processing lives in `src/util/ocr.ts` (using Tesseract.js). The flow:
 | Table | Source | Notes |
 |-------|--------|-------|
 | `users` | `src/models.ts` | Auth users (bcrypt password hash) |
-| `suppliers` | `src/models.ts` | Supplier master data |
-| `products` | `src/models.ts` | Legacy product master data |
+| `suppliers` | `src/models.ts` | Supplier master data (Dexie cache; source of truth: PostgreSQL `suppliers`) |
+| `products` | `src/models.ts` | Legacy product master data (Dexie cache; source of truth: PostgreSQL `products`) |
 | `lots` | `src/models.ts` | Legacy lot tracking |
 | `movements` | `src/models.ts` | Legacy stock movements |
 | `inventoryItems` | `src/domain/inventoryTypes.ts` | Primary inventory items |
@@ -89,3 +91,36 @@ OCR processing lives in `src/util/ocr.ts` (using Tesseract.js). The flow:
 - Legacy tables `lots` and `movements` are **not** included in backup
 - Restore runs in transaction: clears then bulk-adds all tables
 - Settings page provides export/import UI with confirmation dialog
+
+## Backend-First: Suppliers and Products (M1B-B-SYNC-1)
+
+Starting with M1B-B-SYNC-1, `suppliers` and `products` use PostgreSQL as the source of truth, exposed via REST API under `/api/v1/suppliers` and `/api/v1/products`. IndexedDB remains a read-through cache.
+
+### Data flow
+
+```
+Client UI  →  Repository (productRepository/supplierRepository)
+              │
+              ├─ WRITE: POST/PATCH/DELETE → REST API → PostgreSQL
+              │                                ↓
+              │                            on 2xx → update IndexedDB cache
+              │
+              └─ READ: IndexedDB (local, synchronous)
+                           ↓ stale/empty → fetchFromBackend() → PostgreSQL → update cache
+```
+
+### Guarantees
+
+- **No silent deletion**: deletes always go through the API; the local cache entry is removed only after the API returns success.
+- **No offline queue**: write operations fail fast if the backend is unreachable; no client-side write buffering.
+- **RBAC enforcement**: all mutating endpoints require the corresponding capability (`canCreate`, `canEdit`, `canDelete`) via FastAPI dependencies; reads require `canRead`.
+- **Existing flows untouched**: lots, movements, documents, recipes and legacy Dexie tables continue to use IndexedDB only — no changes to their repositories or UI flows.
+
+### API surface
+
+| Entity | Endpoints | Auth |
+|--------|-----------|------|
+| Suppliers | `GET /api/v1/suppliers`, `GET /api/v1/suppliers/{id}`, `POST /api/v1/suppliers`, `PATCH /api/v1/suppliers/{id}`, `DELETE /api/v1/suppliers/{id}` | `canRead` / `canCreate` / `canEdit` / `canDelete` |
+| Products | `GET /api/v1/products`, `GET /api/v1/products/{id}`, `POST /api/v1/products`, `PATCH /api/v1/products/{id}`, `DELETE /api/v1/products/{id}` | `canRead` / `canCreate` / `canEdit` / `canDelete` |
+
+Backend models: `app/models.py` (`Supplier`, `Product`). Schemas: `app/schemas/supplier.py`, `app/schemas/product.py`. Alembic migration: `003_suppliers_products`.

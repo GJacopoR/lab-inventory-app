@@ -8,6 +8,7 @@ import { FullConfig } from '@playwright/test';
 import { PostgreSqlContainer, StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { execSync, spawn } from 'child_process';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { Client } from 'pg';
 
@@ -17,8 +18,58 @@ let usingExternalDb = false;
 let externalDbName: string | null = null;
 const TEST_BACKEND_PORT = 8009;
 
+// Stack E2E isolato già avviato esternamente (M1B-INFRA-E2E-1):
+// PostgreSQL 55433 + backend 8010 + frontend 5174 gestiti da e2e-setup/e2e-serve.
+const E2E_EXTERNAL_STACK = process.env.E2E_EXTERNAL_STACK === '1';
+const E2E_BACKEND_PORT = 8010;
+const E2E_FRONTEND_PORT = 5174;
+
+async function httpGet(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = http.get(url, (res) => resolve(res.statusCode === 200));
+    req.on('error', () => resolve(false));
+    req.setTimeout(2000, () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function waitForHttp(port: number, path: string, retries = 30): Promise<boolean> {
+  const hosts = ['http://127.0.0.1', 'http://localhost'];
+  while (retries > 0) {
+    for (const host of hosts) {
+      if (await httpGet(`${host}:${port}${path}`)) return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    retries--;
+  }
+  return false;
+}
+
 async function globalSetup(config: FullConfig) {
   console.log('[Global Setup] Starting test environment...');
+
+  // Modalità stack E2E esterno già avviato: verifica solo che sia pronto.
+  if (E2E_EXTERNAL_STACK) {
+    console.log('[Global Setup] Modalità stack E2E esterno (E2E_EXTERNAL_STACK=1).');
+    console.log(`[Global Setup] Verifica backend su porta ${E2E_BACKEND_PORT}...`);
+    const backendReady = await waitForHttp(E2E_BACKEND_PORT, '/health');
+    if (!backendReady) {
+      throw new Error(
+        `Backend E2E su porta ${E2E_BACKEND_PORT} non raggiungibile. Avvia prima: npm run e2e:serve`
+      );
+    }
+    console.log(`[Global Setup] Verifica frontend su porta ${E2E_FRONTEND_PORT}...`);
+    const frontendReady = await waitForHttp(E2E_FRONTEND_PORT, '/');
+    if (!frontendReady) {
+      throw new Error(
+        `Frontend E2E su porta ${E2E_FRONTEND_PORT} non raggiungibile. Avvia prima: npm run e2e:serve`
+      );
+    }
+    console.log('[Global Setup] Stack E2E esterno pronto!');
+    return;
+  }
 
   // Check for external PostgreSQL via environment variables
   const externalDbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
