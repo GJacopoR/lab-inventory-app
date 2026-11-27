@@ -111,6 +111,7 @@ export const AuthenticatedShell: React.FC = () => {
     { to: '/documents', label: 'Documenti', icon: '📄' },
     { to: '/labels', label: 'Etichette', icon: '🏷️' },
     { to: '/settings', label: 'Impostazioni', icon: '⚙️', requiresSettings: true },
+    { to: '/migration', label: 'Migrazione dati', icon: '🔄', requiresSettings: true },
   ];
 
   // Filter nav items by role permissions

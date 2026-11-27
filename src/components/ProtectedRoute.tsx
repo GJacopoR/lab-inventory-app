@@ -17,7 +17,10 @@ const ProtectedRoute: React.FC = () => {
   }
 
   // Settings route requires canAccessSettings capability
-  if (location.pathname === '/settings' && !capabilities.canAccessSettings) {
+  if (
+    (location.pathname === '/settings' || location.pathname === '/migration') &&
+    !capabilities.canAccessSettings
+  ) {
     return <Navigate to="/dashboard" replace />;
   }
 

@@ -16,7 +16,7 @@ See `README.md` for key commands and `docs/runbook.md` for the full command chec
 - **DB**: `src/repositories/db.ts` - 13 Dexie tables (see `docs/architecture.md` for schema)
 - **PWA config**: `vite.config.mts` - base path via GITHUB_PAGES env var
 - **Backup**: `src/repositories/backupRepository.ts` (export/import, validation)
-- **Pages**: `src/pages/` - Dashboard, Inventory, Recipes, Labels, Settings, Documents
+- **Pages**: `src/pages/` - Dashboard, Inventory, Recipes, Labels, Settings, Documents, Migration
 
 **Key flows**: See `docs/architecture.md` for diagram of label preview flow.
 

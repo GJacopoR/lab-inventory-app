@@ -13,6 +13,7 @@ import Documents from './pages/Documents';
 import Labels from './pages/Labels';
 import RecipeDetail from './pages/RecipeDetail';
 import Settings from './pages/Settings';
+import MigrationPage from './pages/MigrationPage';
 import ProtectedRoute from './components/ProtectedRoute';
 import { AuthenticatedShell } from './components/ui/AuthenticatedShell';
 import { useAuth } from './auth/AuthContext';
@@ -42,6 +43,7 @@ const App: React.FC = () => (
           <Route path="/documents" element={<Documents />} />
           <Route path="/labels" element={<Labels />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/migration" element={<MigrationPage />} />
         </Route>
       </Route>
 

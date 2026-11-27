@@ -84,5 +84,6 @@ npm run deploy     # Deploy to GitHub Pages (gh-pages branch)
 - **Label printing** with preparation-based workflow
 - **Offline support** via service worker
 - **Data backup/restore** for safety
+- **Data migration** Dexie (IndexedDB) → PostgreSQL backend (suppliers and products, admin-only)
 
 See `docs/` for detailed documentation.

@@ -17,6 +17,7 @@ src/
 │   ├── Documents.tsx     # OCR-assisted intake
 │   ├── Labels.tsx        # Label archive + shared preview modal
 │   ├── Settings.tsx      # Backup/restore UI
+│   ├── MigrationPage.tsx # Admin-only migration Dexie → PostgreSQL
 │   └── Login.tsx         # Auth entry
 ├── hooks/                # React hooks
 │   └── useRecipes.ts
@@ -124,3 +125,20 @@ Client UI  →  Repository (productRepository/supplierRepository)
 | Products | `GET /api/v1/products`, `GET /api/v1/products/{id}`, `POST /api/v1/products`, `PATCH /api/v1/products/{id}`, `DELETE /api/v1/products/{id}` | `canRead` / `canCreate` / `canEdit` / `canDelete` |
 
 Backend models: `app/models.py` (`Supplier`, `Product`). Schemas: `app/schemas/supplier.py`, `app/schemas/product.py`. Alembic migration: `003_suppliers_products`.
+
+## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
+
+La pagina `MigrationPage` (rotta `/migration`, visibile solo agli `admin` tramite `canAccessSettings`) migra i fornitori e i prodotti dalla cache locale IndexedDB al backend PostgreSQL.
+
+### Garanzie
+
+- **Sola lettura su Dexie**: i record locali non vengono mai modificati, sovrascritti o cancellati.
+- **Nessun duplicato**: prima di creare, si confronta con il backend; i record già presenti sono marcati come "already present".
+- **Idempotente**: può essere ripetuta più volte senza creare duplicati.
+- **Conflitti visibili**: se un nome si risolve a multiple record backend, o il fornitore di un prodotto non è mappabile, l'elemento va in "conflict" e non viene creato.
+- **Errori isolati**: un POST fallito non blocca la migrazione; l'errore viene registrato nel report.
+- **Report**: salvato in localStorage sotto chiave `migration-report` (nessun segreto/token), con categorie `created`, `alreadyPresent`, `conflict`, `error`.
+
+### Repository
+
+`src/repositories/migrationRepository.ts` espone `runMigration()`, `getLastMigrationReport()` e `clearMigrationReport()`. Usa `apiClient` (con token e refresh automatico) per chiamare `GET` e `POST` su `/api/v1/suppliers` e `/api/v1/products` con paginazione (skip/limit 50).
