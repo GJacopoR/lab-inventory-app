@@ -134,8 +134,8 @@ const Documents: React.FC = () => {
     };
     const docId = await documentRepo.add(doc);
     alert('Documento salvato.');
-    const docs = await documentRepo.getAll();
-    setHistory(docs.reverse());
+    const docs = await listDocumentsFromBackend();
+    setHistory(docs);
     setIsDocumentSaved(true);
     setSavedDocumentId(docId);
     await loadStockSummary(docId);
@@ -666,7 +666,7 @@ const Documents: React.FC = () => {
                 {history.map((doc) => (
                   <div
                     key={doc.id}
-                    onClick={() => handleViewDocument(doc.id)}
+                    onClick={() => handleViewDocument(doc.id.toString())}
                     className="bg-gray-50 dark:bg-brand-900/30 rounded-lg p-3 border border-gray-200 dark:border-brand-700 cursor-pointer hover:shadow-md transition-shadow"
                   >
                     <div className="font-medium text-gray-900 dark:text-white break-all">{doc.file_name}</div>
@@ -689,7 +689,7 @@ const Documents: React.FC = () => {
                     {history.map((doc) => (
                       <tr
                         key={doc.id}
-                        onClick={() => handleViewDocument(doc.id)}
+                        onClick={() => handleViewDocument(doc.id.toString())}
                         className="border-t border-gray-200 dark:border-brand-700 cursor-pointer hover:bg-gray-50/50 dark:hover:bg-brand-700/50"
                       >
                         <td className="p-2 text-gray-900 dark:text-white">{doc.file_name}</td>

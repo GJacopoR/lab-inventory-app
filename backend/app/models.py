@@ -234,13 +234,19 @@ class Document(Base):
     """Documento — fonte di verità in PostgreSQL.
 
     Rappresenta un documento caricato nel sistema (fattura, DDT, bolla).
-    In questa milestone non include caricamento file né OCR: sono gestiti separatamente.
     """
     __tablename__ = "documents"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)  # nome originale del file caricato
+    stored_filename: Mapped[str] = mapped_column(String(255), nullable=False)  # nome file salvato su disco
+    storage_path: Mapped[str] = mapped_column(String(500), nullable=False)  # percorso relativo del file
+    mime_type: Mapped[str] = mapped_column(String(100), nullable=False)  # tipo MIME del file
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False)  # dimensione in byte
+    file_hash: Mapped[str] = mapped_column(String(64), nullable=False)  # hash SHA-256 del contenuto
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="document")
 

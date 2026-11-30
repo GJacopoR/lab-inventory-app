@@ -6,6 +6,11 @@ from datetime import datetime
 
 class DocumentBase(BaseModel):
     file_name: str = Field(..., description="Nome del file del documento")
+    stored_filename: str = Field(..., description="Nome file salvato su disco")
+    storage_path: str = Field(..., description="Percorso relativo del file")
+    mime_type: str = Field(..., description="Tipo MIME del file")
+    file_size: int = Field(..., description="Dimensione in byte")
+    file_hash: str = Field(..., description="Hash SHA-256 del contenuto")
     status: str = Field(default="draft", description="Stato del documento: draft o saved")
 
 
