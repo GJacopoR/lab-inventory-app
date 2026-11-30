@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { documentRepo } from '../repositories/documentRepository';
+import { documentRepo, listDocumentsFromBackend } from '../repositories/documentRepository';
 import { db } from '../repositories/db';
 import { createLot, createItem, createMovement, listMovementsByDocument, getStockByDocument } from '../repositories/inventoryRepository';
 import { listProductsFromBackend } from '../repositories/productRepository';
 import { InventoryMovement } from '../domain/inventoryTypes';
-import type { ProductListItem } from '../models';
+import type { ProductListItem, DocumentListItem } from '../models';
 import type { StockByDocument } from '../repositories/inventoryRepository';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -45,7 +45,7 @@ const Documents: React.FC = () => {
     itemAnomalyBreakdown,
   } = useOCRReview();
 
-  const [history, setHistory] = useState<Array<any>>([]);
+  const [history, setHistory] = useState<DocumentListItem[]>([]);
   const [isDocumentSaved, setIsDocumentSaved] = useState(false);
   const [savedDocumentId, setSavedDocumentId] = useState<string | null>(null);
   const [linkedMovements, setLinkedMovements] = useState<InventoryMovement[]>([]);
@@ -58,8 +58,8 @@ const Documents: React.FC = () => {
 
   useEffect(() => {
     const load = async () => {
-      const docs = await documentRepo.getAll();
-      setHistory(docs.reverse());
+      const docs: DocumentListItem[] = await listDocumentsFromBackend();
+      setHistory(docs);
     };
     load();
   }, []);
@@ -669,8 +669,8 @@ const Documents: React.FC = () => {
                     onClick={() => handleViewDocument(doc.id)}
                     className="bg-gray-50 dark:bg-brand-900/30 rounded-lg p-3 border border-gray-200 dark:border-brand-700 cursor-pointer hover:shadow-md transition-shadow"
                   >
-                    <div className="font-medium text-gray-900 dark:text-white break-all">{doc.fileName}</div>
-                    <div className="text-sm text-gray-600 dark:text-gray-300 mt-1">{new Date(doc.createdAt).toLocaleString()}</div>
+                    <div className="font-medium text-gray-900 dark:text-white break-all">{doc.file_name}</div>
+                    <div className="text-sm text-gray-600 dark:text-gray-300 mt-1">{new Date(doc.created_at || '' || '').toLocaleString()}</div>
                     <div className="mt-2"><StatusBadge status={doc.status} /></div>
                   </div>
                 ))}
@@ -692,8 +692,8 @@ const Documents: React.FC = () => {
                         onClick={() => handleViewDocument(doc.id)}
                         className="border-t border-gray-200 dark:border-brand-700 cursor-pointer hover:bg-gray-50/50 dark:hover:bg-brand-700/50"
                       >
-                        <td className="p-2 text-gray-900 dark:text-white">{doc.fileName}</td>
-                        <td className="p-2 text-gray-600 dark:text-gray-300">{new Date(doc.createdAt).toLocaleString()}</td>
+                        <td className="p-2 text-gray-900 dark:text-white">{doc.file_name}</td>
+                        <td className="p-2 text-gray-600 dark:text-gray-300">{new Date(doc.created_at || '' || '').toLocaleString()}</td>
                         <td className="p-2"><StatusBadge status={doc.status} /></td>
                       </tr>
                     ))}

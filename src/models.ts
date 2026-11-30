@@ -166,6 +166,37 @@ export interface MovementCreateInput {
   note?: string;
 }
 
+/** Document — mirrors backend /api/v1/documents entity. Source of truth: PostgreSQL. */
+export interface DocumentDto {
+  id: number;
+  file_name: string;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** Document list item used by UI list views. */
+export interface DocumentListItem {
+  id: number;
+  file_name: string;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** Input for creating a document. */
+export interface DocumentCreateInput {
+  file_name: string;
+  status?: string;
+}
+
+/** Filter options for document listing. */
+export interface DocumentFilter {
+  search?: string;
+  skip?: number;
+  limit?: number;
+}
+
 /** Filter options for product listing. */
 export interface ProductFilter {
   search?: string;

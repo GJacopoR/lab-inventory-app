@@ -9,7 +9,7 @@ export interface Document {
   fileData: string; // base64 representation of original file for simple storage
   rawText: string; // OCR raw extracted text
   extractedFields: DocumentFields;
-  status: 'uploaded' | 'processed' | 'saved' | 'linked' | 'error';
+  status: 'uploaded' | 'processed' | 'saved' | 'linked' | 'error' | 'draft';
   createdAt: string;
 }
 
