@@ -131,6 +131,40 @@ export interface LotCreateInput {
   lot_number: string;
 }
 
+/** Movement — mirrors backend /api/v1/movements entity. Source of truth: PostgreSQL. */
+export interface MovementDto {
+  id: number;
+  product_id: number;
+  supplier_id?: number;
+  lot_id?: number;
+  type: string;
+  quantity: number;
+  note?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** Movement list item used by UI list views. */
+export interface MovementListItem {
+  id: number;
+  product_id: number;
+  supplier_id?: number;
+  lot_id?: number;
+  type: string;
+  quantity: number;
+  note?: string;
+}
+
+/** Input for creating a movement. */
+export interface MovementCreateInput {
+  product_id: number;
+  supplier_id?: number;
+  lot_id?: number;
+  type: string;
+  quantity: number;
+  note?: string;
+}
+
 /** Filter options for product listing. */
 export interface ProductFilter {
   search?: string;

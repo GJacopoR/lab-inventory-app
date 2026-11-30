@@ -151,6 +151,7 @@ class Supplier(Base):
 
     products: Mapped[list["Product"]] = relationship("Product", back_populates="supplier")
     lots: Mapped[list["Lot"]] = relationship("Lot", back_populates="supplier")
+    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="supplier")
 
 
 class Product(Base):
@@ -169,6 +170,7 @@ class Product(Base):
 
     supplier: Mapped[Optional["Supplier"]] = relationship("Supplier", back_populates="products")
     lots: Mapped[list["Lot"]] = relationship("Lot", back_populates="product")
+    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="product")
 
 
 class Lot(Base):
@@ -194,3 +196,34 @@ class Lot(Base):
 
     product: Mapped["Product"] = relationship("Product", back_populates="lots")
     supplier: Mapped[Optional["Supplier"]] = relationship("Supplier", back_populates="lots")
+    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="lot")
+
+
+class Movement(Base):
+    """Movimento di magazzino — fonte di verità in PostgreSQL.
+
+    Riferisce un prodotto obbligatorio, un fornitore e un lotto opzionali.
+    I tipi minimi sono IN (entrata) e OUT (uscita).
+    Non introduce calcoli automatici di giacenza.
+    """
+    __tablename__ = "movements"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    supplier_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    lot_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("lots.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    type: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    quantity: Mapped[float] = mapped_column(nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    product: Mapped["Product"] = relationship("Product", back_populates="movements")
+    supplier: Mapped[Optional["Supplier"]] = relationship("Supplier", back_populates="movements")
+    lot: Mapped[Optional["Lot"]] = relationship("Lot", back_populates="movements")
