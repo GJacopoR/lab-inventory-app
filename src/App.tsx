@@ -8,6 +8,7 @@ import { AuthProvider } from './auth/AuthContext';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Inventory from './pages/Inventory';
+import MovementsPage from './pages/Movements';
 import Recipes from './pages/Recipes';
 import Documents from './pages/Documents';
 import Labels from './pages/Labels';
@@ -38,6 +39,7 @@ const App: React.FC = () => (
         <Route element={<AuthenticatedShell />}>
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/inventory" element={<Inventory />} />
+          <Route path="/movements" element={<MovementsPage />} />
           <Route path="/recipes" element={<Recipes />} />
           <Route path="/recipes/:id" element={<RecipeDetail />} />
           <Route path="/documents" element={<Documents />} />

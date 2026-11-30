@@ -153,6 +153,7 @@ export interface MovementListItem {
   type: string;
   quantity: number;
   note?: string;
+  created_at?: string;
 }
 
 /** Input for creating a movement. */
