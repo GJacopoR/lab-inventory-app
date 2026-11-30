@@ -763,3 +763,76 @@ class TestStock:
         data = response.json()
         assert len(data) == 1
         assert data[0]["document_id"] == doc_id
+
+    async def test_stock_by_document_empty(self, client: AsyncClient, admin_user, db_session):
+        """Stock endpoint returns empty list for document_id with no movements."""
+        await _login_as_admin(client)
+        response = await client.get("/api/v1/movements/stock-by-document?document_id=999999999")
+        assert response.status_code == 200
+        assert response.json() == []
+
+    async def test_stock_by_document_derivation(self, client: AsyncClient, admin_user, db_session):
+        """Stock per document = sum(IN) - sum(OUT) grouped by document_id."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Stock Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        doc_id = _unique_int()
+        db_session.add_all([
+            Movement(product_id=p.id, document_id=doc_id, type="IN", quantity=10.0),
+            Movement(product_id=p.id, document_id=doc_id, type="IN", quantity=5.0),
+            Movement(product_id=p.id, document_id=doc_id, type="OUT", quantity=3.0),
+            Movement(product_id=p.id, document_id=doc_id + 1, type="IN", quantity=7.0),
+        ])
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["document_id"] == doc_id
+        assert data[0]["total_in"] == 15.0
+        assert data[0]["total_out"] == 3.0
+        assert data[0]["net_quantity"] == 12.0
+        assert data[0]["movements_count"] == 3
+
+    async def test_stock_by_document_grouped(self, client: AsyncClient, admin_user, db_session):
+        """Stock is computed per document_id."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Stock Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        doc_id_1 = _unique_int()
+        doc_id_2 = _unique_int()
+        db_session.add_all([
+            Movement(product_id=p.id, document_id=doc_id_1, type="IN", quantity=10.0),
+            Movement(product_id=p.id, document_id=doc_id_2, type="OUT", quantity=4.0),
+        ])
+        await db_session.commit()
+
+        # Get baseline for doc_id_1 (may already exist from prior runs)
+        resp_before = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_id_1}")
+        baseline = resp_before.json()
+        baseline_net = baseline[0]["net_quantity"] if baseline else 0.0
+
+        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_id_1}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["document_id"] == doc_id_1
+        assert data[0]["movements_count"] >= 1
+
+        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_id_2}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["document_id"] == doc_id_2
+        assert data[0]["movements_count"] >= 1
+
+

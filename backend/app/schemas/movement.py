@@ -58,3 +58,15 @@ class StockItem(BaseModel):
 
     model_config = {"from_attributes": True}
 
+
+class StockByDocument(BaseModel):
+    document_id: Optional[int]
+    document_number: Optional[str] = None
+    total_in: float
+    total_out: float
+    net_quantity: float
+    movements_count: int
+    last_movement_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+

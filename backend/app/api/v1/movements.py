@@ -15,6 +15,7 @@ from app.schemas.movement import (
     MovementResponse,
     MovementUpdate,
     StockItem,
+    StockByDocument,
 )
 
 VALID_MOVEMENT_TYPES = {"IN", "OUT"}
@@ -98,6 +99,50 @@ async def read_stock(
             product_id=r.product_id,
             lot_id=r.lot_id,
             quantity=float((r.in_qty or 0.0) - (r.out_qty or 0.0)),
+            movements_count=r.movements_count,
+            last_movement_at=r.last_movement_at,
+        )
+        for r in rows
+    ]
+
+
+@router.get("/stock-by-document", response_model=List[StockByDocument])
+async def read_stock_by_document(
+    current_user: None = Depends(require_capability(CapabilityEnum.CAN_READ)),
+    db: AsyncSession = Depends(get_db),
+    document_id: Optional[int] = Query(None, description="Filtra per documento specifico"),
+) -> List[StockByDocument]:
+    """Return derived stock per document from movements.
+
+    For each document that has at least one linked movement, returns the
+    total IN quantity, total OUT quantity, and net quantity
+    (sum of IN minus sum of OUT). This is a read-only derivation from the
+    movement ledger; no stock column is stored.
+    """
+    stmt = select(
+        Movement.document_id,
+        func.sum(
+            case((Movement.type == "IN", Movement.quantity), else_=0.0)
+        ).label("total_in"),
+        func.sum(
+            case((Movement.type == "OUT", Movement.quantity), else_=0.0)
+        ).label("total_out"),
+        func.count(Movement.id).label("movements_count"),
+        func.max(Movement.created_at).label("last_movement_at"),
+    ).group_by(Movement.document_id)
+
+    if document_id is not None:
+        stmt = stmt.where(Movement.document_id == document_id)
+
+    result = await db.execute(stmt)
+    rows = result.all()
+    return [
+        StockByDocument(
+            document_id=r.document_id,
+            document_number=None,
+            total_in=float(r.total_in or 0.0),
+            total_out=float(r.total_out or 0.0),
+            net_quantity=float((r.total_in or 0.0) - (r.total_out or 0.0)),
             movements_count=r.movements_count,
             last_movement_at=r.last_movement_at,
         )
