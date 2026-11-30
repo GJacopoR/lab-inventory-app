@@ -1,6 +1,7 @@
 """Integration tests for Movement API endpoints."""
 import uuid
 import pytest
+import time
 from httpx import AsyncClient
 
 ADMIN_LOGIN = {"username": "admin", "password": "adminpass123"}
@@ -10,6 +11,11 @@ OPERATORE_LOGIN = {"username": "testuser", "password": "testpass123"}
 def _unique_name(base: str) -> str:
     """Genera un nome univoco per run per non collidere con dati residui sul DB E2E persistente."""
     return f"{base}-{uuid.uuid4().hex[:8]}"
+
+
+def _unique_int() -> int:
+    """Genera un intero univoco per run (per campi numerici come document_id)."""
+    return int(time.time() * 1000) % 1000000
 
 
 async def _login_as_admin(client: AsyncClient) -> None:
@@ -606,3 +612,154 @@ class TestStock:
         assert len(data) == 2
         qtys = {d["quantity"] for d in data}
         assert qtys == {10.0, 7.0}
+
+    async def test_stock_document_id_does_not_affect_derivation(
+        self, client: AsyncClient, admin_user, db_session
+    ):
+        """Stock derivation is not influenced by document_id."""
+        from app.models import Movement, Product, Lot
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Stock Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        lot = Lot(product_id=p.id, lot_number=_unique_name("LOT-DOC"), quantity=1.0)
+        db_session.add(lot)
+        await db_session.flush()
+
+        db_session.add_all([
+            Movement(product_id=p.id, lot_id=lot.id, document_id=7, type="IN", quantity=10.0),
+            Movement(product_id=p.id, lot_id=lot.id, document_id=None, type="OUT", quantity=3.0),
+        ])
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements/stock?product_id={p.id}&lot_id={lot.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["quantity"] == 7.0  # 10 - 3 (document_id ignored)
+
+    async def test_create_movement_with_document_id(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements with document_id returns it."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "document_id": 42,
+                "type": "IN",
+                "quantity": 5.0,
+            },
+        )
+        assert response.status_code == 201
+        data = response.json()
+        assert data["document_id"] == 42
+
+    async def test_create_movement_document_id_optional(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements without document_id accepts null document_id."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "type": "IN",
+                "quantity": 5.0,
+            },
+        )
+        assert response.status_code == 201
+        data = response.json()
+        assert data["document_id"] is None
+
+    async def test_get_movement_with_document_id(self, client: AsyncClient, admin_user, db_session):
+        """GET /movements/{id} returns document_id."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        movement = Movement(
+            product_id=p.id, document_id=99, type="IN", quantity=2.0
+        )
+        db_session.add(movement)
+        await db_session.commit()
+        await db_session.refresh(movement)
+
+        response = await client.get(f"/api/v1/movements/{movement.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["id"] == movement.id
+        assert data["document_id"] == 99
+
+    async def test_update_movement_document_id(self, client: AsyncClient, admin_user, db_session):
+        """PATCH /movements/{id} updates document_id."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        movement = Movement(product_id=p.id, type="IN", quantity=1.0)
+        db_session.add(movement)
+        await db_session.commit()
+        await db_session.refresh(movement)
+
+        response = await client.patch(
+            f"/api/v1/movements/{movement.id}",
+            json={"document_id": 77},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["document_id"] == 77
+
+    async def test_clear_movement_document_id(self, client: AsyncClient, admin_user, db_session):
+        """PATCH /movements/{id} can clear document_id to null."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        movement = Movement(product_id=p.id, document_id=5, type="IN", quantity=1.0)
+        db_session.add(movement)
+        await db_session.commit()
+        await db_session.refresh(movement)
+
+        response = await client.patch(
+            f"/api/v1/movements/{movement.id}",
+            json={"document_id": None},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["document_id"] is None
+
+    async def test_list_movements_filter_by_document_id(self, client: AsyncClient, admin_user, db_session):
+        """Filter by document_id returns matching movements."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        doc_id = _unique_int()
+        db_session.add(Movement(product_id=p.id, document_id=doc_id, type="IN", quantity=1.0))
+        db_session.add(Movement(product_id=p.id, type="IN", quantity=1.0))
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements?document_id={doc_id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["document_id"] == doc_id

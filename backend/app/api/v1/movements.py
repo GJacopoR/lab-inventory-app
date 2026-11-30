@@ -40,6 +40,7 @@ async def list_movements(
     product_id: Optional[int] = Query(None, description="Filtra per prodotto"),
     supplier_id: Optional[int] = Query(None, description="Filtra per fornitore"),
     lot_id: Optional[int] = Query(None, description="Filtra per lotto"),
+    document_id: Optional[int] = Query(None, description="Filtra per documento di origine"),
 ) -> List[MovementListItem]:
     """List movements with optional search, pagination, and filters."""
     stmt = select(Movement)
@@ -51,6 +52,8 @@ async def list_movements(
         stmt = stmt.where(Movement.supplier_id == supplier_id)
     if lot_id is not None:
         stmt = stmt.where(Movement.lot_id == lot_id)
+    if document_id is not None:
+        stmt = stmt.where(Movement.document_id == document_id)
     stmt = stmt.offset(skip).limit(limit)
     result = await db.execute(stmt)
     movements = result.scalars().all()
@@ -155,6 +158,7 @@ async def create_movement(
         product_id=movement_in.product_id,
         supplier_id=movement_in.supplier_id,
         lot_id=movement_in.lot_id,
+        document_id=movement_in.document_id,
         type=movement_in.type.upper(),
         quantity=movement_in.quantity,
         note=movement_in.note,
@@ -212,7 +216,6 @@ async def update_movement(
         update_data["type"] = update_data["type"].upper()
     for field, value in update_data.items():
         setattr(movement, field, value)
-
     await db.commit()
     await db.refresh(movement)
     return MovementResponse.model_validate(movement)

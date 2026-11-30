@@ -221,6 +221,7 @@ class Movement(Base):
     type: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
     quantity: Mapped[float] = mapped_column(nullable=False)
     note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    document_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 

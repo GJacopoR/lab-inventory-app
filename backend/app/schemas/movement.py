@@ -8,6 +8,7 @@ class MovementBase(BaseModel):
     product_id: int = Field(..., description="ID del prodotto referenziato (obbligatorio)")
     supplier_id: Optional[int] = Field(None, description="ID del fornitore (opzionale)")
     lot_id: Optional[int] = Field(None, description="ID del lotto referenziato (opzionale)")
+    document_id: Optional[int] = Field(None, description="ID del documento di origine (opzionale)")
     type: str = Field(..., min_length=1, max_length=10, description="Tipo movimento: IN o OUT")
     quantity: float = Field(..., gt=0, description="Quantità del movimento, > 0")
     note: Optional[str] = Field(None, max_length=500, description="Nota opzionale")
@@ -21,6 +22,7 @@ class MovementUpdate(BaseModel):
     product_id: Optional[int] = Field(None, description="ID del prodotto referenziato")
     supplier_id: Optional[int] = Field(None, description="ID del fornitore")
     lot_id: Optional[int] = Field(None, description="ID del lotto referenziato")
+    document_id: Optional[int] = Field(None, description="ID del documento di origine (opzionale)")
     type: Optional[str] = Field(None, min_length=1, max_length=10, description="Tipo movimento: IN o OUT")
     quantity: Optional[float] = Field(None, gt=0, description="Quantità del movimento, > 0")
     note: Optional[str] = Field(None, max_length=500, description="Nota opzionale")
@@ -39,6 +41,7 @@ class MovementListItem(BaseModel):
     product_id: int
     supplier_id: Optional[int] = None
     lot_id: Optional[int] = None
+    document_id: Optional[int] = None
     type: str
     quantity: float
     note: Optional[str] = None
