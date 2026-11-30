@@ -33,7 +33,7 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         baseURL: 'http://localhost:5174',
       },
-      testMatch: 'auth-and-catalog.spec.ts',
+      testMatch: ['auth-and-catalog.spec.ts', 'lots.spec.ts', 'movements.spec.ts', 'stock.spec.ts'],
       fullyParallel: false,
       workers: 1,
     },

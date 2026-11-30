@@ -1,0 +1,608 @@
+"""Integration tests for Movement API endpoints."""
+import uuid
+import pytest
+from httpx import AsyncClient
+
+ADMIN_LOGIN = {"username": "admin", "password": "adminpass123"}
+OPERATORE_LOGIN = {"username": "testuser", "password": "testpass123"}
+
+
+def _unique_name(base: str) -> str:
+    """Genera un nome univoco per run per non collidere con dati residui sul DB E2E persistente."""
+    return f"{base}-{uuid.uuid4().hex[:8]}"
+
+
+async def _login_as_admin(client: AsyncClient) -> None:
+    await client.post("/api/v1/auth/login", json=ADMIN_LOGIN)
+
+
+async def _login_as_operatore(client: AsyncClient) -> None:
+    await client.post("/api/v1/auth/login", json=OPERATORE_LOGIN)
+
+
+class TestMovementsList:
+    async def test_list_empty(self, client: AsyncClient, admin_user, db_session):
+        """Listing movements returns created movement (DB may have pre-existing data)."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Mov"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        m = Movement(product_id=p.id, type="IN", quantity=1.0)
+        db_session.add(m)
+        await db_session.commit()
+        await db_session.refresh(m)
+
+        response = await client.get(f"/api/v1/movements?search={m.type}&product_id={p.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) >= 1
+        assert any(d["id"] == m.id for d in data)
+
+    async def test_list_with_data(self, client: AsyncClient, admin_user, db_session):
+        """Listing movements returns created movements (DB may have pre-existing data)."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p1 = Product(name=_unique_name("Prodotto A"), default_unit="kg")
+        p2 = Product(name=_unique_name("Prodotto B"), default_unit="kg")
+        db_session.add_all([p1, p2])
+        await db_session.flush()
+        m1 = Movement(product_id=p1.id, type="IN", quantity=10.0)
+        m2 = Movement(product_id=p2.id, type="OUT", quantity=5.0)
+        db_session.add_all([m1, m2])
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements?product_id={p1.id}")
+        assert response.status_code == 200
+        data = response.json()
+        ids = {d["id"] for d in data}
+        assert m1.id in ids
+
+    async def test_list_search_filter(self, client: AsyncClient, admin_user, db_session):
+        """Search filter matches movement type case-insensitively (filtered to test data)."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name="Prodotto Test Search", default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        db_session.add(Movement(product_id=p.id, type="IN", quantity=1.0))
+        db_session.add(Movement(product_id=p.id, type="OUT", quantity=1.0))
+        await db_session.commit()
+
+        response = await client.get(
+            f"/api/v1/movements?search=IN&product_id={p.id}"
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["type"] == "IN"
+        assert data[0]["product_id"] == p.id
+
+    async def test_list_product_filter(self, client: AsyncClient, admin_user, db_session):
+        """Filter by product_id returns matching movements."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p1 = Product(name=_unique_name("Prodotto A"), default_unit="kg")
+        p2 = Product(name=_unique_name("Prodotto B"), default_unit="kg")
+        db_session.add_all([p1, p2])
+        await db_session.flush()
+        db_session.add(Movement(product_id=p1.id, type="IN", quantity=1.0))
+        db_session.add(Movement(product_id=p2.id, type="OUT", quantity=1.0))
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements?product_id={p1.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["product_id"] == p1.id
+
+    async def test_list_supplier_filter(self, client: AsyncClient, admin_user, db_session):
+        """Filter by supplier_id returns matching movements."""
+        from app.models import Movement, Product, Supplier
+
+        await _login_as_admin(client)
+        supplier = Supplier(name=_unique_name("Fornitore"), contact=None)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add_all([supplier, p])
+        await db_session.flush()
+        db_session.add(Movement(product_id=p.id, supplier_id=supplier.id, type="IN", quantity=1.0))
+        db_session.add(Movement(product_id=p.id, type="IN", quantity=1.0))
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements?supplier_id={supplier.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["supplier_id"] == supplier.id
+
+    async def test_list_lot_filter(self, client: AsyncClient, admin_user, db_session):
+        """Filter by lot_id returns matching movements."""
+        from app.models import Movement, Product, Lot
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        lot = Lot(product_id=p.id, lot_number=_unique_name("LOT"), quantity=1.0)
+        db_session.add(lot)
+        await db_session.flush()
+        db_session.add(Movement(product_id=p.id, lot_id=lot.id, type="IN", quantity=1.0))
+        db_session.add(Movement(product_id=p.id, type="IN", quantity=1.0))
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements?lot_id={lot.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["lot_id"] == lot.id
+
+    async def test_list_pagination(self, client: AsyncClient, admin_user, db_session):
+        """Skip and limit parameters paginate results (filtered to test data)."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Pagination"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        for i in range(5):
+            db_session.add(Movement(product_id=p.id, type="IN", quantity=float(i + 1)))
+        await db_session.commit()
+
+        response = await client.get("/api/v1/movements?skip=2&limit=2")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 2
+
+
+class TestMovementsCRUD:
+    async def test_create_movement(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements creates a movement and returns it."""
+        from app.models import Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "type": "IN",
+                "quantity": 10.5,
+            },
+        )
+        assert response.status_code == 201
+        data = response.json()
+        assert data["product_id"] == p.id
+        assert data["type"] == "IN"
+        assert data["quantity"] == 10.5
+        assert data["supplier_id"] is None
+        assert data["lot_id"] is None
+        assert "id" in data
+
+    async def test_create_movement_with_supplier_and_lot(
+        self, client: AsyncClient, admin_user, db_session
+    ):
+        """POST /movements with optional supplier_id and lot_id."""
+        from app.models import Product, Supplier, Lot
+
+        await _login_as_admin(client)
+        supplier = Supplier(name=_unique_name("Fornitore"), contact=None)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        db_session.add(supplier)
+        lot = Lot(product_id=p.id, lot_number=_unique_name("LOT"), quantity=1.0)
+        db_session.add(lot)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "supplier_id": supplier.id,
+                "lot_id": lot.id,
+                "type": "IN",
+                "quantity": 5.0,
+                "note": "Nota di test",
+            },
+        )
+        assert response.status_code == 201
+        data = response.json()
+        assert data["supplier_id"] == supplier.id
+        assert data["lot_id"] == lot.id
+        assert data["note"] == "Nota di test"
+
+    async def test_create_movement_type_out(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements with type OUT is accepted."""
+        from app.models import Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "type": "OUT",
+                "quantity": 3.0,
+            },
+        )
+        assert response.status_code == 201
+        data = response.json()
+        assert data["type"] == "OUT"
+
+    async def test_create_movement_quantity_zero_rejected(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements with quantity 0 returns 422."""
+        from app.models import Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "type": "IN",
+                "quantity": 0,
+            },
+        )
+        assert response.status_code == 422
+
+    async def test_create_movement_negative_quantity_rejected(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements with negative quantity returns 422."""
+        from app.models import Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "type": "IN",
+                "quantity": -1.0,
+            },
+        )
+        assert response.status_code == 422
+
+    async def test_create_movement_invalid_type(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements with invalid type returns 400."""
+        from app.models import Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "type": "ADJUST",
+                "quantity": 1.0,
+            },
+        )
+        assert response.status_code == 400
+
+    async def test_create_movement_invalid_product(self, client: AsyncClient, admin_user):
+        """POST /movements with nonexistent product_id returns 400."""
+        await _login_as_admin(client)
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": 99999,
+                "type": "IN",
+                "quantity": 1.0,
+            },
+        )
+        assert response.status_code == 400
+
+    async def test_create_movement_invalid_supplier(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements with nonexistent supplier_id returns 400."""
+        from app.models import Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "supplier_id": 99999,
+                "type": "IN",
+                "quantity": 1.0,
+            },
+        )
+        assert response.status_code == 400
+
+    async def test_create_movement_invalid_lot(self, client: AsyncClient, admin_user, db_session):
+        """POST /movements with nonexistent lot_id returns 400."""
+        from app.models import Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "lot_id": 99999,
+                "type": "IN",
+                "quantity": 1.0,
+            },
+        )
+        assert response.status_code == 400
+
+    async def test_get_movement(self, client: AsyncClient, admin_user, db_session):
+        """GET /movements/{id} returns the movement."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        movement = Movement(product_id=p.id, type="IN", quantity=3.0)
+        db_session.add(movement)
+        await db_session.commit()
+        await db_session.refresh(movement)
+
+        response = await client.get(f"/api/v1/movements/{movement.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["id"] == movement.id
+        assert data["type"] == "IN"
+
+    async def test_get_movement_not_found(self, client: AsyncClient, admin_user):
+        """GET /movements/{id} for nonexistent ID returns 404."""
+        await _login_as_admin(client)
+        response = await client.get("/api/v1/movements/99999")
+        assert response.status_code == 404
+
+    async def test_update_movement(self, client: AsyncClient, admin_user, db_session):
+        """PATCH /movements/{id} updates fields."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        movement = Movement(product_id=p.id, type="IN", quantity=1.0)
+        db_session.add(movement)
+        await db_session.commit()
+        await db_session.refresh(movement)
+
+        response = await client.patch(
+            f"/api/v1/movements/{movement.id}",
+            json={"quantity": 7.5, "note": "Aggiornato"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["quantity"] == 7.5
+        assert data["note"] == "Aggiornato"
+
+    async def test_delete_movement(self, client: AsyncClient, admin_user, db_session):
+        """DELETE /movements/{id} removes the movement."""
+        from app.models import Movement, Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        movement = Movement(product_id=p.id, type="IN", quantity=1.0)
+        db_session.add(movement)
+        await db_session.commit()
+        await db_session.refresh(movement)
+
+        response = await client.delete(f"/api/v1/movements/{movement.id}")
+        assert response.status_code == 204
+
+        response = await client.get(f"/api/v1/movements/{movement.id}")
+        assert response.status_code == 404
+
+
+class TestMovementsPermissions:
+    async def test_lettura_can_read_movements(self, client: AsyncClient, db_session):
+        """Lettura role can list movements."""
+        from sqlalchemy import select
+        from app.models import User, RoleEnum, Movement, Product
+        from app.auth.security import hash_password
+
+        result = await db_session.execute(select(User).where(User.username == "lettura_mov"))
+        user = result.scalar_one_or_none()
+        if user is None:
+            user = User(
+                username="lettura_mov",
+                password_hash=hash_password("pass"),
+                role=RoleEnum.LETTURA,
+                is_active=True,
+            )
+            db_session.add(user)
+        else:
+            user.password_hash = hash_password("pass")
+            user.role = RoleEnum.LETTURA
+            user.is_active = True
+        await db_session.commit()
+        await db_session.refresh(user)
+
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        db_session.add(Movement(product_id=p.id, type="IN", quantity=1.0))
+        await db_session.commit()
+
+        await client.post(
+            "/api/v1/auth/login",
+            json={"username": "lettura_mov", "password": "pass"},
+        )
+        response = await client.get("/api/v1/movements")
+        assert response.status_code == 200
+
+    async def test_lettura_cannot_create_movement(self, client: AsyncClient, db_session):
+        """Lettura role cannot create movements (403)."""
+        from sqlalchemy import select
+        from app.models import User, RoleEnum, Product
+        from app.auth.security import hash_password
+
+        result = await db_session.execute(select(User).where(User.username == "lettura_mov2"))
+        user = result.scalar_one_or_none()
+        if user is None:
+            user = User(
+                username="lettura_mov2",
+                password_hash=hash_password("pass"),
+                role=RoleEnum.LETTURA,
+                is_active=True,
+            )
+            db_session.add(user)
+        else:
+            user.password_hash = hash_password("pass")
+            user.role = RoleEnum.LETTURA
+            user.is_active = True
+        await db_session.commit()
+        await db_session.refresh(user)
+
+        p = Product(name=_unique_name("Prodotto"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        await db_session.commit()
+
+        await client.post(
+            "/api/v1/auth/login",
+            json={"username": "lettura_mov2", "password": "pass"},
+        )
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": p.id,
+                "type": "IN",
+                "quantity": 1.0,
+            },
+        )
+        assert response.status_code == 403
+
+    async def test_operatore_can_create_movement(self, client: AsyncClient, db_session, test_user):
+        """Operatore role can create movements."""
+        from app.models import Product
+
+        await client.post(
+            "/api/v1/auth/login",
+            json=OPERATORE_LOGIN,
+        )
+        # product_id 1 may not exist -> 400, but permission (403) must not be returned
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": 1,
+                "type": "IN",
+                "quantity": 1.0,
+            },
+        )
+        assert response.status_code != 403
+
+
+class TestMovementsAuth:
+    async def test_unauthenticated_create_movement_returns_401(self, client: AsyncClient):
+        """POST /movements without auth returns 401."""
+        from app.models import Product
+
+        response = await client.post(
+            "/api/v1/movements",
+            json={
+                "product_id": 1,
+                "type": "IN",
+                "quantity": 1.0,
+            },
+        )
+        assert response.status_code == 401
+
+    async def test_unauthenticated_list_movements_returns_401(self, client: AsyncClient):
+        """GET /movements without auth returns 401."""
+        response = await client.get("/api/v1/movements")
+        assert response.status_code == 401
+
+
+class TestStock:
+    """Stock derivation from movements (read-only, no stored stock column)."""
+
+    async def test_stock_empty_when_no_movements(self, client: AsyncClient, admin_user, db_session):
+        """Stock endpoint returns empty list when no movements exist for a product."""
+        from app.models import Product
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Stock"), default_unit="kg")
+        db_session.add(p)
+        await db_session.commit()
+        await db_session.refresh(p)
+
+        response = await client.get(f"/api/v1/movements/stock?product_id={p.id}")
+        assert response.status_code == 200
+        assert response.json() == []
+
+    async def test_stock_derivation(self, client: AsyncClient, admin_user, db_session):
+        """Stock = sum(IN) - sum(OUT) grouped by product/lot."""
+        from app.models import Movement, Product, Lot
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Stock"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        lot = Lot(product_id=p.id, lot_number=_unique_name("LOT-STOCK"), quantity=1.0)
+        db_session.add(lot)
+        await db_session.flush()
+
+        db_session.add_all([
+            Movement(product_id=p.id, lot_id=lot.id, type="IN", quantity=10.0),
+            Movement(product_id=p.id, lot_id=lot.id, type="IN", quantity=5.0),
+            Movement(product_id=p.id, lot_id=lot.id, type="OUT", quantity=3.0),
+        ])
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements/stock?product_id={p.id}&lot_id={lot.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["product_id"] == p.id
+        assert data[0]["lot_id"] == lot.id
+        assert data[0]["quantity"] == 12.0  # 10 + 5 - 3
+        assert data[0]["movements_count"] == 3
+
+    async def test_stock_separate_lots(self, client: AsyncClient, admin_user, db_session):
+        """Stock is computed per lot; movements without lot group separately."""
+        from app.models import Movement, Product, Lot
+
+        await _login_as_admin(client)
+        p = Product(name=_unique_name("Prodotto Stock2"), default_unit="kg")
+        db_session.add(p)
+        await db_session.flush()
+        lot_a = Lot(product_id=p.id, lot_number=_unique_name("LOT-A"), quantity=1.0)
+        lot_b = Lot(product_id=p.id, lot_number=_unique_name("LOT-B"), quantity=1.0)
+        db_session.add_all([lot_a, lot_b])
+        await db_session.flush()
+
+        db_session.add_all([
+            Movement(product_id=p.id, lot_id=lot_a.id, type="IN", quantity=10.0),
+            Movement(product_id=p.id, lot_id=lot_b.id, type="IN", quantity=7.0),
+        ])
+        await db_session.commit()
+
+        response = await client.get(f"/api/v1/movements/stock?product_id={p.id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) == 2
+        qtys = {d["quantity"] for d in data}
+        assert qtys == {10.0, 7.0}

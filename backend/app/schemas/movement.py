@@ -1,0 +1,57 @@
+"""Pydantic schemas for Movement API."""
+from pydantic import BaseModel, Field
+from typing import Optional
+from datetime import datetime
+
+
+class MovementBase(BaseModel):
+    product_id: int = Field(..., description="ID del prodotto referenziato (obbligatorio)")
+    supplier_id: Optional[int] = Field(None, description="ID del fornitore (opzionale)")
+    lot_id: Optional[int] = Field(None, description="ID del lotto referenziato (opzionale)")
+    type: str = Field(..., min_length=1, max_length=10, description="Tipo movimento: IN o OUT")
+    quantity: float = Field(..., gt=0, description="Quantità del movimento, > 0")
+    note: Optional[str] = Field(None, max_length=500, description="Nota opzionale")
+
+
+class MovementCreate(MovementBase):
+    pass
+
+
+class MovementUpdate(BaseModel):
+    product_id: Optional[int] = Field(None, description="ID del prodotto referenziato")
+    supplier_id: Optional[int] = Field(None, description="ID del fornitore")
+    lot_id: Optional[int] = Field(None, description="ID del lotto referenziato")
+    type: Optional[str] = Field(None, min_length=1, max_length=10, description="Tipo movimento: IN o OUT")
+    quantity: Optional[float] = Field(None, gt=0, description="Quantità del movimento, > 0")
+    note: Optional[str] = Field(None, max_length=500, description="Nota opzionale")
+
+
+class MovementResponse(MovementBase):
+    id: int
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class MovementListItem(BaseModel):
+    id: int
+    product_id: int
+    supplier_id: Optional[int] = None
+    lot_id: Optional[int] = None
+    type: str
+    quantity: float
+    note: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class StockItem(BaseModel):
+    product_id: int
+    lot_id: Optional[int] = None
+    quantity: float
+    movements_count: int
+    last_movement_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
