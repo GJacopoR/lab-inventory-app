@@ -36,7 +36,9 @@ export type MovementType =
   | 'update_lot'
   | 'delete_lot'
   | 'manual_adjustment'
-  | 'production';
+  | 'production'
+  | 'IN'
+  | 'OUT';
 
 /** Inventory item – a product that can have many lots. */
 export interface InventoryItem {

@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { documentRepo } from '../repositories/documentRepository';
 import { db } from '../repositories/db';
 import { createLot, createItem, createMovement, listMovementsByDocument } from '../repositories/inventoryRepository';
+import { listProductsFromBackend } from '../repositories/productRepository';
 import { InventoryMovement } from '../domain/inventoryTypes';
+import type { ProductListItem } from '../models';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { NumberStepper } from '../components/ui/NumberStepper';
@@ -46,6 +48,11 @@ const Documents: React.FC = () => {
   const [isDocumentSaved, setIsDocumentSaved] = useState(false);
   const [savedDocumentId, setSavedDocumentId] = useState<string | null>(null);
   const [linkedMovements, setLinkedMovements] = useState<InventoryMovement[]>([]);
+  const [outCreateOpen, setOutCreateOpen] = useState(false);
+  const [outProductId, setOutProductId] = useState<number | null>(null);
+  const [outQuantity, setOutQuantity] = useState<number | null>(null);
+  const [outLoading, setOutLoading] = useState(false);
+  const [products, setProducts] = useState<ProductListItem[]>([]);
 
   useEffect(() => {
     const load = async () => {
@@ -129,6 +136,7 @@ const Documents: React.FC = () => {
     setHistory(docs.reverse());
     setIsDocumentSaved(true);
     setSavedDocumentId(docId);
+    await loadProducts();
     setLinkedMovements([]);
     reset();  };
 
@@ -211,6 +219,43 @@ const Documents: React.FC = () => {
     if (!savedDocumentId) return;
     const movements = await listMovementsByDocument(savedDocumentId);
     setLinkedMovements(movements);
+  }
+
+  /** Load available products for OUT movement creation. */
+  async function loadProducts() {
+    const loaded = await listProductsFromBackend();
+    setProducts(loaded);
+  }
+
+  /** Create an OUT movement linked to the saved document. */
+  async function createOutMovement() {
+    if (!savedDocumentId || !outProductId || !outQuantity) return;
+    if (outQuantity <= 0) {
+      alert('La quantità deve essere maggiore di zero.');
+      return;
+    }
+    setOutLoading(true);
+    try {
+      await createMovement({
+        itemId: outProductId.toString(),
+        lotId: null,
+        type: 'OUT',
+        quantityDelta: outQuantity,
+        unit: 'pz',
+        reason: `Movimento di uscita creato da documento ${savedDocumentId} (${state.header.documentNumber ?? 'nessun numero'})`,
+        documentId: savedDocumentId,
+      });
+      await refreshLinkedMovements();
+      setOutCreateOpen(false);
+      setOutProductId(null);
+      setOutQuantity(null);
+      alert('Movimento di uscita creato e collegato al documento.');
+    } catch (err) {
+      console.error(err);
+      alert('Errore durante la creazione del movimento di uscita.');
+    } finally {
+      setOutLoading(false);
+    }
   }
 
   /** Create an IN movement from the saved document for a given item. */
@@ -510,6 +555,53 @@ const Documents: React.FC = () => {
                     </table>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Create OUT movement section */}
+            {savedDocumentId && canCreate && (
+              <div className="bg-white dark:bg-brand-800 rounded-xl shadow-sm border border-gray-200 dark:border-brand-700 p-6 mt-6">
+                <h2 className="text-lg font-semibold mb-4 text-gray-900 dark:text-white">Crea movimento di uscita</h2>
+                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                  Crea un movimento di uscita collegato a questo documento. Seleziona prodotto e quantità.
+                </p>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                  <div className="flex-1">
+                    <label className="block text-sm font-medium mb-2 text-gray-900 dark:text-white">Prodotto</label>
+                    <select
+                      value={outProductId ?? ''}
+                      onChange={(e) => setOutProductId(e.target.value ? Number(e.target.value) : null)}
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
+                    >
+                      <option value="">Seleziona prodotto</option>
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex-1">
+                    <label className="block text-sm font-medium mb-2 text-gray-900 dark:text-white">Quantità</label>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={outQuantity ?? ''}
+                      onChange={(e) => setOutQuantity(e.target.value ? Number(e.target.value) : null)}
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
+                      placeholder="0"
+                    />
+                  </div>
+                  <Button
+                    onClick={createOutMovement}
+                    variant="primary"
+                    disabled={!outProductId || !outQuantity || outQuantity <= 0 || outLoading}
+                    className="mt-4 sm:mt-0"
+                  >
+                    {outLoading ? 'Creazione…' : 'Crea movimento OUT'}
+                  </Button>
+                </div>
               </div>
             )}
           </>
