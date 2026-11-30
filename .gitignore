@@ -20,6 +20,8 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 .env.e2e
+.env.production
+.env.*
 
 # NON ignorare il file di esempio se decidi di usarlo per mostrare la struttura delle variabili
 !.env.example
