@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { documentRepo } from '../repositories/documentRepository';
 import { db } from '../repositories/db';
-import { createLot, createItem } from '../repositories/inventoryRepository';
+import { createLot, createItem, createMovement, listMovementsByDocument } from '../repositories/inventoryRepository';
+import { InventoryMovement } from '../domain/inventoryTypes';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { NumberStepper } from '../components/ui/NumberStepper';
@@ -12,6 +13,7 @@ import { AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
 import { useOCRReview } from '../hooks/useOCRReview';
 import type { OCRReviewState, DocumentLineItem, ReviewLineItem } from '../../docs/ocr-api-types';
+import type { UnitOfMeasure } from '../domain/inventoryTypes';
 import { validateHeader, validateLineItem } from '../util/ocr';
 
 /**
@@ -42,6 +44,8 @@ const Documents: React.FC = () => {
 
   const [history, setHistory] = useState<Array<any>>([]);
   const [isDocumentSaved, setIsDocumentSaved] = useState(false);
+  const [savedDocumentId, setSavedDocumentId] = useState<string | null>(null);
+  const [linkedMovements, setLinkedMovements] = useState<InventoryMovement[]>([]);
 
   useEffect(() => {
     const load = async () => {
@@ -119,13 +123,14 @@ const Documents: React.FC = () => {
       status: 'saved' as const,
       createdAt: new Date().toISOString(),
     };
-    await documentRepo.add(doc);
+    const docId = await documentRepo.add(doc);
     alert('Documento salvato.');
     const docs = await documentRepo.getAll();
     setHistory(docs.reverse());
     setIsDocumentSaved(true);
-    reset();
-  };
+    setSavedDocumentId(docId);
+    setLinkedMovements([]);
+    reset();  };
 
   const createInventoryFromItems = async () => {
     if (!canCreate) return;
@@ -160,7 +165,7 @@ const Documents: React.FC = () => {
             notes: '',
           });
           const itemId = newItem.id;
-          const unit = item.unit || newItem.defaultUnit;
+          const unit = (item.unit || newItem.defaultUnit) as UnitOfMeasure;
           if (window.confirm(`Creare lotto per "${item.productName}" con quantità ${item.quantity} ${unit}?`)) {
             await createLot({
               itemId,
@@ -170,6 +175,7 @@ const Documents: React.FC = () => {
               expiryDate: item.expiryDate ?? undefined,
               supplier: state.header.supplierName ?? undefined,
               purchaseDocumentRef: state.header.documentNumber ?? undefined,
+              documentId: savedDocumentId ?? undefined,
             });
             createdCount++;
           }
@@ -178,7 +184,7 @@ const Documents: React.FC = () => {
       }
 
       const itemId = matches[0].id;
-      const unit = item.unit || matches[0].defaultUnit;
+      const unit = (item.unit || matches[0].defaultUnit) as UnitOfMeasure;
       if (window.confirm(`Creare lotto per "${matches[0].name}" con quantità ${item.quantity} ${unit}?`)) {
         await createLot({
           itemId,
@@ -188,6 +194,7 @@ const Documents: React.FC = () => {
           expiryDate: item.expiryDate ?? undefined,
           supplier: state.header.supplierName ?? undefined,
           purchaseDocumentRef: state.header.documentNumber ?? undefined,
+          documentId: savedDocumentId ?? undefined,
         });
         createdCount++;
       }
@@ -195,8 +202,32 @@ const Documents: React.FC = () => {
 
     if (createdCount > 0) {
       alert(`${createdCount} lotto/i creato/i.`);
+      await refreshLinkedMovements();
     }
   };
+
+  /** Refresh linked movements for the saved document. */
+  async function refreshLinkedMovements() {
+    if (!savedDocumentId) return;
+    const movements = await listMovementsByDocument(savedDocumentId);
+    setLinkedMovements(movements);
+  }
+
+  /** Create an IN movement from the saved document for a given item. */
+  async function createMovementFromDocument(itemId: string, productName: string, quantity: number, unit: UnitOfMeasure, lotId?: string | null) {
+    if (!savedDocumentId) return;
+    await createMovement({
+      itemId,
+      lotId,
+      type: 'create_lot',
+      quantityDelta: quantity,
+      unit,
+      reason: `Movimento creato da documento ${savedDocumentId} (${state.header.documentNumber ?? 'nessun numero'})`,
+      documentId: savedDocumentId,
+    });
+    await refreshLinkedMovements();
+    alert(`Movimento di entrata creato per "${productName}" e collegato al documento.`);
+  }
 
   // Open document from history - creates object URL from base64 data
   const handleViewDocument = async (docId: string) => {
@@ -446,6 +477,41 @@ const Documents: React.FC = () => {
                 {isDocumentSaved ? 'Nuovo documento' : 'Annulla e scarta'}
               </Button>
             </div>
+
+            {/* Linked movements section */}
+            {savedDocumentId && (
+              <div className="bg-white dark:bg-brand-800 rounded-xl shadow-sm border border-gray-200 dark:border-brand-700 p-6 mt-6">
+                <h2 className="text-lg font-semibold mb-4 text-gray-900 dark:text-white">Movimenti collegati al documento</h2>
+                {linkedMovements.length === 0 ? (
+                  <p className="text-gray-600 dark:text-gray-400">Nessun movimento ancora collegato a questo documento.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full table-auto border-collapse">
+                      <thead>
+                        <tr className="bg-gray-50 dark:bg-brand-700">
+                          <th className="p-2 text-left text-gray-900 dark:text-white">Tipo</th>
+                          <th className="p-2 text-right text-gray-900 dark:text-white">Quantità</th>
+                          <th className="p-2 text-left text-gray-900 dark:text-white">Unità</th>
+                          <th className="p-2 text-left text-gray-900 dark:text-white">Motivo</th>
+                          <th className="p-2 text-left text-gray-900 dark:text-white">Data</th>
+                        </tr>
+                      </thead>
+                      <tbody className="bg-white dark:bg-brand-800 divide-y divide-gray-200 dark:divide-brand-700">
+                        {linkedMovements.map((m) => (
+                          <tr key={m.id} className="border-t border-gray-200 dark:border-brand-700">
+                            <td className="p-2 text-gray-900 dark:text-white">{m.type}</td>
+                            <td className="p-2 text-right text-gray-600 dark:text-gray-300">{m.quantityDelta}</td>
+                            <td className="p-2 text-gray-600 dark:text-gray-300">{m.unit}</td>
+                            <td className="p-2 text-gray-600 dark:text-gray-300">{m.reason ?? '-'}</td>
+                            <td className="p-2 text-gray-600 dark:text-gray-300">{new Date(m.createdAt).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
 

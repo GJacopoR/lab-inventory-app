@@ -80,6 +80,7 @@ export async function createLot(params: {
   expiryDate?: string | null;
   supplier?: string;
   purchaseDocumentRef?: string;
+  documentId?: string | null;
 }): Promise<InventoryLot> {
   const now = new Date().toISOString();
   const lot: InventoryLot = {
@@ -103,6 +104,7 @@ export async function createLot(params: {
     quantityDelta: params.quantity,
     unit: params.unit as UnitOfMeasure,
     createdAt: now,
+    documentId: params.documentId ?? null,
   };
   await db.inventoryMovements.add(movement);
   return lot;
@@ -165,6 +167,37 @@ export async function listMovements(itemId: string, lotId?: string): Promise<Inv
   let query = db.inventoryMovements.where('itemId').equals(itemId);
   if (lotId) query = query.and((m) => m.lotId === lotId);
   return query.toArray();
+}
+
+/** List movements linked to a given document (by documentId). */
+export async function listMovementsByDocument(documentId: string): Promise<InventoryMovement[]> {
+  return db.inventoryMovements.filter((m: InventoryMovement) => m.documentId === documentId).toArray();
+}
+
+/** Create a movement linked to an item/lot and optionally a source document. */
+export async function createMovement(params: {
+  itemId: string;
+  lotId?: string | null;
+  type: MovementType;
+  quantityDelta: number;
+  unit: UnitOfMeasure;
+  reason?: string;
+  documentId?: string | null;
+}): Promise<InventoryMovement> {
+  const now = new Date().toISOString();
+  const movement: InventoryMovement = {
+    id: genId(),
+    itemId: params.itemId,
+    lotId: params.lotId ?? null,
+    type: params.type,
+    quantityDelta: params.quantityDelta,
+    unit: params.unit as UnitOfMeasure,
+    reason: params.reason ?? undefined,
+    createdAt: now,
+    documentId: params.documentId ?? null,
+  };
+  await db.inventoryMovements.add(movement);
+  return movement;
 }
 
 /** Seed demo inventory data – called only if inventory tables are empty */

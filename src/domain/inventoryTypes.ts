@@ -77,4 +77,6 @@ export interface InventoryMovement {
   unit: UnitOfMeasure;
   reason?: string;
   createdAt: string;
+  /** Optional link to the source document that generated this movement. */
+  documentId?: string | null;
 }
