@@ -36,17 +36,26 @@ class TestLogin:
 
     async def test_login_inactive_user(self, client: AsyncClient, db_session):
         """Inactive user returns 403."""
+        from sqlalchemy import select
         from app.models import User, RoleEnum
         from app.auth.security import hash_password
 
-        inactive = User(
-            username="inactive",
-            password_hash=hash_password("pass"),
-            role=RoleEnum.OPERATORE,
-            is_active=False,
-        )
-        db_session.add(inactive)
+        result = await db_session.execute(select(User).where(User.username == "inactive"))
+        inactive = result.scalar_one_or_none()
+        if inactive is None:
+            inactive = User(
+                username="inactive",
+                password_hash=hash_password("pass"),
+                role=RoleEnum.OPERATORE,
+                is_active=False,
+            )
+            db_session.add(inactive)
+        else:
+            inactive.password_hash = hash_password("pass")
+            inactive.role = RoleEnum.OPERATORE
+            inactive.is_active = False
         await db_session.commit()
+        await db_session.refresh(inactive)
 
         response = await client.post(
             "/api/v1/auth/login",
@@ -350,17 +359,26 @@ class TestCapabilities:
 
     async def test_lettura_capabilities(self, client: AsyncClient, db_session):
         """Lettura has only read and print."""
+        from sqlalchemy import select
         from app.models import User, RoleEnum
         from app.auth.security import hash_password
 
-        user = User(
-            username="lettura",
-            password_hash=hash_password("pass"),
-            role=RoleEnum.LETTURA,
-            is_active=True,
-        )
-        db_session.add(user)
+        result = await db_session.execute(select(User).where(User.username == "lettura"))
+        user = result.scalar_one_or_none()
+        if user is None:
+            user = User(
+                username="lettura",
+                password_hash=hash_password("pass"),
+                role=RoleEnum.LETTURA,
+                is_active=True,
+            )
+            db_session.add(user)
+        else:
+            user.password_hash = hash_password("pass")
+            user.role = RoleEnum.LETTURA
+            user.is_active = True
         await db_session.commit()
+        await db_session.refresh(user)
 
         await client.post(
             "/api/v1/auth/login",

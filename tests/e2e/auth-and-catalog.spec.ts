@@ -153,22 +153,30 @@ test.describe('E2E Environment - Catalog API (backend-first suppliers/products)'
   });
 
   test('E2E-06. Suppliers: list empty, create, get, update, delete', async () => {
-    // List empty
+    const suffix = Date.now().toString();
+    const supplierName = `Fornitore E2E ${suffix}`;
+
+    // List: il fornitore appena creato deve essere presente (filtro per nome univoco).
     let res = await apiFetch('/api/v1/suppliers', { token });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual([]);
 
     // Create
     res = await apiFetch('/api/v1/suppliers', {
       method: 'POST',
       token,
-      body: { name: 'Fornitore E2E', contact: 'e2e@test.it' },
+      body: { name: supplierName, contact: 'e2e@test.it' },
     });
     expect(res.status).toBe(201);
     const created = await res.json();
-    expect(created.name).toBe('Fornitore E2E');
+    expect(created.name).toBe(supplierName);
     expect(created.contact).toBe('e2e@test.it');
     const supplierId = created.id;
+
+    // Verifica che sia recuperabile tramite search sul nome univoco.
+    res = await apiFetch(`/api/v1/suppliers?search=${supplierName}`, { token });
+    expect(res.status).toBe(200);
+    const listed = await res.json();
+    expect(listed.some((s: any) => s.id === supplierId)).toBe(true);
 
     // Get
     res = await apiFetch(`/api/v1/suppliers/${supplierId}`, { token });
@@ -195,19 +203,21 @@ test.describe('E2E Environment - Catalog API (backend-first suppliers/products)'
   });
 
   test('E2E-07. Products: list empty, create, get, update, delete', async () => {
+    const suffix = Date.now().toString();
+    const productName = `Prodotto E2E ${suffix}`;
+
     let res = await apiFetch('/api/v1/products', { token });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual([]);
 
     res = await apiFetch('/api/v1/products', {
       method: 'POST',
       token,
-      body: { name: 'Prodotto E2E', sku: 'E2E-001', default_unit: 'kg' },
+      body: { name: productName, sku: `E2E-${suffix}`, default_unit: 'kg' },
     });
     expect(res.status).toBe(201);
     const created = await res.json();
-    expect(created.name).toBe('Prodotto E2E');
-    expect(created.sku).toBe('E2E-001');
+    expect(created.name).toBe(productName);
+    expect(created.sku).toBe(`E2E-${suffix}`);
     const productId = created.id;
 
     res = await apiFetch(`/api/v1/products/${productId}`, { token });
