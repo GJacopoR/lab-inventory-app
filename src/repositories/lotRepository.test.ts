@@ -65,8 +65,9 @@ const lot2 = { id: 2, product_id: 11, supplier_id: null, quantity: 0, lot_number
 beforeEach(() => {
   vi.clearAllMocks();
   localStorageMock.clear();
-  mockTransaction.mockImplementation(async (_mode: any, _table: any, fn: () => Promise<void>) => {
-    await fn();
+  (mockTransaction as any).mockImplementation(async (..._args: any[]) => {
+    const fn = _args[_args.length - 1];
+    if (typeof fn === 'function') await fn();
   });
 });
 
