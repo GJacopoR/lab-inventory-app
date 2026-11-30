@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { documentRepo } from '../repositories/documentRepository';
 import { db } from '../repositories/db';
-import { createLot, createItem, createMovement, listMovementsByDocument } from '../repositories/inventoryRepository';
+import { createLot, createItem, createMovement, listMovementsByDocument, getStockByDocument } from '../repositories/inventoryRepository';
 import { listProductsFromBackend } from '../repositories/productRepository';
 import { InventoryMovement } from '../domain/inventoryTypes';
 import type { ProductListItem } from '../models';
+import type { StockByDocument } from '../repositories/inventoryRepository';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { NumberStepper } from '../components/ui/NumberStepper';
@@ -48,6 +49,7 @@ const Documents: React.FC = () => {
   const [isDocumentSaved, setIsDocumentSaved] = useState(false);
   const [savedDocumentId, setSavedDocumentId] = useState<string | null>(null);
   const [linkedMovements, setLinkedMovements] = useState<InventoryMovement[]>([]);
+  const [stockSummary, setStockSummary] = useState<StockByDocument | null>(null);
   const [outCreateOpen, setOutCreateOpen] = useState(false);
   const [outProductId, setOutProductId] = useState<number | null>(null);
   const [outQuantity, setOutQuantity] = useState<number | null>(null);
@@ -136,6 +138,7 @@ const Documents: React.FC = () => {
     setHistory(docs.reverse());
     setIsDocumentSaved(true);
     setSavedDocumentId(docId);
+    await loadStockSummary(docId);
     await loadProducts();
     setLinkedMovements([]);
     reset();  };
@@ -214,11 +217,23 @@ const Documents: React.FC = () => {
     }
   };
 
-  /** Refresh linked movements for the saved document. */
+  /** Refresh linked movements and stock summary for the saved document. */
   async function refreshLinkedMovements() {
     if (!savedDocumentId) return;
     const movements = await listMovementsByDocument(savedDocumentId);
     setLinkedMovements(movements);
+    await loadStockSummary(savedDocumentId);
+  }
+
+  /** Load stock summary for the saved document. */
+  async function loadStockSummary(documentId: string) {
+    try {
+      const summary = await getStockByDocument(documentId);
+      setStockSummary(summary);
+    } catch (err) {
+      console.error('Failed to load stock summary:', err);
+      setStockSummary(null);
+    }
   }
 
   /** Load available products for OUT movement creation. */
@@ -557,6 +572,38 @@ const Documents: React.FC = () => {
                 )}
               </div>
             )}
+
+            {/* Stock summary section */}
+            {savedDocumentId && stockSummary && (
+              <div className="bg-white dark:bg-brand-800 rounded-xl shadow-sm border border-gray-200 dark:border-brand-700 p-6 mt-6">
+                <h2 className="text-lg font-semibold mb-4 text-gray-900 dark:text-white">Giacenza per documento</h2>
+                <div className="flex flex-wrap gap-6">
+                  <div className="flex-1 bg-gray-50 dark:bg-brand-900/30 rounded-lg p-4">
+                    <div className="text-xs font-medium text-gray-600 dark:text-gray-400">Totale IN</div>
+                    <div className="text-lg font-bold text-green-600 dark:text-green-400">{stockSummary.total_in}</div>
+                  </div>
+                  <div className="flex-1 bg-gray-50 dark:bg-brand-900/30 rounded-lg p-4">
+                    <div className="text-xs font-medium text-gray-600 dark:text-gray-400">Totale OUT</div>
+                    <div className="text-lg font-bold text-red-600 dark:text-red-400">{stockSummary.total_out}</div>
+                  </div>
+                  <div className="flex-1 bg-gray-50 dark:bg-brand-900/30 rounded-lg p-4">
+                    <div className="text-xs font-medium text-gray-600 dark:text-gray-400">Giacenza netta</div>
+                    <div className={`text-lg font-bold ${stockSummary.net_quantity >= 0 ? 'text-blue-600 dark:text-blue-400' : 'text-orange-600 dark:text-orange-400'}`}>
+                      {stockSummary.net_quantity}
+                    </div>
+                  </div>
+                  <div className="flex-1 bg-gray-50 dark:bg-brand-900/30 rounded-lg p-4">
+                    <div className="text-xs font-medium text-gray-600 dark:text-gray-400">Movimenti</div>
+                    <div className="text-lg font-bold text-gray-900 dark:text-white">{stockSummary.movements_count}</div>
+                  </div>
+                </div>
+                <div className="mt-4 text-xs text-gray-600 dark:text-gray-400">
+                  Ultimo movimento: {stockSummary.last_movement_at ? new Date(stockSummary.last_movement_at).toLocaleString() : '-'}
+                </div>
+              </div>
+            )}
+
+            {/* Create OUT movement section */}
 
             {/* Create OUT movement section */}
             {savedDocumentId && canCreate && (

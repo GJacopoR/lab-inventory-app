@@ -1,5 +1,17 @@
 import { db } from './db';
 import { InventoryItem, InventoryLot, InventoryMovement, MovementType, UnitOfMeasure, AllergenTag } from '../domain/inventoryTypes';
+import apiClient from '../api/client';
+
+/** Summary of stock movements per document. */
+export interface StockByDocument {
+  document_id: number;
+  document_number: string | null;
+  total_in: number;
+  total_out: number;
+  net_quantity: number;
+  movements_count: number;
+  last_movement_at: string | null;
+}
 
 /** Simple ID generator – uses browser crypto if available. */
 export function genId(): string {
@@ -172,6 +184,14 @@ export async function listMovements(itemId: string, lotId?: string): Promise<Inv
 /** List movements linked to a given document (by documentId). */
 export async function listMovementsByDocument(documentId: string): Promise<InventoryMovement[]> {
   return db.inventoryMovements.filter((m: InventoryMovement) => m.documentId === documentId).toArray();
+}
+
+/** Get stock summary for a document from the backend API. */
+export async function getStockByDocument(documentId: string): Promise<StockByDocument | null> {
+  const response = await apiClient.get<StockByDocument>(
+    `/api/v1/movements/stock-by-document?document_id=${documentId}`
+  );
+  return response.data;
 }
 
 /** Create a movement linked to an item/lot and optionally a source document. */
