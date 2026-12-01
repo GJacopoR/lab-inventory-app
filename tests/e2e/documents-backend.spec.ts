@@ -161,4 +161,22 @@ test.describe('E2E Environment - Documents (M1B-B-SYNC-12)', () => {
     const res = await apiFetch('/api/v1/documents');
     expect(res.status).toBe(401);
   });
+
+  test('E2E-MOV-UI-06. Upload documento tramite API e verifica visibilità in tabella', async ({ page }) => {
+    const documentId = await createDocument(token);
+
+    await login(page);
+    await page.click('a[href="/documents"], nav a:has-text("Documenti")');
+    await page.waitForURL(/.*\/documents/);
+
+    await expect(page.locator('text=Cronologia Documenti').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.locator(`text=${documentId}`).first()).toBeVisible({ timeout: 10000 });
+
+    await page.reload();
+    await page.waitForURL(/.*\/documents/);
+    await login(page);
+    await page.click('a[href="/documents"], nav a:has-text("Documenti")');
+    await page.waitForURL(/.*\/documents/);
+    await expect(page.locator(`text=${documentId}`).first()).toBeVisible({ timeout: 10000 });
+  });
 });

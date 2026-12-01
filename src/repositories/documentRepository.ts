@@ -5,8 +5,8 @@
  */
 import apiClient from '../api/client';
 import { db } from './db';
-import type { DocumentDto, DocumentListItem, DocumentCreateInput } from '../models';
 import { genId } from './inventoryRepository';
+import type { DocumentDto, DocumentListItem, DocumentCreateInput } from '../models';
 import type { Document } from '../domain/documentTypes';
 
 const API_BASE = '/api/v1/documents';
@@ -19,6 +19,11 @@ function mapDocument(data: any): DocumentDto {
     status: data.status,
     created_at: data.created_at,
     updated_at: data.updated_at,
+    stored_filename: data.stored_filename,
+    storage_path: data.storage_path,
+    mime_type: data.mime_type,
+    file_size: data.file_size,
+    file_hash: data.file_hash,
   };
 }
 
@@ -30,6 +35,11 @@ function mapDocumentListItem(data: any): DocumentListItem {
     status: data.status,
     created_at: data.created_at,
     updated_at: data.updated_at,
+    stored_filename: data.stored_filename,
+    storage_path: data.storage_path,
+    mime_type: data.mime_type,
+    file_size: data.file_size,
+    file_hash: data.file_hash,
   };
 }
 
@@ -88,6 +98,11 @@ export async function getDocumentFromBackend(id: number): Promise<DocumentDto> {
     status: doc.status,
     created_at: doc.created_at,
     updated_at: doc.updated_at,
+    stored_filename: doc.stored_filename,
+    storage_path: doc.storage_path,
+    mime_type: doc.mime_type,
+    file_size: doc.file_size,
+    file_hash: doc.file_hash,
   });
   return doc;
 }
@@ -105,6 +120,11 @@ export async function createDocumentBackend(data: DocumentCreateInput): Promise<
     status: doc.status,
     created_at: doc.created_at,
     updated_at: doc.updated_at,
+    stored_filename: doc.stored_filename,
+    storage_path: doc.storage_path,
+    mime_type: doc.mime_type,
+    file_size: doc.file_size,
+    file_hash: doc.file_hash,
   });
   return doc;
 }
@@ -128,6 +148,11 @@ export async function updateDocumentBackend(
     status: doc.status,
     created_at: doc.created_at,
     updated_at: doc.updated_at,
+    stored_filename: doc.stored_filename,
+    storage_path: doc.storage_path,
+    mime_type: doc.mime_type,
+    file_size: doc.file_size,
+    file_hash: doc.file_hash,
   });
   return doc;
 }
@@ -138,6 +163,32 @@ export async function deleteDocumentBackend(id: number): Promise<void> {
   await db.documents.delete(String(id));
 }
 
+/** Upload a document file via backend, then update the local cache. */
+export async function uploadDocumentBackend(
+  file: File
+): Promise<DocumentDto> {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const response = await apiClient.post<DocumentDto>(`${API_BASE}/upload`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  const doc = mapDocument(response.data);
+  await cacheDocument({
+    id: doc.id,
+    file_name: doc.file_name,
+    status: doc.status,
+    created_at: doc.created_at,
+    updated_at: doc.updated_at,
+    stored_filename: doc.stored_filename,
+    storage_path: doc.storage_path,
+    mime_type: doc.mime_type,
+    file_size: doc.file_size,
+    file_hash: doc.file_hash,
+  });
+  return doc;
+}
+
 /** Read documents from IndexedDB cache (read-only, no backend call). */
 export async function listDocumentsFromCache(): Promise<DocumentListItem[]> {
   const rows = await db.documents.toArray();
@@ -146,7 +197,7 @@ export async function listDocumentsFromCache(): Promise<DocumentListItem[]> {
     file_name: r.fileName,
     status: r.status,
     created_at: r.createdAt ?? undefined,
-    updated_at: r.createdAt ?? undefined, // Dexie Document type only has createdAt
+    updated_at: r.createdAt ?? undefined,
   }));
 }
 

@@ -170,6 +170,11 @@ export interface MovementCreateInput {
 export interface DocumentDto {
   id: number;
   file_name: string;
+  stored_filename?: string;
+  storage_path?: string;
+  mime_type?: string;
+  file_size?: number;
+  file_hash?: string;
   status: string;
   created_at?: string;
   updated_at?: string;
@@ -182,12 +187,38 @@ export interface DocumentListItem {
   status: string;
   created_at?: string;
   updated_at?: string;
+  file_name_original?: string;
+  stored_filename?: string;
+  file_size?: number;
+  mime_type?: string;
+  storage_path?: string;
+  file_hash?: string;
+}
+
+/** Storage info for a document file, returned by /api/v1/documents/{id}/file metadata. */
+export interface StorageInfo {
+  id: number;
+  file_name: string;
+  storage_path: string;
+  mime_type: string;
+  file_size: number;
+  file_hash: string;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 /** Input for creating a document. */
 export interface DocumentCreateInput {
   file_name: string;
   status?: string;
+}
+
+/** Filter options for document listing. */
+export interface DocumentFilter {
+  search?: string;
+  skip?: number;
+  limit?: number;
 }
 
 /** Filter options for document listing. */
