@@ -28,7 +28,14 @@ class TestDocumentsList:
 
         await _login_as_admin(client)
         doc_name = _unique_name("Documento")
-        doc = Document(file_name=doc_name)
+        doc = Document(
+            file_name=doc_name,
+            stored_filename="test.pdf",
+            storage_path="documents/test.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test",
+        )
         db_session.add(doc)
         await db_session.commit()
 
@@ -45,17 +52,36 @@ class TestDocumentsList:
         await _login_as_admin(client)
         doc_name_1 = _unique_name("Documento A")
         doc_name_2 = _unique_name("Documento B")
-        doc1 = Document(file_name=doc_name_1)
-        doc2 = Document(file_name=doc_name_2)
+        doc1 = Document(
+            file_name=doc_name_1,
+            stored_filename="test_a.pdf",
+            storage_path="documents/test_a.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test_a",
+        )
+        doc2 = Document(
+            file_name=doc_name_2,
+            stored_filename="test_b.pdf",
+            storage_path="documents/test_b.pdf",
+            mime_type="application/pdf",
+            file_size=2048,
+            file_hash="sha256:test_b",
+        )
         db_session.add_all([doc1, doc2])
         await db_session.commit()
 
-        response = await client.get("/api/v1/documents")
+        response = await client.get(f"/api/v1/documents?search={doc_name_1}")
         assert response.status_code == 200
         data = response.json()
-        names = {d["file_name"] for d in data}
-        assert doc_name_1 in names
-        assert doc_name_2 in names
+        names_1 = {d["file_name"] for d in data}
+        assert doc_name_1 in names_1
+
+        response = await client.get(f"/api/v1/documents?search={doc_name_2}")
+        assert response.status_code == 200
+        data = response.json()
+        names_2 = {d["file_name"] for d in data}
+        assert doc_name_2 in names_2
 
     async def test_list_search_filter(self, client: AsyncClient, admin_user, db_session):
         """Search filter matches document name case-insensitively (filtered to test data)."""
@@ -63,7 +89,14 @@ class TestDocumentsList:
 
         await _login_as_admin(client)
         doc_name = _unique_name("Documento Unico")
-        doc = Document(file_name=doc_name)
+        doc = Document(
+            file_name=doc_name,
+            stored_filename="test_unique.pdf",
+            storage_path="documents/test_unique.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test_unique",
+        )
         db_session.add(doc)
         await db_session.commit()
 
@@ -80,7 +113,16 @@ class TestDocumentsList:
         await _login_as_admin(client)
         prefix = _unique_name("Documento")
         for i in range(5):
-            db_session.add(Document(file_name=f"{prefix}-{i}"))
+            db_session.add(
+                Document(
+                    file_name=f"{prefix}-{i}",
+                    stored_filename=f"test_pag_{i}.pdf",
+                    storage_path=f"documents/test_pag_{i}.pdf",
+                    mime_type="application/pdf",
+                    file_size=1024,
+                    file_hash=f"sha256:test_pag_{i}",
+                )
+            )
         await db_session.commit()
 
         response = await client.get("/api/v1/documents?skip=2&limit=2")
@@ -96,7 +138,14 @@ class TestDocumentsCRUD:
         doc_name = _unique_name("Documento")
         response = await client.post(
             "/api/v1/documents",
-            json={"file_name": doc_name},
+            json={
+                "file_name": doc_name,
+                "stored_filename": "test.pdf",
+                "storage_path": "documents/test.pdf",
+                "mime_type": "application/pdf",
+                "file_size": 1024,
+                "file_hash": "sha256:test",
+            },
         )
         assert response.status_code == 201
         data = response.json()
@@ -110,7 +159,15 @@ class TestDocumentsCRUD:
         doc_name = _unique_name("Documento")
         response = await client.post(
             "/api/v1/documents",
-            json={"file_name": doc_name, "status": "saved"},
+            json={
+                "file_name": doc_name,
+                "status": "saved",
+                "stored_filename": "test.pdf",
+                "storage_path": "documents/test.pdf",
+                "mime_type": "application/pdf",
+                "file_size": 1024,
+                "file_hash": "sha256:test",
+            },
         )
         assert response.status_code == 201
         data = response.json()
@@ -122,7 +179,14 @@ class TestDocumentsCRUD:
         await _login_as_admin(client)
         response = await client.post(
             "/api/v1/documents",
-            json={"file_name": ""},
+            json={
+                "file_name": "",
+                "stored_filename": "test.pdf",
+                "storage_path": "documents/test.pdf",
+                "mime_type": "application/pdf",
+                "file_size": 1024,
+                "file_hash": "sha256:test",
+            },
         )
         assert response.status_code == 201
         data = response.json()
@@ -134,7 +198,14 @@ class TestDocumentsCRUD:
 
         await _login_as_admin(client)
         doc_name = _unique_name("Documento")
-        doc = Document(file_name=doc_name)
+        doc = Document(
+            file_name=doc_name,
+            stored_filename="test.pdf",
+            storage_path="documents/test.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test",
+        )
         db_session.add(doc)
         await db_session.commit()
         await db_session.refresh(doc)
@@ -156,7 +227,14 @@ class TestDocumentsCRUD:
         from app.models import Document
 
         await _login_as_admin(client)
-        doc = Document(file_name=_unique_name("Documento"))
+        doc = Document(
+            file_name=_unique_name("Documento"),
+            stored_filename="test.pdf",
+            storage_path="documents/test.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test",
+        )
         db_session.add(doc)
         await db_session.commit()
         await db_session.refresh(doc)
@@ -176,7 +254,14 @@ class TestDocumentsCRUD:
         from app.models import Document
 
         await _login_as_admin(client)
-        doc = Document(file_name=_unique_name("Documento"))
+        doc = Document(
+            file_name=_unique_name("Documento"),
+            stored_filename="test.pdf",
+            storage_path="documents/test.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test",
+        )
         db_session.add(doc)
         await db_session.commit()
         await db_session.refresh(doc)

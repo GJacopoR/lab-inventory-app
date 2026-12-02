@@ -747,22 +747,31 @@ class TestStock:
 
     async def test_list_movements_filter_by_document_id(self, client: AsyncClient, admin_user, db_session):
         """Filter by document_id returns matching movements."""
-        from app.models import Movement, Product
+        from app.models import Document, Movement, Product
 
         await _login_as_admin(client)
         p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
         db_session.add(p)
         await db_session.flush()
-        doc_id = _unique_int()
-        db_session.add(Movement(product_id=p.id, document_id=doc_id, type="IN", quantity=1.0))
+        doc = Document(
+            file_name=_unique_name("Documento"),
+            stored_filename="test.pdf",
+            storage_path="documents/test.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test",
+        )
+        db_session.add(doc)
+        await db_session.flush()
+        db_session.add(Movement(product_id=p.id, document_id=doc.id, type="IN", quantity=1.0))
         db_session.add(Movement(product_id=p.id, type="IN", quantity=1.0))
         await db_session.commit()
 
-        response = await client.get(f"/api/v1/movements?document_id={doc_id}")
+        response = await client.get(f"/api/v1/movements?document_id={doc.id}")
         assert response.status_code == 200
         data = response.json()
         assert len(data) == 1
-        assert data[0]["document_id"] == doc_id
+        assert data[0]["document_id"] == doc.id
 
     async def test_stock_by_document_empty(self, client: AsyncClient, admin_user, db_session):
         """Stock endpoint returns empty list for document_id with no movements."""
@@ -773,27 +782,45 @@ class TestStock:
 
     async def test_stock_by_document_derivation(self, client: AsyncClient, admin_user, db_session):
         """Stock per document = sum(IN) - sum(OUT) grouped by document_id."""
-        from app.models import Movement, Product
+        from app.models import Document, Movement, Product
 
         await _login_as_admin(client)
         p = Product(name=_unique_name("Prodotto Stock Doc"), default_unit="kg")
         db_session.add(p)
         await db_session.flush()
 
-        doc_id = _unique_int()
+        doc = Document(
+            file_name=_unique_name("Documento"),
+            stored_filename="test.pdf",
+            storage_path="documents/test.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test",
+        )
+        other_doc = Document(
+            file_name=_unique_name("Documento Altro"),
+            stored_filename="other.pdf",
+            storage_path="documents/other.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:other",
+        )
+        db_session.add_all([doc, other_doc])
+        await db_session.flush()
+
         db_session.add_all([
-            Movement(product_id=p.id, document_id=doc_id, type="IN", quantity=10.0),
-            Movement(product_id=p.id, document_id=doc_id, type="IN", quantity=5.0),
-            Movement(product_id=p.id, document_id=doc_id, type="OUT", quantity=3.0),
-            Movement(product_id=p.id, document_id=doc_id + 1, type="IN", quantity=7.0),
+            Movement(product_id=p.id, document_id=doc.id, type="IN", quantity=10.0),
+            Movement(product_id=p.id, document_id=doc.id, type="IN", quantity=5.0),
+            Movement(product_id=p.id, document_id=doc.id, type="OUT", quantity=3.0),
+            Movement(product_id=p.id, document_id=other_doc.id, type="IN", quantity=7.0),
         ])
         await db_session.commit()
 
-        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_id}")
+        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc.id}")
         assert response.status_code == 200
         data = response.json()
         assert len(data) == 1
-        assert data[0]["document_id"] == doc_id
+        assert data[0]["document_id"] == doc.id
         assert data[0]["total_in"] == 15.0
         assert data[0]["total_out"] == 3.0
         assert data[0]["net_quantity"] == 12.0
@@ -801,38 +828,55 @@ class TestStock:
 
     async def test_stock_by_document_grouped(self, client: AsyncClient, admin_user, db_session):
         """Stock is computed per document_id."""
-        from app.models import Movement, Product
+        from app.models import Document, Movement, Product
 
         await _login_as_admin(client)
         p = Product(name=_unique_name("Prodotto Stock Doc"), default_unit="kg")
         db_session.add(p)
         await db_session.flush()
 
-        doc_id_1 = _unique_int()
-        doc_id_2 = _unique_int()
+        doc_1 = Document(
+            file_name=_unique_name("Documento 1"),
+            stored_filename="test_1.pdf",
+            storage_path="documents/test_1.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test_1",
+        )
+        doc_2 = Document(
+            file_name=_unique_name("Documento 2"),
+            stored_filename="test_2.pdf",
+            storage_path="documents/test_2.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            file_hash="sha256:test_2",
+        )
+        db_session.add_all([doc_1, doc_2])
+        await db_session.flush()
+
         db_session.add_all([
-            Movement(product_id=p.id, document_id=doc_id_1, type="IN", quantity=10.0),
-            Movement(product_id=p.id, document_id=doc_id_2, type="OUT", quantity=4.0),
+            Movement(product_id=p.id, document_id=doc_1.id, type="IN", quantity=10.0),
+            Movement(product_id=p.id, document_id=doc_2.id, type="OUT", quantity=4.0),
         ])
         await db_session.commit()
 
-        # Get baseline for doc_id_1 (may already exist from prior runs)
-        resp_before = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_id_1}")
+        # Get baseline for doc_1.id (may already exist from prior runs)
+        resp_before = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_1.id}")
         baseline = resp_before.json()
         baseline_net = baseline[0]["net_quantity"] if baseline else 0.0
 
-        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_id_1}")
+        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_1.id}")
         assert response.status_code == 200
         data = response.json()
         assert len(data) == 1
-        assert data[0]["document_id"] == doc_id_1
+        assert data[0]["document_id"] == doc_1.id
         assert data[0]["movements_count"] >= 1
 
-        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_id_2}")
+        response = await client.get(f"/api/v1/movements/stock-by-document?document_id={doc_2.id}")
         assert response.status_code == 200
         data = response.json()
         assert len(data) == 1
-        assert data[0]["document_id"] == doc_id_2
+        assert data[0]["document_id"] == doc_2.id
         assert data[0]["movements_count"] >= 1
 
 

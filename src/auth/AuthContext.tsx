@@ -46,6 +46,14 @@ const AuthContext = createContext<AuthContextProps | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const auth = useAuthHook();
 
+  // During initial load (including page reload), wait for /auth/me to resolve
+  // before rendering the app. This prevents ProtectedRoute from redirecting
+  // to login prematurely while the session is being restored from the refresh
+  // token cookie. Once fetchMe() settles, children render with the correct user.
+  if (auth.isLoading) {
+    return null;
+  }
+
   const capabilitiesObj = capabilitiesArrayToObject(auth.capabilities);
 
   const role = auth.user?.role ?? null;

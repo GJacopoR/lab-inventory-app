@@ -569,6 +569,87 @@ function cmdAdoptBackendConfirmed(env) {
   };
 }
 
+function cmdAdoptFrontend(env) {
+  return async () => {
+    setupSignalHandlers();
+    const state = readState();
+
+    const frontendOnPort = findProcessOnPort(E2E_FRONTEND_PORT);
+    if (!frontendOnPort) {
+      die(`Nessun processo in ascolto sulla porta ${E2E_FRONTEND_PORT}. Esegui prima e2e:start.`);
+    }
+
+    if (state.frontend && !state.frontend.external) {
+      log(`Il frontend (PID ${state.frontend.pid}) è già tracciato dal lifecycle.`);
+      process.exit(0);
+    }
+
+    if (state.frontend && state.frontend.external) {
+      log(`Il frontend (PID ${state.frontend.pid}, porta ${E2E_FRONTEND_PORT}) è esterno.`);
+      log('NON può essere terminato né riavviato senza autorizzazione esplicita.');
+      log('Per adottarlo, esegui: npm run e2e:adopt:frontend -- --confirm');
+      process.exit(0);
+    }
+
+    log(`Frontend esterno rilevato sulla porta ${E2E_FRONTEND_PORT}:`);
+    log(`  Comando: ${frontendOnPort.command}`);
+    log(`  PID: ${frontendOnPort.pid}`);
+    log(`  Nome: ${frontendOnPort.name}`);
+    log('');
+    log('Per adottarlo e farlo diventare un processo figlio del lifecycle:');
+    log('  npm run e2e:adopt:frontend -- --confirm');
+    log('');
+    log('AVVISO: il frontend esterno verrà terminato con SIGTERM e riavviato');
+    log('come processo tracciato. Il backend e il database NON verranno toccati.');
+    process.exit(0);
+  };
+}
+
+function cmdAdoptFrontendConfirmed(env) {
+  return async () => {
+    setupSignalHandlers();
+    const state = readState();
+
+    const frontendOnPort = findProcessOnPort(E2E_FRONTEND_PORT);
+
+    if (frontendOnPort) {
+      const pid = Number(frontendOnPort.pid);
+      log(`Adozione frontend esterno (PID ${pid}, porta ${E2E_FRONTEND_PORT})...`);
+
+      const ok = await killProcessGracefully(pid, 'Frontend esterno', 8000);
+      if (!ok) {
+        die(`Impossibile terminare il frontend esterno (PID ${pid}). Verrà necessario intervento manuale.`);
+      }
+
+      for (let i = 0; i < 20; i++) {
+        const stillThere = findProcessOnPort(E2E_FRONTEND_PORT);
+        if (!stillThere) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+
+      const stillThere = findProcessOnPort(E2E_FRONTEND_PORT);
+      if (stillThere) {
+        die(`La porta ${E2E_FRONTEND_PORT} è ancora occupata da ${stillThere.command} PID ${stillThere.pid}.`);
+      }
+
+      log('Frontend esterno terminato.');
+    } else {
+      log(`Porta ${E2E_FRONTEND_PORT} libera, avvio diretto del frontend tracciato.`);
+    }
+
+    const result = await startFrontend(env);
+    state.frontend = { pid: result.pid, external: !!result.external, port: E2E_FRONTEND_PORT };
+    state.adoptedFrontendAt = new Date().toISOString();
+    writeState(state);
+
+    const root = await httpGet(`http://127.0.0.1:${E2E_FRONTEND_PORT}/`, 3000);
+    if (!root.ok) die(`Frontend adottato ma / non OK: status ${root.status}`);
+    log(`Frontend adottato con successo (nuovo PID ${result.pid}).`);
+    log(`/status: ${root.ok ? 'OK' : 'KO'}`);
+    process.exit(0);
+  };
+}
+
 function cmdRestartFrontend(env) {
   return async () => {
     setupSignalHandlers();
@@ -692,6 +773,12 @@ switch (command) {
   case 'adopt:backend:confirm':
     cmdAdoptBackendConfirmed(env)().catch((err) => die(err.message || String(err)));
     break;
+  case 'adopt:frontend':
+    cmdAdoptFrontend(env)().catch((err) => die(err.message || String(err)));
+    break;
+  case 'adopt:frontend:confirm':
+    cmdAdoptFrontendConfirmed(env)().catch((err) => die(err.message || String(err)));
+    break;
   case 'restart':
     cmdRestart(env)().catch((err) => die(err.message || String(err)));
     break;
@@ -699,6 +786,6 @@ switch (command) {
     cmdTest()().catch((err) => die(err.message || String(err)));
     break;
   default:
-    console.log('Uso: node scripts/e2e-lifecycle.mjs <start|status|stop|restart|restart:backend|restart:frontend|test>');
+    console.log('Uso: node scripts/e2e-lifecycle.mjs <start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test>');
     process.exit(1);
 }

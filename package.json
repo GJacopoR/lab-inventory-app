@@ -29,6 +29,8 @@
     "e2e:restart:frontend": "node scripts/e2e-lifecycle.mjs restart:frontend",
     "e2e:adopt:backend": "node scripts/e2e-lifecycle.mjs adopt:backend",
     "e2e:adopt:backend:confirm": "node scripts/e2e-lifecycle.mjs adopt:backend:confirm",
+    "e2e:adopt:frontend": "node scripts/e2e-lifecycle.mjs adopt:frontend",
+    "e2e:adopt:frontend:confirm": "node scripts/e2e-lifecycle.mjs adopt:frontend:confirm",
     "e2e:stop": "node scripts/e2e-lifecycle.mjs stop",
     "e2e:test": "node scripts/e2e-lifecycle.mjs test",
     "verify:pwa": "node scripts/verify-pwa.js",

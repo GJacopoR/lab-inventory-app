@@ -9,7 +9,7 @@ import { genId } from './inventoryRepository';
 import type { DocumentDto, DocumentListItem, DocumentCreateInput } from '../models';
 import type { Document } from '../domain/documentTypes';
 
-const API_BASE = '/api/v1/documents';
+const API_BASE = '/documents';
 
 /** Map backend DocumentResponse to frontend DocumentDto. */
 function mapDocument(data: any): DocumentDto {
@@ -75,8 +75,12 @@ async function cacheDocuments(docs: DocumentListItem[]): Promise<void> {
 
 /** List documents from backend and refresh the local cache. */
 export async function listDocumentsFromBackend(
-  filter?: { search?: string; skip?: number; limit?: number }
+  filter?: { search?: string; skip?: number; limit?: number; fetchAll?: boolean }
 ): Promise<DocumentListItem[]> {
+  if (filter?.fetchAll) {
+    return listAllDocumentsFromBackend(filter?.search);
+  }
+
   const params: Record<string, string | number> = {};
   if (filter?.search) params.search = filter.search;
   if (filter?.skip !== undefined) params.skip = filter.skip;
@@ -86,6 +90,30 @@ export async function listDocumentsFromBackend(
   const items = response.data.map(mapDocumentListItem);
   await cacheDocuments(items);
   return items;
+}
+
+/** List ALL documents from backend using manual pagination (backend caps limit at 100). */
+async function listAllDocumentsFromBackend(search?: string): Promise<DocumentListItem[]> {
+  const allItems: DocumentListItem[] = [];
+  let skip = 0;
+  const limit = 100;
+
+  while (true) {
+    const params: Record<string, string | number> = {};
+    if (search) params.search = search;
+    params.skip = skip;
+    params.limit = limit;
+
+    const response = await apiClient.get<DocumentListItem[]>(API_BASE, { params });
+    const batch = response.data.map(mapDocumentListItem);
+    allItems.push(...batch);
+
+    if (batch.length < limit) break;
+    skip += limit;
+  }
+
+  await cacheDocuments(allItems);
+  return allItems;
 }
 
 /** Get a single document from backend and update the local cache. */
@@ -171,7 +199,9 @@ export async function uploadDocumentBackend(
   formData.append('file', file);
 
   const response = await apiClient.post<DocumentDto>(`${API_BASE}/upload`, formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
+    headers: {
+      'Content-Type': undefined,
+    },
   });
   const doc = mapDocument(response.data);
   await cacheDocument({

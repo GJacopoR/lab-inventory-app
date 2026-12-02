@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { documentRepo, listDocumentsFromBackend } from '../repositories/documentRepository';
+import {
+  documentRepo,
+  listDocumentsFromBackend,
+  uploadDocumentBackend,
+} from '../repositories/documentRepository';
 import { db } from '../repositories/db';
 import { createLot, createItem, createMovement, listMovementsByDocument, getStockByDocument } from '../repositories/inventoryRepository';
 import { listProductsFromBackend } from '../repositories/productRepository';
@@ -55,10 +59,13 @@ const Documents: React.FC = () => {
   const [outQuantity, setOutQuantity] = useState<number | null>(null);
   const [outLoading, setOutLoading] = useState(false);
   const [products, setProducts] = useState<ProductListItem[]>([]);
+const [uploadLoading, setUploadLoading] = useState(false);
+const [uploadError, setUploadError] = useState<string | null>(null);
+const [uploadedDocument, setUploadedDocument] = useState<DocumentListItem | null>(null);
 
   useEffect(() => {
     const load = async () => {
-      const docs: DocumentListItem[] = await listDocumentsFromBackend();
+      const docs: DocumentListItem[] = await listDocumentsFromBackend({ fetchAll: true });
       setHistory(docs);
     };
     load();
@@ -78,6 +85,27 @@ const Documents: React.FC = () => {
   const handleUpload = async () => {
     if (!canCreate) return;
     await startOCR();
+  };
+
+  /** Backend-first document file upload. Does not save binary to IndexedDB. */
+  const handleUploadDocument = async (file: File) => {
+    if (!canCreate) return;
+    setUploadLoading(true);
+    setUploadError(null);
+    try {
+      const doc = await uploadDocumentBackend(file);
+      setUploadedDocument(doc);
+      setUploadError(null);
+      // Refresh the document list so the newly uploaded doc is visible.
+      const docs = await listDocumentsFromBackend();
+      setHistory(docs);
+    } catch (err: any) {
+      const message = err?.response?.data?.detail || err?.message || 'Errore durante il caricamento del documento.';
+      setUploadError(message);
+      console.error('Upload documento fallito:', err);
+    } finally {
+      setUploadLoading(false);
+    }
   };
 
   const handleCancel = () => {
@@ -416,6 +444,67 @@ const Documents: React.FC = () => {
               <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
                 L'analisi OCR può richiedere decine di secondi. Attendere prego.
               </p>
+            )}
+          </div>
+        )}
+
+        {/* Backend-first document file upload */}
+        {canCreate && (
+          <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-6">
+            <h2 className="text-lg font-semibold mb-3 text-gray-900 dark:text-white">Carica documento</h2>
+            <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+              Carica un file PDF, PNG o JPEG. Il file viene salvato sul backend; non viene memorizzato in locale.
+            </p>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 mb-4">
+              <input
+                type="file"
+                accept="application/pdf,image/png,image/jpeg"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null;
+                  if (!f) return;
+                  setUploadError(null);
+                  handleUploadDocument(f);
+                }}
+                id="document-file-upload"
+                className="sr-only"
+                disabled={uploadLoading}
+              />
+              <label
+                htmlFor="document-file-upload"
+                className="cursor-pointer px-4 py-2 bg-primary-600 text-white rounded-xl hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                Carica documento
+              </label>
+              {uploadedDocument && (
+                <span className="text-gray-700 dark:text-gray-300 break-all text-sm flex items-center gap-2">
+                  {uploadedDocument.file_name}
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      window.open(`/api/v1/documents/${uploadedDocument.id}/file`, '_blank');
+                    }}
+                    disabled={uploadLoading}
+                    className="px-2 py-1"
+                  >
+                    Apri file
+                  </Button>
+                </span>
+              )}
+            </div>
+            {uploadLoading && (
+              <div className="flex items-center gap-2 w-full sm:w-auto mb-2">
+                <div className="animate-spin rounded-full h-5 w-5 border-2 border-primary-600 border-t-transparent" aria-hidden="true" />
+                <span className="text-gray-700 dark:text-gray-300">Caricamento in corso…</span>
+              </div>
+            )}
+            {uploadError && (
+              <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 rounded-xl p-4 mb-4">
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="text-red-600 dark:text-red-400" aria-hidden="true">⚠</span>
+                  <span className="font-medium text-red-700 dark:text-red-300">Errore durante il caricamento</span>
+                </div>
+                <p className="text-red-600 dark:text-red-400 text-sm">{uploadError}</p>
+              </div>
             )}
           </div>
         )}

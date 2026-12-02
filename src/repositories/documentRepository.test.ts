@@ -44,6 +44,7 @@ import {
   createDocumentBackend,
   updateDocumentBackend,
   deleteDocumentBackend,
+  uploadDocumentBackend,
   listDocumentsFromCache,
   getDocumentFromCache,
 } from './documentRepository';
@@ -95,7 +96,7 @@ describe('documentRepository backend', () => {
 
     const items = await listDocumentsFromBackend();
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/documents', { params: {} });
+    expect(mockGet).toHaveBeenCalledWith('/documents', { params: {} });
     expect(items).toHaveLength(2);
     expect(items[0].file_name).toBe('Documento 1.pdf');
     expect(mockDocsBulkAdd).toHaveBeenCalled();
@@ -106,7 +107,7 @@ describe('documentRepository backend', () => {
 
     const doc = await getDocumentFromBackend(1);
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/documents/1');
+    expect(mockGet).toHaveBeenCalledWith('/documents/1');
     expect(doc.id).toBe(1);
     expect(mockDocsPut).toHaveBeenCalled();
   });
@@ -117,7 +118,7 @@ describe('documentRepository backend', () => {
 
     const doc = await createDocumentBackend(input);
 
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/documents', {
+    expect(mockPost).toHaveBeenCalledWith('/documents', {
       file_name: 'Nuovo Documento.pdf',
       status: undefined,
     });
@@ -138,7 +139,7 @@ describe('documentRepository backend', () => {
 
     const doc = await updateDocumentBackend(1, { file_name: 'Aggiornato.pdf' });
 
-    expect(mockPatch).toHaveBeenCalledWith('/api/v1/documents/1', {
+    expect(mockPatch).toHaveBeenCalledWith('/documents/1', {
       file_name: 'Aggiornato.pdf',
       status: undefined,
     });
@@ -151,7 +152,7 @@ describe('documentRepository backend', () => {
 
     await deleteDocumentBackend(1);
 
-    expect(mockDelete).toHaveBeenCalledWith('/api/v1/documents/1');
+    expect(mockDelete).toHaveBeenCalledWith('/documents/1');
     expect(mockDocsDelete).toHaveBeenCalledWith('1');
   });
 
@@ -161,7 +162,7 @@ describe('documentRepository backend', () => {
 
     await listDocumentsFromBackend({ search: 'Documento', skip: 0, limit: 10 });
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/documents', {
+    expect(mockGet).toHaveBeenCalledWith('/documents', {
       params: { search: 'Documento', skip: 0, limit: 10 },
     });
   });
@@ -203,5 +204,60 @@ describe('documentRepository cache', () => {
     expect(doc).toBeDefined();
     expect(doc!.id).toBe(1);
     expect(doc!.file_name).toBe('Documento 1.pdf');
+  });
+});
+
+describe('documentRepository upload', () => {
+  const testFile = new File(['dummy pdf content'], 'documento.pdf', { type: 'application/pdf' });
+
+  it('uploadDocumentBackend posts multipart form data and caches result', async () => {
+    const uploaded = { ...doc1, id: 99, file_name: 'documento.pdf', status: 'saved' };
+    mockPost.mockResolvedValue({ data: uploaded } as any);
+    mockDocsToArray.mockResolvedValue([]);
+
+    const doc = await uploadDocumentBackend(testFile);
+
+    // FormData body expected (not JSON).
+    expect(mockPost).toHaveBeenCalledWith(
+      '/documents/upload',
+      expect.any(FormData),
+      { headers: { 'Content-Type': undefined } },
+    );
+    expect(doc.id).toBe(99);
+    expect(doc.file_name).toBe('documento.pdf');
+    expect(mockDocsPut).toHaveBeenCalled();
+  });
+
+  it('uploadDocumentBackend does not touch Dexie on API error', async () => {
+    mockPost.mockRejectedValue(new Error('API down') as any);
+
+    await expect(uploadDocumentBackend(testFile)).rejects.toThrow('API down');
+    expect(mockDocsPut).not.toHaveBeenCalled();
+  });
+
+  it('uploadDocumentBackend uploads image/png', async () => {
+    const pngFile = new File(['png content'], 'immagine.png', { type: 'image/png' });
+    mockPost.mockResolvedValue({ data: { ...doc1, id: 100, file_name: 'immagine.png' } } as any);
+
+    await uploadDocumentBackend(pngFile);
+
+    expect(mockPost).toHaveBeenCalledWith(
+      '/documents/upload',
+      expect.any(FormData),
+      { headers: { 'Content-Type': undefined } },
+    );
+  });
+
+  it('uploadDocumentBackend uploads image/jpeg', async () => {
+    const jpgFile = new File(['jpeg content'], 'foto.jpeg', { type: 'image/jpeg' });
+    mockPost.mockResolvedValue({ data: { ...doc1, id: 101, file_name: 'foto.jpeg' } } as any);
+
+    await uploadDocumentBackend(jpgFile);
+
+    expect(mockPost).toHaveBeenCalledWith(
+      '/documents/upload',
+      expect.any(FormData),
+      { headers: { 'Content-Type': undefined } },
+    );
   });
 });
