@@ -52,10 +52,14 @@ class Settings(BaseSettings):
 
     # OCR (external service, not loaded in M1A tests)
     ocr_service_url: str = Field(
-        default="http://localhost:8001",
-        description="OCR service URL for readiness check",
+        default="http://127.0.0.1:8008",
+        description="OCR service URL for extraction proxy and readiness check",
     )
     ocr_timeout_seconds: float = Field(default=5.0, description="OCR service health check timeout")
+    ocr_extract_timeout_seconds: float = Field(
+        default=60.0,
+        description="OCR extraction request timeout in seconds",
+    )
 
     @field_validator("cookie_samesite")
     @classmethod

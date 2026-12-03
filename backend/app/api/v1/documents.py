@@ -1,12 +1,15 @@
 """Document CRUD API endpoints."""
 import hashlib
+import json
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, status, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_capability
@@ -18,11 +21,16 @@ from app.schemas.document import (
     DocumentListItem,
     DocumentResponse,
     DocumentUpdate,
+    OCRExtractResponse,
 )
 
 VALID_DOCUMENT_STATUSES = {"draft", "saved"}
 VALID_MIME_TYPES = {"application/pdf", "image/png", "image/jpeg"}
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
+
+# Margine (secondi) aggiunto al timeout di estrazione per considerare
+# scaduto uno stato "processing" lasciato da un backend interrotto.
+OCR_PROCESSING_EXPIRY_MARGIN_SECONDS = 30
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -172,6 +180,159 @@ async def get_document_file(
         path=full_path,
         media_type=document.mime_type,
         filename=document.file_name,
+    )
+
+
+@router.post("/{document_id}/ocr", response_model=DocumentResponse, status_code=status.HTTP_200_OK)
+async def run_ocr(
+    document_id: int,
+    current_user: None = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentResponse:
+    """Esegue l'OCR sul file di un documento e persiste il risultato."""
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+
+    # Idempotente: se OCR già completato, restituisce il risultato esistente.
+    if document.status == "ocr_done" and document.ocr_header_json:
+        return DocumentResponse.model_validate(document)
+
+    now = datetime.now(timezone.utc)
+    expiry_seconds = settings.ocr_extract_timeout_seconds + OCR_PROCESSING_EXPIRY_MARGIN_SECONDS
+    cutoff = now - timedelta(seconds=expiry_seconds)
+
+    # 409 se OCR già in corso e non scaduto (controllo rapido prima dell'update atomico).
+    if document.status == "processing" and document.updated_at and document.updated_at > cutoff:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Elaborazione OCR già in corso per questo documento.",
+        )
+
+    # Aggiornamento atomico dello stato a "processing": passa solo se il
+    # documento non è già in elaborazione non scaduta. Questo evita la race
+    # condition tra due richieste concorrenti sullo stesso documento.
+    stmt = (
+        update(Document)
+        .where(Document.id == document_id)
+        .where(
+            or_(
+                Document.status != "processing",
+                and_(Document.status == "processing", Document.updated_at < cutoff),
+            )
+        )
+        .values(status="processing", ocr_error=None, updated_at=now)
+        .returning(Document)
+    )
+    result = await db.execute(stmt)
+    await db.commit()
+    updated_doc = result.scalar_one_or_none()
+    if updated_doc is None:
+        # Non è stato possibile impostare processing: gara con un'altra richiesta
+        # (processing non scaduto) o documento scomparso.
+        result2 = await db.execute(select(Document).where(Document.id == document_id))
+        doc2 = result2.scalar_one_or_none()
+        if not doc2:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Elaborazione OCR già in corso per questo documento.",
+        )
+
+    # Legge il file dallo storage con protezioni path traversal (C6).
+    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
+    if ".." in document.storage_path or document.storage_path.startswith("/"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Percorso file non valido.")
+    safe_name = os.path.basename(document.storage_path)
+    full_path = os.path.join(upload_dir, safe_name)
+    # Verifica che il percorso risolto resti dentro la cartella upload.
+    resolved_upload = os.path.realpath(upload_dir)
+    resolved_full = os.path.realpath(full_path)
+    if not resolved_full.startswith(resolved_upload + os.sep):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Percorso file non valido.")
+    if not os.path.exists(full_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File del documento non trovato")
+
+    try:
+        async with httpx.AsyncClient(timeout=settings.ocr_extract_timeout_seconds) as client:
+            with open(full_path, "rb") as f:
+                files = {"file": (document.file_name, f, document.mime_type)}
+                resp = await client.post(f"{settings.ocr_service_url}/ocr/extract", files=files)
+
+        if resp.status_code == 400:
+            detail = "File non elaborabile dal servizio OCR."
+            try:
+                detail = resp.json().get("detail", detail)
+            except Exception:
+                pass
+            document.status = "ocr_error"
+            document.ocr_error = detail
+            await db.commit()
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail)
+
+        if resp.status_code >= 400:
+            document.status = "ocr_error"
+            document.ocr_error = "Servizio OCR ha restituito un errore."
+            await db.commit()
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Servizio OCR non disponibile.")
+
+        data = resp.json()
+
+        document.raw_text = data.get("rawText")
+        document.ocr_header_json = json.dumps(data.get("header")) if data.get("header") is not None else None
+        document.ocr_items_json = json.dumps(data.get("items")) if data.get("items") is not None else None
+        document.ocr_engine = data.get("engine")
+        document.ocr_processing_ms = data.get("processingTimeMs")
+        document.status = "ocr_done"
+        document.ocr_error = None
+        await db.commit()
+        await db.refresh(document)
+        return DocumentResponse.model_validate(document)
+
+    except httpx.TimeoutException:
+        document.status = "ocr_error"
+        document.ocr_error = "Timeout nell'elaborazione OCR."
+        await db.commit()
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="Timeout nell'elaborazione OCR.")
+    except httpx.ConnectError:
+        document.status = "ocr_error"
+        document.ocr_error = "Servizio OCR non raggiungibile."
+        await db.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Servizio OCR non raggiungibile.")
+    except HTTPException:
+        raise
+    except Exception:
+        document.status = "ocr_error"
+        document.ocr_error = "Errore durante l'elaborazione OCR."
+        await db.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Errore durante l'elaborazione OCR.")
+
+
+@router.get("/{document_id}/ocr/result", response_model=OCRExtractResponse, status_code=status.HTTP_200_OK)
+async def get_ocr_result(
+    document_id: int,
+    current_user: None = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> OCRExtractResponse:
+    """Restituisce il risultato OCR salvato per un documento."""
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+
+    if not document.ocr_header_json:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Risultato OCR non disponibile per questo documento.",
+        )
+
+    return OCRExtractResponse(
+        rawText=document.raw_text or "",
+        header=json.loads(document.ocr_header_json),
+        items=json.loads(document.ocr_items_json) if document.ocr_items_json else [],
+        engine=document.ocr_engine or "",
+        processingTimeMs=document.ocr_processing_ms or 0,
     )
 
 

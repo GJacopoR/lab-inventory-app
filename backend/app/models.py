@@ -254,5 +254,13 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
+    # OCR result fields (populated by POST /documents/{id}/ocr)
+    raw_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ocr_header_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ocr_items_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ocr_engine: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    ocr_processing_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    ocr_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="document")
 
