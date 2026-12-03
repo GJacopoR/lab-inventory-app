@@ -280,6 +280,7 @@ async function startBackend(env) {
         APP_PORT: String(E2E_BACKEND_PORT),
         ENVIRONMENT: 'test',
         CORS_ORIGINS: JSON.stringify([`http://localhost:${E2E_FRONTEND_PORT}`]),
+        OCR_SERVICE_URL: process.env.E2E_OCR_SERVICE_URL ?? 'http://127.0.0.1:8008',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
