@@ -8,16 +8,18 @@
  * - Integrates with movementRepository (backend-first, IndexedDB cache).
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { PageHeader, AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
 import {
   createMovementBackend,
+  getStockFromBackend,
   listMovementsFromBackend,
   listMovementsFromCache,
 } from '../repositories/movementRepository';
+import type { StockRow } from '../repositories/movementRepository';
 import { listProductsFromBackend } from '../repositories/productRepository';
 import { listSuppliersFromBackend } from '../repositories/supplierRepository';
 import { listLotsFromBackend } from '../repositories/lotRepository';
@@ -28,15 +30,6 @@ import type {
   SupplierListItem,
   LotListItem,
 } from '../models';
-
-/** Derived stock row returned by the backend /stock endpoint. */
-interface StockRow {
-  product_id: number;
-  lot_id: number | null;
-  quantity: number;
-  movements_count: number;
-  last_movement_at: string | null;
-}
 
 const MOVEMENT_TYPES: { value: 'IN' | 'OUT'; label: string }[] = [
   { value: 'IN', label: 'Entrata (IN)' },
@@ -53,7 +46,12 @@ export const MovementsPage: React.FC = () => {
   const [suppliers, setSuppliers] = useState<SupplierListItem[]>([]);
   const [lots, setLots] = useState<LotListItem[]>([]);
 
-  const [filterProduct, setFilterProduct] = useState<number | undefined>();
+  // Filtro prodotto iniziale da URL (?product_id=123), utile per deep link e test.
+  const [searchParams] = useSearchParams();
+  const initialProduct = Number(searchParams.get('product_id'));
+  const [filterProduct, setFilterProduct] = useState<number | undefined>(
+    Number.isInteger(initialProduct) && initialProduct > 0 ? initialProduct : undefined,
+  );
   const [filterSupplier, setFilterSupplier] = useState<number | undefined>();
   const [filterLot, setFilterLot] = useState<number | undefined>();
   const [filterType, setFilterType] = useState<string>('');
@@ -67,6 +65,7 @@ export const MovementsPage: React.FC = () => {
   const [createNote, setCreateNote] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stockError, setStockError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   /** Load reference data and movements from the backend. */
@@ -90,18 +89,20 @@ export const MovementsPage: React.FC = () => {
       setSuppliers(sups);
       setLots(lotRows);
 
-      // Derived stock for the current product/lot filter.
-      const stockRes = await fetch(
-        `/api/v1/movements/stock?product_id=${filterProduct ?? ''}&lot_id=${filterLot ?? ''}`,
-      );
-      if (stockRes.ok) {
-        setStock(await stockRes.json());
-      } else {
-        setStock([]);
-      }
     } catch (err: any) {
       setError(err?.message ?? 'Impossibile caricare i movimenti');
+    }
+
+    // Giacenza derivata per il filtro corrente: via apiClient (token + refresh), errore visibile.
+    try {
+      setStockError(null);
+      setStock(await getStockFromBackend({ product_id: filterProduct, lot_id: filterLot }));
+    } catch (err: any) {
       setStock([]);
+      const status = err?.response?.status;
+      setStockError(
+        `Impossibile caricare la giacenza${status ? ` (HTTP ${status})` : ''}: ${err?.message ?? 'errore sconosciuto'}`,
+      );
     } finally {
       setLoading(false);
     }
@@ -203,14 +204,23 @@ export const MovementsPage: React.FC = () => {
             </p>
           </div>
           <div className="text-right">
-            <div className="text-2xl font-bold text-brand-600 dark:text-brand-400">
+            <div data-testid="stock-total" className="text-2xl font-bold text-brand-600 dark:text-brand-400">
               {stockTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
-            <div className="text-xs text-gray-500 dark:text-gray-400">
+            <div data-testid="stock-rows" className="text-xs text-gray-500 dark:text-gray-400">
               {stock.length} righe
             </div>
           </div>
         </div>
+        {stockError && (
+          <div
+            role="alert"
+            data-testid="stock-error"
+            className="mt-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-800 dark:text-red-200 text-sm"
+          >
+            {stockError}
+          </div>
+        )}
       </div>
 
       {/* Filters */}
@@ -229,6 +239,9 @@ export const MovementsPage: React.FC = () => {
             className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
           >
             <option value="">Tutti</option>
+            {filterProduct !== undefined && !products.some((p) => p.id === filterProduct) && (
+              <option value={filterProduct}>Prodotto #{filterProduct}</option>
+            )}
             {products.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -346,7 +359,7 @@ export const MovementsPage: React.FC = () => {
                 const typeLabel =
                   m.type === 'IN' ? 'Entrata' : m.type === 'OUT' ? 'Uscita' : m.type;
                 return (
-                  <tr key={m.id} className="hover:bg-gray-50/50 dark:hover:bg-brand-700/50">
+                  <tr key={m.id} data-testid="movement-row" className="hover:bg-gray-50/50 dark:hover:bg-brand-700/50">
                     <td className="p-3 text-gray-900 dark:text-white">
                       {prod?.name ?? `Prodotto #${m.product_id}`}
                     </td>
