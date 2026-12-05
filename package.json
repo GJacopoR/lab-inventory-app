@@ -37,6 +37,7 @@
     "e2e:backend:foreground": "node scripts/e2e-lifecycle.mjs backend:foreground",
     "e2e:test": "node scripts/e2e-lifecycle.mjs test",
     "verify:pwa": "node scripts/verify-pwa.js",
+    "test:scripts": "node --test 'scripts/lib/*.test.mjs'",
     "quality": "npm run typecheck && npm run test && npm run build && npm run verify:pwa",
     "cypress": "cypress open",
     "seed": "node src/seeds/seedOnFirstLaunch.js",
