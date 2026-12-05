@@ -90,7 +90,7 @@ async def list_documents(
     search: Optional[str] = Query(None, description="Cerca per nome file"),
 ) -> List[DocumentListItem]:
     """List documents with optional search, pagination."""
-    stmt = select(Document)
+    stmt = select(Document).order_by(Document.id)
     if search:
         stmt = stmt.where(Document.file_name.ilike(f"%{search}%"))
     stmt = stmt.offset(skip).limit(limit)

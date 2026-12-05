@@ -151,7 +151,7 @@ async def list_movements(
         stmt = stmt.where(Movement.lot_id == lot_id)
     if document_id is not None:
         stmt = stmt.where(Movement.document_id == document_id)
-    stmt = stmt.offset(skip).limit(limit)
+    stmt = stmt.order_by(Movement.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     movements = result.scalars().all()
     return [MovementListItem.model_validate(m) for m in movements]

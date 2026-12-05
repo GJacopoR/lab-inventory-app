@@ -34,7 +34,7 @@ async def list_products(
         stmt = stmt.where(Product.name.ilike(f"%{search}%"))
     if supplier_id is not None:
         stmt = stmt.where(Product.default_supplier_id == supplier_id)
-    stmt = stmt.offset(skip).limit(limit)
+    stmt = stmt.order_by(Product.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     products = result.scalars().all()
     return [ProductListItem.model_validate(p) for p in products]
