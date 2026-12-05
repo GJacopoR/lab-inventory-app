@@ -382,6 +382,15 @@ Decisioni dell'utente sull'audit, che prevalgono sulle proposte delle sezioni pr
 
 PR-0 → PR-1 → PR-2 → PR-3 → PR-7 → PR-4 (con D11 e D12 inclusi) → PR-5 → PR-6 → PR-8 → PR-9 → PR-10 → PR-11 → PR-12.
 
+**Avanzamento (aggiornato al 2026-12-05)**
+
+| PR roadmap | PR GitHub | Stato |
+|---|---|---|
+| PR-0: integrazione 14B-14D | [#11](https://github.com/GJacopoR/lab-inventory-app/pull/11) | unita in `dev` (D01 risolto) |
+| PR-1: config E2E dedicata, quality con build, CI frontend, Pages disattivato | [#12](https://github.com/GJacopoR/lab-inventory-app/pull/12) | unita (A01 parziale: manca il job backend; A02, A03, A10 e D25 per la parte CI risolti) |
+| PR-2: lifecycle con log su file, `e2e:logs`/`up`/`verify`, `ensureOcr`, `check:secrets-tracked` | [#13](https://github.com/GJacopoR/lab-inventory-app/pull/13) | unita (A05, A06, A07 risolti; invariante 1 di AGENTS.md aggiornato) |
+| PR-3: URL API, stock, `useAuth` | — | in corso |
+
 **Regole di merge**
 
 - I merge li esegue solo l'utente. L'agente non fa merge, non fa push su `dev`, non usa `--force`.
