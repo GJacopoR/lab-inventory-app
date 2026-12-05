@@ -44,9 +44,11 @@ L’agente è responsabile del ciclo di vita dell’ambiente E2E locale.
 
 Può:
 - avviare, verificare, riavviare e fermare lo stack E2E tramite `scripts/e2e-lifecycle.mjs`;
-- usare solo le porte E2E dedicate (PostgreSQL 55433, Backend 8010, Frontend 5174; 8011 solo per il backend diagnostico `e2e:backend:foreground`);
+- usare solo le porte E2E dedicate (PostgreSQL 55433, Backend 8010, Frontend 5174; 8011 solo per il backend diagnostico `e2e:backend:foreground`). Le porte demo (PostgreSQL 55432, Backend 8009, Frontend 5173) non si toccano mai: per questo lo stack E2E si testa solo con `playwright.e2e.config.ts` (nessun `webServer`), mai con `playwright.config.ts`, che avvia `npm run dev` su 5173;
+- avviare o riavviare il container OCR `invapp-ocr-service` (porta 8008) tramite il lifecycle (`ensureOcr`: `docker start` o `docker compose up -d` nel repo OCR), senza modificarne il codice;
 - terminare esclusivamente i processi figli che ha avviato (tracciati in `.e2e/state.json`, oppure il PID del backend diagnostico 8011 avviato nella sessione);
-- usare `child.kill('SIGTERM')` dal gestore di processo E2E.
+- usare `child.kill('SIGTERM')` dal gestore di processo E2E;
+- leggere i log dello stack **solo** con `npm run e2e:logs -- <backend|frontend|ocr> [-n N]` (output redatto). I file grezzi in `tmp/e2e-logs/` non si leggono direttamente; `.e2e/` e `.env*` restano off-limits.
 
 Non può:
 - usare pkill o kill generici da shell;
@@ -58,16 +60,21 @@ Non può:
 
 | Comando | Descrizione |
 |---------|-------------|
+| `npm run e2e:up` | Bootstrap a freddo idempotente: verifica Docker (se è spento si ferma con un messaggio; non avvia l'app Docker), esegue `e2e:env:up` se manca l'ambiente, avvia PG E2E, OCR, migrazioni, backend e frontend |
 | `npm run e2e:env:up` | Crea ambiente E2E isolato (`.env.e2e`, container PG, DB, utente) |
-| `npm run e2e:start` | Avvia e verifica stack (PG 55433 + Backend 8010 + Frontend 5174) |
-| `npm run e2e:status` | Mostra stato e salute dello stack |
+| `npm run e2e:start` | Avvia e verifica stack (PG 55433 + OCR 8008 + Backend 8010 + Frontend 5174). Log dei figli su file, figli sganciati (`detached` + `unref`) |
+| `npm run e2e:status` | Mostra stato e salute dello stack (backend, frontend, PG, OCR, Docker) |
 | `npm run e2e:restart` | Riavvia tutto lo stack E2E |
 | `npm run e2e:restart:backend` | Riavvia solo il backend E2E (8010) |
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
-| `npm run e2e:test` | Avvia stack, verifica salute, esegue Playwright E2E |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue l'intero progetto `chromium-e2e` (8 spec) con `playwright.e2e.config.ts` |
+| `npm run e2e:verify` | Verifica completa: tsc, vitest, build, verify:pwa, test script, stack (`e2e:up`), pytest, Playwright `chromium-e2e`. Tabella finale passo/esito/durata; exit 0 solo se tutto passa. Output dei passi in `tmp/e2e-logs/verify-<passo>.txt` (redatto) |
+| `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Ultime N righe (default 100) dei log, con redazione di password, token, JWT, cookie e credenziali negli URL. Unico canale di lettura dei log per l'agente |
+| `npm run e2e:soak -- --minutes 30` | Prova di stabilità del frontend 5174 con aggiornamenti HMR periodici (tocca solo la data di `src/index.css`) |
+| `npm run check:secrets-tracked` | Elenca nomi e conteggio dei file `.env*` tracciati da git, senza leggerli; exit 1 se ne trova uno non `.example` |
 | `npm run e2e:backend:foreground` | Backend diagnostico in primo piano su 8011 (stesso ambiente e DB del backend 8010, output sul terminale, nessun file, non tracciato). Lo spec `documents-create-lots` lo usa con `E2E_BACKEND_URL=http://localhost:8011` |
-| `npm run test:e2e:e2e` | Esegue Playwright E2E contro stack esterno |
+| `npm run test:e2e:e2e` | Esegue Playwright `chromium-e2e` (`playwright.e2e.config.ts`) contro lo stack già avviato |
 
 ## Mobile vs Desktop Behavior
 
@@ -102,7 +109,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 ## Critical Invariants
 
-1. All data lives in IndexedDB (no external API)
+1. **PostgreSQL (backend FastAPI) is the only source of truth** for the MVP (audit decision Q2, 2026-12-05). IndexedDB/Dexie is a read-only cache for backend entities; Inventory, Recipes and Labels still read/write Dexie until the 14E/14F migration (see `docs/audit/product-audit.md`). The old invariant "All data lives in IndexedDB" is obsolete.
 2. `LabelPreviewModal` is the **single source of truth** for label preview/print - uses `print-none` and `print-label` CSS classes
 3. Service worker registration is **inline in index.html** (not auto-injected) - detects `/lab-inventory-app/` path at runtime
 4. Manifest uses **relative paths** (`.`) for GitHub Pages compatibility
@@ -120,7 +127,8 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 ## Verify Before Completion
 
-- `npm run quality` passes
+- `npm run quality` passes (typecheck + vitest + build + verify:pwa)
+- For changes touching backend, E2E stack or flows: `npm run e2e:verify` exits 0 (report the summary table)
 - Types: `npx tsc --noEmit` (no errors)
 - Build: `npm run build` (no errors)
 - PWA: `npm run verify:pwa` (all checks pass)

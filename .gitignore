@@ -77,3 +77,6 @@ backend/.pytest_cache/
 # --- Temporary test env files ---
 test_env.js
 test_env2.js
+
+# --- Log dello stack E2E (npm run e2e:logs) ---
+/tmp/e2e-logs/

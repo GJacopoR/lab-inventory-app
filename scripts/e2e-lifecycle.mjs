@@ -23,12 +23,23 @@
  *                   chromium-e2e con playwright.e2e.config.ts (lascia stack attivo)
  *   e2e:backend:foreground  backend diagnostico in primo piano su 8011 (stesso ambiente,
  *                   output ereditato, non tracciato in state.json)
+ *   e2e:up          bootstrap a freddo idempotente: Docker (solo verifica), PG E2E, OCR,
+ *                   migrazioni, backend, frontend, health check
+ *   e2e:logs        ultime N righe (redatte) dei log: backend | frontend | ocr [-n N]
+ *   e2e:verify      tsc, vitest, build, verify:pwa, test script, stack, pytest, Playwright;
+ *                   tabella finale passo/esito/durata, exit code 0/1
+ *
+ * Log dei figli: stdout/stderr di backend e frontend vanno direttamente su file
+ * (tmp/e2e-logs/{backend,frontend}.txt, troncati a ogni avvio) tramite fd; i figli
+ * sono detached + unref, quindi non dipendono dalle pipe del processo lifecycle.
+ * I file grezzi possono contenere dati sensibili: leggerli SOLO con npm run e2e:logs.
  */
 
-import { spawn, execSync } from 'child_process';
+import { spawn, execSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import http from 'http';
+import { createRedactor, secretsFromEnv, tailLines } from './lib/redact.mjs';
 
 const ROOT = process.cwd();
 const BACKEND_DIR = path.join(ROOT, 'backend');
@@ -40,6 +51,10 @@ const E2E_DB_PORT = 55433;
 const E2E_BACKEND_PORT = 8010;
 const E2E_FRONTEND_PORT = 5174;
 const CONTAINER_NAME = 'inventory-e2e-postgres';
+const LOG_DIR = path.join(ROOT, 'tmp', 'e2e-logs');
+const OCR_CONTAINER_NAME = 'invapp-ocr-service';
+const OCR_SERVICE_URL = process.env.E2E_OCR_SERVICE_URL ?? 'http://127.0.0.1:8008';
+const OCR_REPO_DIR = process.env.E2E_OCR_REPO_DIR ?? path.resolve(ROOT, '..', 'invapp-ocr-service');
 
 function log(msg) {
   console.log(`[e2e-lifecycle] ${msg}`);
@@ -214,6 +229,85 @@ async function ensurePostgres() {
   }
 }
 
+/** true se il daemon Docker risponde. Non avvia mai l'app Docker. */
+function isDockerRunning() {
+  const r = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 15000,
+  });
+  return r.status === 0;
+}
+
+function ensureDocker() {
+  if (!isDockerRunning()) {
+    die(
+      'Docker non è attivo (il daemon non risponde). Avvia Docker Desktop a mano e rilancia il comando. ' +
+        'Il lifecycle non avvia l\'app Docker.'
+    );
+  }
+  log('Docker attivo.');
+}
+
+function containerExists(name) {
+  const r = spawnSync('docker', ['ps', '-aq', '--filter', `name=^${name}$`], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return r.status === 0 && r.stdout.trim().length > 0;
+}
+
+async function ocrHealth(timeoutMs = 3000) {
+  return httpGet(`${OCR_SERVICE_URL.replace(/\/$/, '')}/health`, timeoutMs);
+}
+
+/**
+ * Garantisce che il servizio OCR (container invapp-ocr-service, repo separato) risponda su /health.
+ * Ordine: già sano → docker start del container esistente → docker compose up -d nel repo OCR.
+ * Non modifica il servizio OCR né il suo repository. E2E_SKIP_OCR=1 salta il controllo.
+ */
+async function ensureOcr({ required = true } = {}) {
+  if (process.env.E2E_SKIP_OCR === '1') {
+    log('OCR: controllo saltato (E2E_SKIP_OCR=1). La spec documents-create-lots fallirà senza OCR.');
+    return false;
+  }
+  if ((await ocrHealth()).ok) {
+    log(`OCR già attivo (${OCR_SERVICE_URL}/health OK).`);
+    return true;
+  }
+  const fail = (msg) => {
+    if (required) die(msg);
+    log(`ATTENZIONE: ${msg}`);
+    return false;
+  };
+  if (!isDockerRunning()) {
+    return fail('OCR non raggiungibile e Docker non è attivo: avvia Docker Desktop a mano, poi npm run e2e:up.');
+  }
+  if (containerExists(OCR_CONTAINER_NAME)) {
+    log(`Avvio container OCR esistente ${OCR_CONTAINER_NAME}...`);
+    const r = spawnSync('docker', ['start', OCR_CONTAINER_NAME], { stdio: ['ignore', 'pipe', 'pipe'] });
+    if (r.status !== 0) return fail(`docker start ${OCR_CONTAINER_NAME} fallito.`);
+  } else if (fs.existsSync(path.join(OCR_REPO_DIR, 'docker-compose.yml'))) {
+    log(`Container OCR assente: docker compose up -d in ${OCR_REPO_DIR} (può richiedere il build e il download dei modelli)...`);
+    const r = spawnSync('docker', ['compose', 'up', '-d'], { cwd: OCR_REPO_DIR, stdio: 'inherit' });
+    if (r.status !== 0) return fail('docker compose up -d del servizio OCR fallito.');
+  } else {
+    return fail(
+      `Container ${OCR_CONTAINER_NAME} assente e repo OCR non trovato in ${OCR_REPO_DIR} ` +
+        '(imposta E2E_OCR_REPO_DIR).'
+    );
+  }
+  log('Attesa health OCR (fino a 180s: al primo avvio carica i modelli)...');
+  for (let i = 0; i < 90; i++) {
+    if ((await ocrHealth(2000)).ok) {
+      log('OCR pronto.');
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return fail('OCR non pronto entro 180s. Diagnosi: npm run e2e:logs -- ocr');
+}
+
 async function ensureMigrations(env) {
   const r = await httpGet(`http://127.0.0.1:${E2E_BACKEND_PORT}/ready`, 2000);
   if (r.ok) {
@@ -275,7 +369,7 @@ function buildBackendSpawnEnv(env, port) {
     APP_PORT: String(port),
     ENVIRONMENT: 'test',
     CORS_ORIGINS: JSON.stringify([`http://localhost:${E2E_FRONTEND_PORT}`]),
-    OCR_SERVICE_URL: process.env.E2E_OCR_SERVICE_URL ?? 'http://127.0.0.1:8008',
+    OCR_SERVICE_URL: OCR_SERVICE_URL,
   };
 }
 
@@ -310,12 +404,29 @@ function cmdBackendForeground(env) {
   };
 }
 
-async function startBackend(env) {
-  // Log del backend su file (troncato a ogni start) per diagnostica E2E.
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  const logPath = path.join(STATE_DIR, 'backend.log');
-  const logStream = fs.createWriteStream(logPath, { flags: 'w' });
+/**
+ * Apre (troncando) il file di log di un figlio e restituisce l'fd da passare a spawn.
+ * Il figlio scrive direttamente sul file: nessuna pipe verso il processo lifecycle.
+ */
+function openChildLog(name) {
+  fs.mkdirSync(LOG_DIR, { recursive: true });
+  const logPath = path.join(LOG_DIR, `${name}.txt`);
+  const fd = fs.openSync(logPath, 'w');
+  fs.writeSync(fd, `[e2e-lifecycle] ${name} avviato ${new Date().toISOString()}\n`);
+  return { fd, logPath };
+}
 
+function detachChild(child, fd) {
+  // Il figlio ha il suo fd duplicato: chiudiamo il nostro e lo sganciamo dall'event loop.
+  try {
+    fs.closeSync(fd);
+  } catch {
+    /* ignora */
+  }
+  child.unref();
+}
+
+async function startBackend(env) {
   const existing = findProcessOnPort(E2E_BACKEND_PORT);
   if (existing) {
     const health = await httpGet(`http://127.0.0.1:${E2E_BACKEND_PORT}/health`, 3000);
@@ -327,40 +438,27 @@ async function startBackend(env) {
   }
 
   log(`Avvio backend FastAPI su porta ${E2E_BACKEND_PORT}...`);
+  const spawnEnv = buildBackendSpawnEnv(env, E2E_BACKEND_PORT);
+  const { fd, logPath } = openChildLog('backend');
   const backend = spawn(
     '.venv/bin/uvicorn',
     ['app.main:app', '--host', '127.0.0.1', '--port', String(E2E_BACKEND_PORT)],
     {
       cwd: BACKEND_DIR,
-      env: buildBackendSpawnEnv(env, E2E_BACKEND_PORT),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      env: spawnEnv,
+      stdio: ['ignore', fd, fd],
       detached: true,
     }
   );
-
   trackedHandles.push(backend);
-
-  backend.stdout?.on('data', (d) => {
-    const t = d.toString().trim();
-    if (t) {
-      log(`[backend] ${t}`);
-      logStream.write(t + '\n');
-    }
-  });
-  backend.stderr?.on('data', (d) => {
-    const t = d.toString().trim();
-    if (t) {
-      console.error(`[backend ERR] ${t}`);
-      logStream.write(t + '\n');
-    }
-  });
+  detachChild(backend, fd);
+  log(`Log backend: ${path.relative(ROOT, logPath)} (leggere con: npm run e2e:logs -- backend)`);
 
   log(`Attesa readiness backend (health check su porta ${E2E_BACKEND_PORT})...`);
-  try {
-    await waitForHttp(E2E_BACKEND_PORT, '/health', 40, 1000);
-  } catch (err) {
+  const healthy = await waitForHttp(E2E_BACKEND_PORT, '/health', 40, 1000);
+  if (!healthy) {
     backend.kill('SIGTERM');
-    die(`Backend non pronto: ${err.message}`);
+    die('Backend non pronto entro 40s. Diagnosi: npm run e2e:logs -- backend');
   }
 
   const ready = await httpGet(`http://127.0.0.1:${E2E_BACKEND_PORT}/ready`, 3000);
@@ -380,6 +478,7 @@ async function startFrontend(env) {
   }
 
   log(`Avvio frontend Vite su porta ${E2E_FRONTEND_PORT}...`);
+  const { fd, logPath } = openChildLog('frontend');
   const frontend = spawn(
     'npx',
     ['vite', '--host'],
@@ -391,65 +490,133 @@ async function startFrontend(env) {
         VITE_API_BASE: `http://localhost:${E2E_BACKEND_PORT}/api/v1`,
         GITHUB_PAGES: 'false',
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', fd, fd],
       detached: true,
     }
   );
-
   trackedHandles.push(frontend);
-
-  frontend.stdout?.on('data', (d) => {
-    const t = d.toString().trim();
-    if (t) log(`[vite] ${t}`);
-  });
-  frontend.stderr?.on('data', (d) => {
-    const t = d.toString().trim();
-    if (t) console.error(`[vite ERR] ${t}`);
-  });
+  detachChild(frontend, fd);
+  log(`Log frontend: ${path.relative(ROOT, logPath)} (leggere con: npm run e2e:logs -- frontend)`);
 
   log(`Attesa readiness frontend (porta ${E2E_FRONTEND_PORT})...`);
-  try {
-    await waitForHttp(E2E_FRONTEND_PORT, '/', 40, 1000);
-  } catch (err) {
+  const ready = await waitForHttp(E2E_FRONTEND_PORT, '/', 40, 1000);
+  if (!ready) {
     frontend.kill('SIGTERM');
-    die(`Frontend non pronto: ${err.message}`);
+    die('Frontend non pronto entro 40s. Diagnosi: npm run e2e:logs -- frontend');
   }
 
   log('Frontend pronto.');
   return { pid: frontend.pid, external: false, handle: frontend };
 }
 
+/**
+ * Porta su lo stack E2E e salva lo stato. Usato da start, up e test.
+ * cold=true (e2e:up): verifica Docker e, se mancano .env.e2e o il container PG,
+ * esegue lo script di setup del repo (idempotente).
+ */
+async function bringUp({ cold = false } = {}) {
+  if (cold) {
+    ensureDocker();
+    if (!fs.existsSync(ENV_PATH) || !containerExists(CONTAINER_NAME)) {
+      log('Ambiente E2E incompleto (.env.e2e o container PG assente): eseguo scripts/e2e-setup.mjs...');
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'e2e-setup.mjs')], {
+        cwd: ROOT,
+        stdio: 'inherit',
+      });
+      if (r.status !== 0) die('scripts/e2e-setup.mjs fallito.');
+    }
+  }
+  const env = readEnvFile();
+  if (!env) {
+    die('.env.e2e non trovato. Esegui prima: npm run e2e:env:up (oppure npm run e2e:up)');
+  }
+
+  await ensurePostgres();
+  await ensureOcr({ required: true });
+  await ensureMigrations(env);
+  const backendResult = await startBackend(env);
+  const frontendResult = await startFrontend(env);
+
+  // Se il servizio era già attivo ed era stato avviato da noi (PID tracciato ancora vivo),
+  // conserva il tracking: non va declassato a "esterno".
+  const prev = readState();
+  const entry = (name, result, port) => {
+    const p = prev[name];
+    if (result.external && p && !p.external && isProcessAlive(p.pid)) {
+      log(`${name} già tracciato (PID ${p.pid}): tracking conservato.`);
+      return { ...p, port };
+    }
+    return { pid: result.pid, external: !!result.external, port };
+  };
+
+  const state = {
+    backend: entry('backend', backendResult, E2E_BACKEND_PORT),
+    frontend: entry('frontend', frontendResult, E2E_FRONTEND_PORT),
+    startedAt: new Date().toISOString(),
+    ports: { db: E2E_DB_PORT, backend: E2E_BACKEND_PORT, frontend: E2E_FRONTEND_PORT },
+    logs: { dir: path.relative(ROOT, LOG_DIR) },
+  };
+  writeState(state);
+
+  log('');
+  log('=== Stack E2E avviato ===');
+  log(`PostgreSQL: 127.0.0.1:${E2E_DB_PORT}`);
+  log(`OCR:        ${OCR_SERVICE_URL}`);
+  log(`Backend:    http://127.0.0.1:${E2E_BACKEND_PORT} (PID ${backendResult.pid}${backendResult.external ? ' (esterno)' : ''})`);
+  log(`Frontend:   http://127.0.0.1:${E2E_FRONTEND_PORT} (PID ${frontendResult.pid}${frontendResult.external ? ' (esterno)' : ''})`);
+  log('Stato salvato in .e2e/state.json (nessun segreto). Log: npm run e2e:logs -- <backend|frontend|ocr>');
+  log('');
+  return { env, state };
+}
+
 function cmdStart() {
   return async () => {
     setupSignalHandlers();
-    const env = readEnvFile();
-    if (!env) {
-      die('.env.e2e non trovato. Esegui prima: npm run e2e:env:up');
-    }
-
-    await ensurePostgres();
-    await ensureMigrations(env);
-    const backendResult = await startBackend(env);
-    const frontendResult = await startFrontend(env);
-
-    const state = {
-      backend: { pid: backendResult.pid, external: !!backendResult.external, port: E2E_BACKEND_PORT },
-      frontend: { pid: frontendResult.pid, external: !!frontendResult.external, port: E2E_FRONTEND_PORT },
-      startedAt: new Date().toISOString(),
-      ports: { db: E2E_DB_PORT, backend: E2E_BACKEND_PORT, frontend: E2E_FRONTEND_PORT },
-    };
-    writeState(state);
-
-    log('');
-    log('=== Stack E2E avviato ===');
-    log(`PostgreSQL: 127.0.0.1:${E2E_DB_PORT}`);
-    log(`Backend:    http://127.0.0.1:${E2E_BACKEND_PORT} (PID ${backendResult.pid}${backendResult.external ? ' (esterno)' : ''})`);
-    log(`Frontend:   http://127.0.0.1:${E2E_FRONTEND_PORT} (PID ${frontendResult.pid}${frontendResult.external ? ' (esterno)' : ''})`);
-    log('Stato salvato in .e2e/state.json (nessun segreto).');
-    log('');
-    // Non blocchiamo: i processi figli continuano in esecuzione. La terminazione
-    // è gestita da e2e:stop (che legge i PID da .e2e/state.json).
+    await bringUp();
+    // Non blocchiamo: i processi figli (detached, unref, log su file) continuano in
+    // esecuzione. La terminazione è gestita da e2e:stop (PID in .e2e/state.json).
     process.exit(0);
+  };
+}
+
+function cmdUp() {
+  return async () => {
+    setupSignalHandlers();
+    await bringUp({ cold: true });
+    process.exit(0);
+  };
+}
+
+/** Ultime N righe redatte di backend | frontend | ocr; salva la copia in tmp/e2e-logs/. */
+function cmdLogs(args) {
+  return async () => {
+    const target = args.find((a) => !a.startsWith('-')) || 'backend';
+    const nIdx = args.findIndex((a) => a === '-n' || a === '--lines');
+    const n = nIdx >= 0 ? Number(args[nIdx + 1]) : 100;
+    if (!['backend', 'frontend', 'ocr'].includes(target)) {
+      die('Uso: npm run e2e:logs -- <backend|frontend|ocr> [-n N]');
+    }
+    if (!Number.isInteger(n) || n <= 0) die('-n deve essere un intero positivo.');
+
+    const redact = createRedactor(secretsFromEnv(readEnvFile() || {}));
+    let lines;
+    if (target === 'ocr') {
+      const r = spawnSync('docker', ['logs', '--tail', String(n), OCR_CONTAINER_NAME], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 32 * 1024 * 1024,
+      });
+      if (r.status !== 0) die(`docker logs ${OCR_CONTAINER_NAME} fallito (Docker attivo? container presente?).`);
+      lines = tailLines(`${r.stdout}${r.stderr}`, n).map(redact);
+      fs.mkdirSync(LOG_DIR, { recursive: true });
+      fs.writeFileSync(path.join(LOG_DIR, 'ocr.txt'), lines.join('\n') + '\n');
+    } else {
+      const file = path.join(LOG_DIR, `${target}.txt`);
+      if (!fs.existsSync(file)) die(`Nessun log per ${target} (${path.relative(ROOT, file)}). Avvia lo stack con npm run e2e:start.`);
+      lines = tailLines(fs.readFileSync(file, 'utf8'), n).map(redact);
+    }
+    log(`=== ${target}: ultime ${lines.length} righe (redatte) ===`);
+    for (const l of lines) console.log(l);
   };
 }
 
@@ -480,6 +647,11 @@ function cmdStatus() {
 
     const dbPort = findProcessOnPort(E2E_DB_PORT);
     log(`PostgreSQL (porta ${E2E_DB_PORT}): ${dbPort ? `occupata da ${dbPort.command} PID ${dbPort.pid}` : 'libera'}`);
+
+    const ocr = await ocrHealth();
+    log(`OCR (${OCR_SERVICE_URL}): /health: ${ocr.ok ? 'OK' : 'KO'}${ocr.ok ? '' : ' → npm run e2e:start (ensureOcr) o npm run e2e:logs -- ocr'}`);
+    log(`Docker: ${isDockerRunning() ? 'attivo' : 'NON attivo'}`);
+    log(`Log: ${path.relative(ROOT, LOG_DIR)}/ (leggere con npm run e2e:logs -- <backend|frontend|ocr>)`);
   };
 }
 
@@ -488,16 +660,17 @@ function cmdStop() {
     const state = readState();
     const results = [];
 
-    if (state.backend) {
-      const ok = await killProcessGracefully(state.backend.pid, 'Backend');
-      results.push(`backend: ${ok ? 'fermo' : 'errore'}`);
-      delete state.backend;
-    }
-
-    if (state.frontend) {
-      const ok = await killProcessGracefully(state.frontend.pid, 'Frontend');
-      results.push(`frontend: ${ok ? 'fermo' : 'errore'}`);
-      delete state.frontend;
+    // Solo i processi avviati dal lifecycle: quelli "esterni" non vengono mai terminati.
+    for (const [name, label] of [['backend', 'Backend'], ['frontend', 'Frontend']]) {
+      const entry = state[name];
+      if (!entry) continue;
+      if (entry.external) {
+        results.push(`${name}: esterno (PID ${entry.pid}), NON terminato; usa e2e:adopt:${name}:confirm se è da gestire`);
+        continue;
+      }
+      const ok = await killProcessGracefully(entry.pid, label);
+      results.push(`${name}: ${ok ? 'fermo' : 'errore'}`);
+      delete state[name];
     }
 
     state.stoppedAt = new Date().toISOString();
@@ -759,15 +932,7 @@ function cmdRestart(env) {
 function cmdTest() {
   return async () => {
     setupSignalHandlers();
-    const env = readEnvFile();
-    if (!env) {
-      die('.env.e2e non trovato. Esegui prima: npm run e2e:env:up');
-    }
-
-    await ensurePostgres();
-    await ensureMigrations(env);
-    const backendResult = await startBackend(env);
-    const frontendResult = await startFrontend(env);
+    await bringUp();
 
     const health = await httpGet(`http://127.0.0.1:${E2E_BACKEND_PORT}/health`, 3000);
     const ready = await httpGet(`http://127.0.0.1:${E2E_BACKEND_PORT}/ready`, 3000);
@@ -924,6 +1089,116 @@ function cmdMigrateBackend(env) {
   };
 }
 
+/**
+ * Esegue un comando mostrando l'output (redatto, riga per riga) e salvandolo in
+ * tmp/e2e-logs/verify-<id>.txt. Restituisce { code, output }.
+ */
+function runVerifyStep(id, cmd, args, redact) {
+  return new Promise((resolve) => {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+    const out = fs.openSync(path.join(LOG_DIR, `verify-${id}.txt`), 'w');
+    const child = spawn(cmd, args, { cwd: ROOT, env: { ...process.env, FORCE_COLOR: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    const pending = { stdout: '', stderr: '' };
+    const flush = (key, final = false) => {
+      const parts = pending[key].split('\n');
+      pending[key] = final ? '' : parts.pop();
+      for (const line of final ? parts.filter((l) => l !== '') : parts) {
+        const clean = redact(line);
+        output += clean + '\n';
+        fs.writeSync(out, clean + '\n');
+        (key === 'stdout' ? process.stdout : process.stderr).write(clean + '\n');
+      }
+    };
+    child.stdout.on('data', (d) => { pending.stdout += d.toString(); flush('stdout'); });
+    child.stderr.on('data', (d) => { pending.stderr += d.toString(); flush('stderr'); });
+    child.on('close', (code) => {
+      flush('stdout', true);
+      flush('stderr', true);
+      fs.closeSync(out);
+      resolve({ code: code ?? 1, output });
+    });
+  });
+}
+
+// eslint-disable-next-line no-control-regex
+const stripAnsi = (s) => s.replace(/\u001b\[[0-9;]*m/g, '');
+
+function lastMatch(text, re) {
+  const all = [...stripAnsi(text).matchAll(re)];
+  return all.length ? all[all.length - 1] : null;
+}
+
+/**
+ * Verifica completa: frontend, script, stack E2E, pytest, Playwright chromium-e2e.
+ * Tutti i passi girano; se lo stack non sale, pytest e Playwright risultano SKIP.
+ * Exit code 0 solo se ogni passo è PASS.
+ */
+function cmdVerify() {
+  return async () => {
+    const redact = createRedactor(secretsFromEnv(readEnvFile() || {}));
+    const node = process.execPath;
+    const self = path.join(ROOT, 'scripts', 'e2e-lifecycle.mjs');
+    const steps = [
+      { id: 'typecheck', label: 'tsc --noEmit', cmd: 'npx', args: ['tsc', '--noEmit'] },
+      {
+        id: 'vitest', label: 'vitest', cmd: 'npx', args: ['vitest', 'run'],
+        summary: (o) => { const m = lastMatch(o, /Tests\s+(\d+ passed[^\n]*)/g); return m ? m[1].trim() : ''; },
+      },
+      { id: 'build', label: 'vite build', cmd: 'npm', args: ['run', 'build'] },
+      { id: 'verify-pwa', label: 'verify:pwa', cmd: 'npm', args: ['run', 'verify:pwa'] },
+      {
+        id: 'scripts', label: 'test script (node:test)', cmd: 'npm', args: ['run', 'test:scripts'],
+        summary: (o) => { const m = lastMatch(o, /ℹ pass (\d+)/g); return m ? `${m[1]} passed` : ''; },
+      },
+      { id: 'stack', label: 'stack E2E (e2e:up)', cmd: node, args: [self, 'up'], gate: true },
+      {
+        id: 'pytest', label: 'pytest backend', cmd: node, args: [self, 'test:backend'], needsStack: true,
+        summary: (o) => { const m = lastMatch(o, /=+ ([^=\n]*\d+ (?:passed|failed)[^=\n]*) =+/g); return m ? m[1].trim() : ''; },
+      },
+      {
+        id: 'playwright', label: 'Playwright chromium-e2e', cmd: 'npx',
+        args: ['playwright', 'test', '--config', 'playwright.e2e.config.ts', '--reporter=list'], needsStack: true,
+        summary: (o) => {
+          const p = lastMatch(o, /^\s*(\d+) passed/gm);
+          const f = lastMatch(o, /^\s*(\d+) failed/gm);
+          return [p && `${p[1]} passed`, f && `${f[1]} failed`].filter(Boolean).join(', ');
+        },
+      },
+    ];
+
+    const results = [];
+    let stackOk = true;
+    for (const step of steps) {
+      if (step.needsStack && !stackOk) {
+        results.push({ ...step, status: 'SKIP', secs: 0, detail: 'stack non disponibile' });
+        continue;
+      }
+      log(`>>> ${step.label}`);
+      const t0 = Date.now();
+      const { code, output } = await runVerifyStep(step.id, step.cmd, step.args, redact);
+      const secs = (Date.now() - t0) / 1000;
+      const status = code === 0 ? 'PASS' : 'FAIL';
+      if (step.gate && code !== 0) stackOk = false;
+      results.push({ ...step, status, secs, detail: step.summary ? step.summary(output) : '' });
+    }
+
+    const w = Math.max(...results.map((r) => r.label.length));
+    console.log('');
+    log('=== e2e:verify: riepilogo ===');
+    console.log(`${'Passo'.padEnd(w)} | Esito | Durata  | Dettaglio`);
+    console.log(`${'-'.repeat(w)}-|-------|---------|----------`);
+    for (const r of results) {
+      console.log(`${r.label.padEnd(w)} | ${r.status.padEnd(5)} | ${`${r.secs.toFixed(1)}s`.padStart(7)} | ${r.detail}`);
+    }
+    const total = results.reduce((a, r) => a + r.secs, 0);
+    const ok = results.every((r) => r.status === 'PASS');
+    console.log('');
+    log(`Totale ${total.toFixed(1)}s. Esito: ${ok ? 'PASS' : 'FAIL'}. Output dei passi: ${path.relative(ROOT, LOG_DIR)}/verify-<passo>.txt`);
+    process.exit(ok ? 0 : 1);
+  };
+}
+
 const command = process.argv[2];
 const env = readEnvFile();
 
@@ -970,7 +1245,16 @@ switch (command) {
   case 'backend:foreground':
     cmdBackendForeground(env)().catch((err) => die(err.message || String(err)));
     break;
+  case 'up':
+    cmdUp()().catch((err) => die(err.message || String(err)));
+    break;
+  case 'logs':
+    cmdLogs(process.argv.slice(3))().catch((err) => die(err.message || String(err)));
+    break;
+  case 'verify':
+    cmdVerify()().catch((err) => die(err.message || String(err)));
+    break;
   default:
-    console.log('Uso: node scripts/e2e-lifecycle.mjs <start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]|backend:foreground>');
+    console.log('Uso: node scripts/e2e-lifecycle.mjs <up|start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]|backend:foreground|logs <backend|frontend|ocr> [-n N]|verify>');
     process.exit(1);
 }
