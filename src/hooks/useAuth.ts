@@ -50,14 +50,15 @@ export function useAuth(): UseAuthReturn {
   const refreshIntervalRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
 
-  /** Fetch /auth/me and update state */
-  const fetchMe = useCallback(async () => {
+  /** Fetch /auth/me and update state. Returns true if the user is authenticated. */
+  const fetchMe = useCallback(async (): Promise<boolean> => {
     try {
       const data = await me();
       if (isMountedRef.current) {
         setUser(data);
         setIsOffline(false);
       }
+      return true;
     } catch (error) {
       // 401 = not authenticated, other errors = server issue
       if (isMountedRef.current) {
@@ -67,6 +68,7 @@ export function useAuth(): UseAuthReturn {
           setIsOffline(true);
         }
       }
+      return false;
     } finally {
       if (isMountedRef.current) {
         setIsLoading(false);
@@ -103,9 +105,10 @@ export function useAuth(): UseAuthReturn {
   const login = useCallback(async (credentials: LoginRequest) => {
     const response = await apiLogin(credentials);
     // Access token is in response, refresh cookie is set by backend
-    // Fetch user to get capabilities
-    await fetchMe();
-    startRefreshTimer();
+    // Fetch user to get capabilities; start the background refresh only if it succeeded.
+    if (await fetchMe()) {
+      startRefreshTimer();
+    }
     return response;
   }, [fetchMe, startRefreshTimer]);
 
@@ -142,8 +145,11 @@ export function useAuth(): UseAuthReturn {
   // Initial auth check on mount
   useEffect(() => {
     isMountedRef.current = true;
-    fetchMe().then(() => {
-      if (user) {
+    // Una sola chiamata /auth/me al mount. `user` NON è una dipendenza dell'effect:
+    // fetchMe crea un nuovo oggetto user a ogni risposta, e con `user` nelle dipendenze
+    // l'effect si rieseguiva in ciclo (GET /auth/me continui, timer di refresh fermato).
+    fetchMe().then((authenticated) => {
+      if (authenticated && isMountedRef.current) {
         startRefreshTimer();
       }
     });
@@ -172,7 +178,7 @@ export function useAuth(): UseAuthReturn {
       window.removeEventListener('auth:unauthorized', handleUnauthorized);
       window.removeEventListener('auth:offline', handleOffline);
     };
-  }, [fetchMe, startRefreshTimer, stopRefreshTimer, user]);
+  }, [fetchMe, startRefreshTimer, stopRefreshTimer]);
 
   // Derived capabilities
   const capabilities = user ? mapCapabilities(user.capabilities) : [];
