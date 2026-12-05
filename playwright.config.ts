@@ -2,12 +2,10 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests/e2e',
-  // Default: run tests in parallel for isolated suite
-  fullyParallel: true,
+  fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  // Use multiple workers for parallel execution of isolated tests
-  workers: process.env.CI ? 2 : undefined,
+  workers: 1,
   reporter: [['html', { open: 'never' }], ['list']],
   use: {
     baseURL: 'http://localhost:5173',
@@ -29,22 +27,8 @@ export default defineConfig({
     // Il progetto chromium-e2e (stack isolato 55433/8010/5174) vive in
     // playwright.e2e.config.ts, senza webServer: questa config avvia sempre
     // `npm run dev` sulla porta demo 5173 e non va usata per lo stack E2E.
-    {
-      // Isolated tests - run in parallel with multiple workers
-      name: 'chromium-isolated',
-      use: { ...devices['Desktop Chrome'] },
-      testMatch: 'ocr-isolated.spec.ts',
-      fullyParallel: true,
-      workers: process.env.CI ? 2 : 4,
-    },
-    {
-      // Serial journey - runs in sequence, single worker
-      name: 'chromium-journey',
-      use: { ...devices['Desktop Chrome'] },
-      testMatch: 'ocr-journey.spec.ts',
-      fullyParallel: false,
-      workers: 1,
-    },
+    // I progetti chromium-isolated / chromium-journey (flusso OCR legacy, endpoint
+    // /ocr/extract mai esistito nel backend) sono stati rimossi con il flusso (audit D07).
   ],
   webServer: {
     command: 'npm run dev',
