@@ -94,6 +94,14 @@ OCR processing lives in `src/util/ocr.ts` (using Tesseract.js). The flow:
 - Restore runs in transaction: clears then bulk-adds all tables
 - Settings page provides export/import UI with confirmation dialog
 
+## API client and base URL (audit D02, PR-3)
+
+- `src/api/client.ts` creates the single axios instance `apiClient`. Its `baseURL` comes from `VITE_API_BASE` and **already includes the version prefix**: `/api/v1` by default (same origin, nginx or Vite proxy), `http://localhost:8010/api/v1` in the E2E stack.
+- Every repository/page path is **relative to that base** (`/lots`, `/movements/stock`), never `/api/v1/...`. Links that bypass axios (e.g. `window.open` of a document file) use `apiUrl(path)` from the same module.
+- `src/api/apiUrls.test.ts` enforces the rule. It checks the final URLs resolved by the real axios instance for every repository (default and absolute base), plus a static guard that fails on any `'/api...'` literal outside `client.ts`.
+- In development the Vite proxy (`/api/v1`, `/health`) targets only the **origin** of `VITE_API_BASE`. Using the full value used to produce `/api/v1/api/v1/...`.
+- Derived stock in the Movements page uses `getStockFromBackend()` (`movementRepository`) through `apiClient`, so the token and refresh-on-401 apply. Errors are shown in the page (`data-testid="stock-error"`). The page accepts `?product_id=<id>` as its initial product filter (deep link).
+
 ## Backend-First: Suppliers and Products (M1B-B-SYNC-1)
 
 Starting with M1B-B-SYNC-1, `suppliers` and `products` use PostgreSQL as the source of truth, exposed via REST API under `/api/v1/suppliers` and `/api/v1/products`. IndexedDB remains a read-through cache.
@@ -175,4 +183,4 @@ La pagina `MigrationPage` (rotta `/migration`, visibile solo agli `admin` tramit
 
 ### Repository
 
-`src/repositories/migrationRepository.ts` espone `runMigration()`, `getLastMigrationReport()` e `clearMigrationReport()`. Usa `apiClient` (con token e refresh automatico) per chiamare `GET` e `POST` su `/api/v1/suppliers` e `/api/v1/products` con paginazione (skip/limit 50).
+`src/repositories/migrationRepository.ts` espone `runMigration()`, `getLastMigrationReport()` e `clearMigrationReport()`. Usa `apiClient` (con token e refresh automatico) per chiamare `GET` e `POST` su `/suppliers` e `/products` (path relativi alla base `/api/v1` di `apiClient`) con paginazione (skip/limit 50).
