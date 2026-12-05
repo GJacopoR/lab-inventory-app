@@ -5,9 +5,7 @@
  */
 import apiClient from '../api/client';
 import { db } from './db';
-import { genId } from './inventoryRepository';
 import type { DocumentDto, DocumentListItem, DocumentCreateInput } from '../models';
-import type { Document } from '../domain/documentTypes';
 
 const API_BASE = '/documents';
 
@@ -243,21 +241,3 @@ export async function getDocumentFromCache(id: number): Promise<DocumentDto | un
     updated_at: row.createdAt ?? undefined,
   };
 }
-
-/** Legacy Dexie-based document repository for OCR flow. */
-export const documentRepo = {
-  async add(document: Omit<Document, 'id'>): Promise<string> {
-    const id = genId();
-    await db.documents.add({ ...document, id });
-    return id;
-  },
-  async getAll(): Promise<Document[]> {
-    return db.documents.toArray();
-  },
-  async getById(id: string): Promise<Document | undefined> {
-    return db.documents.get(id);
-  },
-  async delete(id: string): Promise<void> {
-    await db.documents.delete(id);
-  },
-};

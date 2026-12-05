@@ -9,7 +9,7 @@
  *   - matchProduct: abbinamento per nome nel catalogo prodotti (backend)
  *
  * Il flusso si attiva per documenti già caricati sul backend (id numerico).
- * I documenti legacy (solo IndexedDB) mantengono il flusso useOCRReview.
+ * È l’unico flusso documenti: quello legacy in-browser è stato rimosso (audit D07).
  */
 
 import { useState, useCallback } from 'react';
