@@ -39,6 +39,7 @@
     "e2e:test": "node scripts/e2e-lifecycle.mjs test",
     "e2e:verify": "node scripts/e2e-lifecycle.mjs verify",
     "e2e:logs": "node scripts/e2e-lifecycle.mjs logs",
+    "e2e:soak": "node scripts/e2e-soak.mjs",
     "verify:pwa": "node scripts/verify-pwa.js",
     "test:scripts": "node --test 'scripts/lib/*.test.mjs'",
     "quality": "npm run typecheck && npm run test && npm run build && npm run verify:pwa",
