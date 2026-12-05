@@ -55,16 +55,14 @@ Two preview paths:
 
 ## OCR Flow
 
-OCR processing lives in `src/util/ocr.ts` (using Tesseract.js). The flow:
+OCR runs only on the server side, in the external service `invapp-ocr-service` (PaddleOCR, separate repository), through the backend proxy. The browser never calls the OCR service directly.
 
-1. **Text extraction**: `extractTextFromFile()` runs OCR with `ita+eng` language for Italian invoice recognition
-2. **Layout detection**: `detectLayout()` classifies documents as `tabular` (column-based DDT/invoices), `freeform`, or `unknown` by scoring lines against column keywords (Quantità, Prezzo, Importo, Lotto, Descrizione, Articolo, etc.)
-3. **Supplier detection**: `detectSupplier()` matches known suppliers — `eurofish` (eurofish napoli, eurofish s.r.l, eurofish srl), `rossi`, `mangim`
-4. **Header extraction**: `extractHeader()` parses document number (including DDT format `2268 | PE2026`), document date (validated year 2000-2099), supplier name; filters address lines
-5. **Tabular parser**: `parseTabular()` processes column-based layouts by finding quantity+unit patterns below the detected column header row, with product name extracted from text preceding the quantity match
-6. **Generic parser**: `parseGeneric()` handles freeform documents with noise filtering (`isGarbageLine`), header/footer line skipping (`isHeaderOrFooterLine`), lot code detection without `lotto:` prefix (`findLotCode`), and KGx unit support
-7. **Validation**: `normalizeDate()` validates year/month/day ranges; `validateItem()` checks quantity bounds, product name length, unit standard, and expiry date
-8. **Public API**: `extractTextFromFile`, `parseDocumentText`, `validateHeader`, `validateLineItem`
+1. **Upload**: Documents page → `uploadDocumentBackend()` → `POST /api/v1/documents/upload` (file stored by the backend).
+2. **OCR**: `DocumentReviewPanel` → `runOcr()` → `POST /api/v1/documents/{id}/ocr`; the backend calls `{OCR_SERVICE_URL}/ocr/extract` (contract: `docs/ocr-api-contract.md`) and persists the result.
+3. **Review**: `GET/PUT /api/v1/documents/{id}/review` with optimistic locking (`review_version`).
+4. **Create lots**: `POST /api/v1/documents/{id}/create-lots`, atomic and idempotent through the `linked` status; lots and IN movements are written to PostgreSQL.
+
+State and errors are handled by `src/hooks/useBackendDocumentReview.ts`; API calls live in `src/repositories/documentOcrRepository.ts`. The in-browser Tesseract pipeline (`src/util/ocr.ts`, `useOCRReview`, `services/ocrApi.ts`, `*.traineddata`) and the local "Esegui OCR" / IndexedDB save flow were removed in PR-7 (audit D07); `src/api/legacyOcrGuard.test.ts` and a CI step prevent their return.
 
 ## Data Model (Dexie)
 

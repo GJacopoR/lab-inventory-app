@@ -21,11 +21,7 @@ npm run dev          # Start dev server at http://localhost:5173
 
 | Command | Description |
 |---------|-------------|
-| `npm run test:e2e:ocr` | Serial journey (mocked OCR) — **default** |
-| `npm run test:e2e:ocr:journey` | Explicit serial workflow |
-| `npm run test:e2e:ocr:isolated` | Parallel isolated tests (mocked OCR) |
-| `npm run test:e2e:ocr:all` | Both suites |
-| `npm run test:e2e:e2e` | Full `chromium-e2e` project (8 specs, 43 tests) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
+| `npm run test:e2e:e2e` | Full `chromium-e2e` project (8 specs; includes the documents upload → OCR → review → create-lots flow against the real OCR service) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
 | `npm run e2e:up` | Cold, idempotent bootstrap: checks Docker (stops with a clear message if it is not running, never launches Docker Desktop), runs `e2e:env:up` if needed, starts E2E PostgreSQL, OCR container, migrations, backend and frontend |
 | `npm run e2e:start` | Start isolated E2E stack (PostgreSQL 55433 + OCR 8008 + Backend 8010 + Frontend 5174); child output goes to `tmp/e2e-logs/*.txt` |
 | `npm run e2e:status` | Show E2E stack status and health checks (backend, frontend, PostgreSQL, OCR, Docker) |
@@ -57,11 +53,7 @@ npm run dev          # Start dev server at http://localhost:5173
 
 **Demo ports — fuori perimetro, NON toccare**: PostgreSQL demo 55432, backend demo 8009, frontend demo 5173.
 
-**Important**: All E2E tests mock `POST /ocr/extract`. They:
-- Do NOT start PaddleOCR/Docker
-- Do NOT verify real OCR accuracy
-- Do NOT write persistent data
-- Real backend verification is a separate concern (not in this repo)
+**OCR in E2E**: the documents specs run against the real backend and the real OCR container (`invapp-ocr-service`, started/checked by `ensureOcr`). The former mocked suites (`ocr-journey`, `ocr-isolated`) covered the removed in-browser flow and were deleted with it (audit D07).
 
 **Lifecycle rules**:
 - Use `npm run e2e:start` / `e2e:stop` / `e2e:restart:*` to manage the stack.
@@ -75,7 +67,7 @@ npm run dev          # Start dev server at http://localhost:5173
 ```bash
 npm run typecheck        # TypeScript check
 npm run test             # Unit tests (Vitest)
-npm run test:e2e:ocr     # E2E tests for Documents/OCR workflow (Playwright)
+npm run e2e:verify       # Everything, including backend pytest and Playwright chromium-e2e
 npm run verify:pwa       # Static PWA verification
 npm run quality          # Run all: typecheck + test + build + verify:pwa
 ```

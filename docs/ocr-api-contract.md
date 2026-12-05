@@ -1,7 +1,7 @@
 # OCR API Contract
 
 ## Overview
-This document defines the contract for the OCR extraction backend service. The frontend must integrate with this exact contract.
+This document defines the contract of the external OCR service (`invapp-ocr-service`). It is consumed **only by the backend proxy** (`backend/app/api/v1/documents.py`, `POST /api/v1/documents/{id}/ocr`); the frontend never calls it directly (the in-browser client was removed in PR-7, audit D07). The frontend still uses the review types in `docs/ocr-api-types.ts`.
 
 ## Endpoint
 ```

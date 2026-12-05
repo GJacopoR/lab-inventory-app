@@ -96,16 +96,15 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 - **Route protection** (`ProtectedRoute.tsx`): `/settings` blocked for non-admin roles
 - **Navigation filtering** (`AuthenticatedShell.tsx`): Settings link hidden for non-admin
 - **UI action visibility** (`InventoryTable.tsx`, `Recipes.tsx`, `RecipeDetail.tsx`, `Documents.tsx`): Create/Edit/Delete buttons hidden based on `canCreate`/`canEdit`/`canDelete`
-- **Runtime guards**: All handler functions check capabilities before executing mutations (e.g., `handleAddLot`, `handleEditLot`, `handleDeleteLot`, `saveDocument`, `createInventoryFromItems`)
+- **Runtime guards**: All handler functions check capabilities before executing mutations (e.g., `handleAddLot`, `handleEditLot`, `handleDeleteLot`, `handleUploadDocument`); the backend enforces the same capabilities on every endpoint
 
 **Key enforcement points**:
 - `+ Lotto` button: `canCreate` required
 - `Modifica`/`Elimina` lot buttons: `canEdit`/`canDelete` required
-- OCR upload area: `canCreate` required (invisible for lettura)
+- Documents "Carica documento" (upload → OCR → review → crea lotti, `DocumentReviewPanel`): `canCreate` required (invisible for lettura)
 - Recipes create button: `canCreate` required
 - Recipe preparation form: `canCreate` required
-- Documents "Aggiungi riga": `canCreate` required
-- Documents "Crea lotti inventario": `canCreate` required
+- Documents review "Crea lotti" (`DocumentReviewPanel`): `canCreate` required; OCR result and review endpoints require `canCreate` on the backend (decision Q14)
 
 ## Critical Invariants
 
@@ -171,7 +170,7 @@ Sensitive areas include:
 - `src/components/ui/LabelPreviewModal.tsx`
 - `src/components/ui/Modal.tsx`
 - `src/components/ui/AuthenticatedShell.tsx`
-- `src/util/ocr.ts` (OCR pipeline — changes affect all document parsing; verify against real invoices)
+- OCR document flow: `src/components/ui/DocumentReviewPanel.tsx`, `src/hooks/useBackendDocumentReview.ts`, `src/repositories/documentOcrRepository.ts` and the backend proxy `backend/app/api/v1/documents.py` (OCR runs only in the external `invapp-ocr-service`; the in-browser Tesseract pipeline was removed, audit D07 — `src/api/legacyOcrGuard.test.ts` and CI block its return)
 
 Every completion report must include:
 1. Docs impacted: yes/no
