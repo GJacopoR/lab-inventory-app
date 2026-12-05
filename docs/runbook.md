@@ -4,7 +4,7 @@
 
 See `README.md` for all commands. Quick reference:
 - `npm run dev` - Development server
-- `npm run quality` - Full verification (typecheck + test + verify:pwa)
+- `npm run quality` - Full verification (typecheck + test + build + verify:pwa)
 
 ## Release/Deploy Checklist
 

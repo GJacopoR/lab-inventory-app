@@ -19,6 +19,8 @@ After `npm run build`:
 
 ## GitHub Pages Strategy
 
+> **Disattivato** (2026-12-05, audit Q9). Il deploy automatico su push a `main` è stato rimosso: `.github/workflows/deploy.yml` gira solo con `workflow_dispatch`. L'app richiede il backend FastAPI; il rilascio previsto è in LAN tramite nginx (`docs/runbook-m1b.md`). Le note seguenti restano per lo storico.
+
 - **Base path**: `/lab-inventory-app/` (set via `GITHUB_PAGES=true` env var before `npm run build`)
 - **404 fallback**: `public/404.html` saves `sessionStorage.redirect` then redirects to `/lab-inventory-app/`
 - **SPA routing**: React Router uses `import.meta.env.BASE_URL` for dynamic basename; NavigationRoute in sw.js serves `index.html` for navigation requests

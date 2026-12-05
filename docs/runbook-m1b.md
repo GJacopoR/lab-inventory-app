@@ -344,7 +344,7 @@ certbot certificates
 |-------|---------|------------|----------------|
 | **Backend Unit** | `cd backend && pytest -v` | Auth flow (26 test), health/ready, token rotation, reuse detection, capabilities | API applicative, OCR, migrazione dati |
 | **Frontend Typecheck** | `npx tsc --noEmit` | Tipi TypeScript, import, props | Runtime behavior |
-| **Frontend Quality** | `npm run quality` | Typecheck + unit tests (45) + PWA verify (9) | E2E, visual regression |
+| **Frontend Quality** | `npm run quality` | Typecheck + unit tests (vitest) + build + PWA verify (9) | E2E, visual regression |
 | **Frontend Build** | `npm run build` | Produzione bundle, PWA manifest, SW | Runtime su device reali |
 | **E2E Auth** | `npm run test:e2e:auth` | **23 scenari**: login 3 ruoli, refresh, logout, logout-all, offline, protected routes, role-nav, error handling | API applicative, OCR, dati reali |
 | **E2E OCR** | `npm run test:e2e:ocr:all` | **35 test**: journey seriale (24) + isolati (11) — upload, review, save, create-lots, history | Auth flow, API applicative, migrazione |
@@ -570,8 +570,8 @@ Stack isolato per test end-to-end autonomi, separato dai servizi demo e produzio
 | `npm run e2e:restart:backend` | Riavvia solo il backend tracciato |
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend tracciato |
 | `npm run e2e:stop` | Ferma solo i processi tracciati (SIGTERM via Node) |
-| `npm run e2e:test` | Avvia stack, verifica salute, esegue Playwright (stack resta attivo) |
-| `npm run test:e2e:e2e` | Esegue solo Playwright contro stack esterno (`E2E_EXTERNAL_STACK=1`) |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue l'intero progetto `chromium-e2e` (stack resta attivo) |
+| `npm run test:e2e:e2e` | Esegue solo Playwright (`playwright.e2e.config.ts`) contro lo stack già avviato |
 
 ### Regole di Gestione Processi
 
@@ -583,13 +583,18 @@ Stack isolato per test end-to-end autonomi, separato dai servizi demo e produzio
 
 ### Esecuzione Test
 
+> Lo stack E2E si testa **solo** con `playwright.e2e.config.ts`: nessun `webServer`, nessuna porta demo. `playwright.config.ts` avvia sempre `npm run dev` sulla porta demo 5173 e serve solo ai progetti OCR/auth legacy.
+
 ```bash
 # Avvia stack ed esegue test E2E (stack rimane attivo)
 npm run e2e:test
 
 # Oppure: avvia stack manualmente, poi esegui Playwright
 npm run e2e:start
-E2E_EXTERNAL_STACK=1 npx playwright test tests/e2e/auth-and-catalog.spec.ts --project=chromium-e2e
+npm run test:e2e:e2e
+
+# Una sola spec
+npx playwright test --config playwright.e2e.config.ts tests/e2e/lots.spec.ts
 
 # Ferma stack
 npm run e2e:stop
