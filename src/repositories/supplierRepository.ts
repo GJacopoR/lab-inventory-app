@@ -7,7 +7,7 @@ import apiClient from '../api/client';
 import { db } from './db';
 import type { SupplierDto, SupplierListItem } from '../models';
 
-const API_BASE = '/api/v1/suppliers';
+const API_BASE = '/suppliers';
 
 /** Map backend SupplierResponse to frontend SupplierDto. */
 function mapSupplier(data: any): SupplierDto {

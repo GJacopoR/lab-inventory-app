@@ -8,7 +8,7 @@ import apiClient from '../api/client';
 import { db } from './db';
 import type { LotDto, LotListItem, LotCreateInput } from '../models';
 
-const API_BASE = '/api/v1/lots';
+const API_BASE = '/lots';
 
 /** Map backend LotResponse to frontend LotDto. */
 function mapLot(data: any): LotDto {

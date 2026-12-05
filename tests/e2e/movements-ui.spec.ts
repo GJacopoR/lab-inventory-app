@@ -109,8 +109,27 @@ async function createProduct(token: string): Promise<number> {
   return (await res.json()).id;
 }
 
+/**
+ * Apre /movements filtrata sul prodotto senza ricaricare la pagina (il token di accesso
+ * vive in memoria): navigazione client-side di React Router via pushState + popstate.
+ */
+async function openMovementsFor(page, productId: number) {
+  await page.evaluate((id) => {
+    window.history.pushState({}, '', `/movements?product_id=${id}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, productId);
+  await page.waitForURL(new RegExp(`/movements\\?product_id=${productId}$`));
+  await expect(page.locator('h1:has-text("Movimenti di magazzino")').first()).toBeVisible({
+    timeout: 10000,
+  });
+}
+
+/** Quantità formattata come nella pagina (2 decimali, separatore locale). */
+const qty = (n: number) => new RegExp(`^${Math.trunc(n)}[.,]${(n % 1).toFixed(2).slice(2)}$`);
+
 test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
   let token: string;
+  let requestedUrls: string[] = [];
 
   test.beforeAll(async () => {
     token = await getAccessToken();
@@ -118,6 +137,14 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
 
   test.beforeEach(async ({ page }) => {
     await page.context().clearCookies();
+    requestedUrls = [];
+    page.on('request', (r) => requestedUrls.push(r.url()));
+  });
+
+  test.afterEach(async () => {
+    // Audit D02: nessuna richiesta del browser con il prefisso API duplicato.
+    const doubled = requestedUrls.filter((u) => u.includes('/api/v1/api/v1'));
+    expect(doubled, doubled.join('\n')).toEqual([]);
   });
 
   test('E2E-MOV-UI-01. Login as E2E admin → dashboard', async ({ page }) => {
@@ -153,13 +180,22 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     expect(r2.status).toBe(201);
 
     await login(page);
-    await page.click('a[href="/movements"], nav a:has-text("Movimenti")');
-    await page.waitForURL(/.*\/movements/);
+    await openMovementsFor(page, productId);
 
-    // La pagina deve mostrare la sezione giacenza derivata.
-    await expect(page.locator('text=Giacenza derivata').first()).toBeVisible({
-      timeout: 10000,
-    });
+    // Righe: i due carichi del prodotto, con le quantità create via API.
+    const rows = page.locator('[data-testid="movement-row"]');
+    await expect(rows).toHaveCount(2, { timeout: 10000 });
+    // L'ordine delle righe non è garantito dal backend: confronto come insieme.
+    const qtyTexts = (await rows.locator('td:nth-child(5)').allInnerTexts())
+      .map((t) => t.trim().replace(',', '.'))
+      .sort();
+    expect(qtyTexts).toEqual(['10.00', '5.00']);
+    await expect(rows.filter({ hasText: 'Entrata' })).toHaveCount(2);
+
+    // Giacenza derivata: 10 + 5 = 15, una riga (prodotto senza lotto), nessun errore.
+    await expect(page.locator('[data-testid="stock-total"]')).toHaveText(qty(15), { timeout: 10000 });
+    await expect(page.locator('[data-testid="stock-rows"]')).toHaveText('1 righe');
+    await expect(page.locator('[data-testid="stock-error"]')).toHaveCount(0);
   });
 
   test('E2E-MOV-UI-04. Creazione movimento OUT → giacenza derivata aggiornata', async ({
@@ -194,13 +230,15 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
 
     // Dopo il reload il token in memoria e' perso: rifai login e torna su /movements.
     await login(page);
-    await page.click('a[href="/movements"], nav a:has-text("Movimenti")');
-    await page.waitForURL(/.*\/movements/);
+    await openMovementsFor(page, productId);
 
-    // La sezione giacenza derivata deve ancora essere visibile (dati persistenti).
-    await expect(page.locator('text=Giacenza derivata').first()).toBeVisible({
-      timeout: 10000,
-    });
+    // Giacenza derivata aggiornata: 20 - 4 = 16; righe IN e OUT visibili.
+    await expect(page.locator('[data-testid="stock-total"]')).toHaveText(qty(16), { timeout: 10000 });
+    const rows = page.locator('[data-testid="movement-row"]');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.filter({ hasText: 'Entrata' })).toHaveCount(1);
+    await expect(rows.filter({ hasText: 'Uscita' })).toHaveCount(1);
+    await expect(page.locator('[data-testid="stock-error"]')).toHaveCount(0);
   });
 
   test('E2E-MOV-UI-05. Persistenza dopo refresh', async ({ page }) => {
@@ -229,6 +267,30 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     await expect(page.locator('text=Giacenza derivata').first()).toBeVisible({
       timeout: 10000,
     });
+  });
+
+  test('E2E-MOV-UI-07. Dopo il login /auth/me viene chiamato al massimo 2 volte', async ({ page }) => {
+    // Audit D13: con `user` tra le dipendenze dell'effect, useAuth richiamava /auth/me in ciclo.
+    // Si contano solo le chiamate partite DOPO la richiesta di login (quelle al mount della
+    // pagina di login, anonime, non contano).
+    let loginSent = false;
+    let beforeLogin = 0;
+    const meCallsAfterLogin: string[] = [];
+    page.on('request', (r) => {
+      const { pathname } = new URL(r.url());
+      if (pathname.endsWith('/auth/login')) loginSent = true;
+      if (pathname.endsWith('/auth/me')) {
+        if (loginSent) meCallsAfterLogin.push(r.url());
+        else beforeLogin++;
+      }
+    });
+    await login(page);
+    await page.click('a[href="/movements"], nav a:has-text("Movimenti")');
+    await page.waitForURL(/.*\/movements/);
+    // Finestra di osservazione: un ciclo produrrebbe decine di chiamate in pochi secondi.
+    await page.waitForTimeout(5000);
+    console.log(`[E2E-MOV-UI-07] /auth/me prima del login: ${beforeLogin}, dopo il login: ${meCallsAfterLogin.length}`);
+    expect(meCallsAfterLogin.length, `chiamate /auth/me dopo il login: ${meCallsAfterLogin.length}`).toBeLessThanOrEqual(2);
   });
 
   test('E2E-MOV-UI-06. 401 per API non autenticate', async () => {

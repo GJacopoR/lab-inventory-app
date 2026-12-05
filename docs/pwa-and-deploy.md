@@ -35,6 +35,10 @@ npm run deploy                   # Deploys /dist to gh-pages branch
 
 Requires GitHub Pages live at `https://gjacopor.github.io/lab-inventory-app/`.
 
+## API base URL in builds
+
+`VITE_API_BASE` must include the API version prefix. When it is unset, the build uses `/api/v1` (same origin), which matches the nginx `location /api/` proxy in `nginx/inventory.conf`. Before PR-3 the default was `/api`, so a production build without the variable called `/api/auth/login`, which does not exist on the backend. See `docs/architecture.md` → "API client and base URL".
+
 ## Known Constraints
 
 - Service worker scope determined at runtime (detects `/lab-inventory-app/` path)

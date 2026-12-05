@@ -149,13 +149,22 @@ test.describe('E2E - Document upload via UI (M1B-B-SYNC-13)', () => {
     await expect(page.locator(`text=${path.basename(filePath)}`).first()).toBeVisible({ timeout: 15000 });
 
     // Clicca su "Apri file" per aprire il documento in una nuova scheda.
-    const [newPage] = await Promise.all([
+    // Il backend serve il file come allegato (Content-Disposition): il popup diventa un
+    // download e non completa la navigazione, quindi si intercetta la richiesta del file.
+    const [newPage, fileReq] = await Promise.all([
       page.waitForEvent('popup'),
+      page.context().waitForEvent('request', (r) => /\/documents\/\d+\/file$/.test(r.url())),
       page.click('button:has-text("Apri file")'),
     ]);
-    await newPage.waitForLoadState();
-    // Il file PDF dovrebbe essere servito (content-type application/pdf).
-    await expect(newPage.locator('body')).toBeVisible({ timeout: 10000 });
+    // Un solo prefisso /api/v1 (prima del fix D02 la richiesta passava dal proxy Vite e
+    // finiva su /api/v1/api/v1/..., con risposta 404 JSON).
+    expect(fileReq.url()).toMatch(/\/api\/v1\/documents\/\d+\/file$/);
+    expect(fileReq.url()).not.toContain('/api/v1/api/v1');
+    // Il file deve essere servito davvero.
+    const fileRes = await page.context().request.get(fileReq.url());
+    expect(fileRes.status()).toBe(200);
+    expect(fileRes.headers()['content-type']).toContain('application/pdf');
+    await newPage.close();
 
     fs.unlinkSync(filePath);
   });

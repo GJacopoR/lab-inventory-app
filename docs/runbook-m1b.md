@@ -583,7 +583,7 @@ Stack isolato per test end-to-end autonomi, separato dai servizi demo e produzio
 - **Vietato** usare `pkill`, `killall` o shell `kill` per terminare processi E2E.
 - Se una porta E2E è occupata da un processo **non tracciato**, non viene terminato: viene segnalato PID, porta e comando.
 - `.e2e/state.json` non contiene credenziali, token o segreti.
-- **Log**: backend e frontend scrivono direttamente (tramite fd) su `tmp/e2e-logs/backend.txt` e `tmp/e2e-logs/frontend.txt`, troncati a ogni avvio; i figli sono `detached` + `unref` e non dipendono più dalle pipe del processo lifecycle (causa probabile delle cadute del frontend, audit A05). Leggerli con `npm run e2e:logs`, che redige i segreti; il log OCR viene da `docker logs` ed è salvato redatto in `tmp/e2e-logs/ocr.txt`.
+- **Log**: backend e frontend scrivono direttamente (tramite fd) su `tmp/e2e-logs/backend.txt` e `tmp/e2e-logs/frontend.txt` in append (marcatore a ogni avvio, file azzerato oltre 5 MB, così un riavvio durante la suite non perde righe); i figli sono `detached` + `unref` e non dipendono più dalle pipe del processo lifecycle (causa probabile delle cadute del frontend, audit A05). Leggerli con `npm run e2e:logs`, che redige i segreti; il log OCR viene da `docker logs` ed è salvato redatto in `tmp/e2e-logs/ocr.txt`.
 - **OCR**: `e2e:start`/`e2e:up` verificano `http://127.0.0.1:8008/health`; se il servizio è giù eseguono `docker start invapp-ocr-service` o, se il container non esiste, `docker compose up -d` in `../invapp-ocr-service` (`E2E_OCR_REPO_DIR` per un altro percorso) e attendono fino a 180 s. `E2E_SKIP_OCR=1` salta il controllo (la spec `documents-create-lots` fallirà).
 - **Docker spento**: `e2e:up` si ferma con un messaggio; avviare Docker Desktop a mano e rilanciare.
 

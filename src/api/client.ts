@@ -1,7 +1,18 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 
-/** API base URL from Vite env, defaults to same-origin /api */
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+/**
+ * API base URL from Vite env. It ALREADY includes the version prefix (`/api/v1`):
+ * e.g. `/api/v1` (same origin, nginx/Vite proxy) or `http://localhost:8010/api/v1` (E2E).
+ * Repository paths must be relative to it (`/lots`, never `/api/v1/lots`):
+ * src/api/apiUrls.test.ts enforces this.
+ */
+const API_BASE = (import.meta.env.VITE_API_BASE || '/api/v1').replace(/\/+$/, '');
+
+/** Base URL actually used by apiClient (exported for links that bypass axios, e.g. window.open). */
+export const API_BASE_URL = API_BASE;
+
+/** Absolute-or-same-origin URL for an API path relative to the base (e.g. `/documents/1/file`). */
+export const apiUrl = (path: string): string => `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
 
 /** Create axios instance */
 const apiClient: AxiosInstance = axios.create({

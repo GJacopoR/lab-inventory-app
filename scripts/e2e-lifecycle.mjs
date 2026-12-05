@@ -30,7 +30,7 @@
  *                   tabella finale passo/esito/durata, exit code 0/1
  *
  * Log dei figli: stdout/stderr di backend e frontend vanno direttamente su file
- * (tmp/e2e-logs/{backend,frontend}.txt, troncati a ogni avvio) tramite fd; i figli
+ * (tmp/e2e-logs/{backend,frontend}.txt, in append con marcatore di avvio, azzerati oltre 5 MB) tramite fd; i figli
  * sono detached + unref, quindi non dipendono dalle pipe del processo lifecycle.
  * I file grezzi possono contenere dati sensibili: leggerli SOLO con npm run e2e:logs.
  */
@@ -405,13 +405,18 @@ function cmdBackendForeground(env) {
 }
 
 /**
- * Apre (troncando) il file di log di un figlio e restituisce l'fd da passare a spawn.
+ * Apre in append il file di log di un figlio e restituisce l'fd da passare a spawn.
  * Il figlio scrive direttamente sul file: nessuna pipe verso il processo lifecycle.
+ * Append (non troncamento): un riavvio durante una suite (es. restart del backend nelle
+ * spec lots/movements) non cancella le righe precedenti. Oltre LOG_MAX_BYTES il file
+ * viene azzerato al successivo avvio.
  */
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
 function openChildLog(name) {
   fs.mkdirSync(LOG_DIR, { recursive: true });
   const logPath = path.join(LOG_DIR, `${name}.txt`);
-  const fd = fs.openSync(logPath, 'w');
+  const tooBig = fs.existsSync(logPath) && fs.statSync(logPath).size > LOG_MAX_BYTES;
+  const fd = fs.openSync(logPath, tooBig ? 'w' : 'a');
   fs.writeSync(fd, `[e2e-lifecycle] ${name} avviato ${new Date().toISOString()}\n`);
   return { fd, logPath };
 }
