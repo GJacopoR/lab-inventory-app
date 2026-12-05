@@ -52,7 +52,8 @@ desktop.ini
 # --- Vite ---
 # Ignora la cartella di cache interna di Vite
 .vite/
-# Tesseract language data (downloaded at runtime by tesseract.js)
+# Dati lingua Tesseract: OCR in-browser rimosso (audit D07); il pattern resta per
+# evitare che vengano ricommittati per errore.
 *.traineddata
 
 # --- Frontend local env ---

@@ -10,10 +10,6 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e:ocr": "playwright test tests/e2e/ocr-journey.spec.ts",
-    "test:e2e:ocr:journey": "playwright test tests/e2e/ocr-journey.spec.ts",
-    "test:e2e:ocr:isolated": "playwright test tests/e2e/ocr-isolated.spec.ts",
-    "test:e2e:ocr:all": "playwright test tests/e2e/ocr-*.spec.ts",
     "test:e2e:auth": "playwright test tests/e2e/auth/auth.spec.ts --project=chromium-auth",
     "test:e2e:auth:external": "playwright test tests/e2e/auth/auth.spec.ts --project=chromium-auth",
     "test:e2e:e2e": "playwright test --config playwright.e2e.config.ts",
@@ -61,7 +57,6 @@
     "react-dom": "^18",
     "react-hook-form": "^7",
     "react-router-dom": "^6",
-    "tesseract.js": "^4",
     "zod": "^3",
     "zustand": "^4"
   },

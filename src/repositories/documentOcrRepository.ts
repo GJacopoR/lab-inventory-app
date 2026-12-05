@@ -9,7 +9,7 @@
  *   POST /documents/{id}/create-lots
  *
  * Nessuna chiamata diretta al servizio OCR dal browser in questo flusso
- * (il flusso legacy useOCRReview continua a usare extractOCR diretto).
+ * (il flusso legacy con OCR diretto dal browser è stato rimosso, audit D07).
  */
 
 import apiClient from '../api/client';

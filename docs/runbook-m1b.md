@@ -347,7 +347,7 @@ certbot certificates
 | **Frontend Quality** | `npm run quality` | Typecheck + unit tests (vitest) + build + PWA verify (9) | E2E, visual regression |
 | **Frontend Build** | `npm run build` | Produzione bundle, PWA manifest, SW | Runtime su device reali |
 | **E2E Auth** | `npm run test:e2e:auth` | **23 scenari**: login 3 ruoli, refresh, logout, logout-all, offline, protected routes, role-nav, error handling | API applicative, OCR, dati reali |
-| **E2E OCR** | `npm run test:e2e:ocr:all` | **35 test**: journey seriale (24) + isolati (11) — upload, review, save, create-lots, history | Auth flow, API applicative, migrazione |
+| **E2E stack (documenti incl. OCR reale)** | `npm run e2e:test` (o `npm run e2e:verify`) | Progetto `chromium-e2e`: auth/catalogo, lotti, movimenti, giacenza, upload → OCR → review → create-lots | Flusso OCR legacy in-browser (rimosso in PR-7, audit D07) |
 
 ### Esecuzione Completa CI
 ```bash
@@ -360,7 +360,7 @@ npx tsc --noEmit
 npm run quality
 npm run build
 npm run test:e2e:auth
-npm run test:e2e:ocr:all
+npm run e2e:verify
 ```
 
 ### E2E Auth con PostgreSQL Esterno (TEST_DATABASE_URL)
