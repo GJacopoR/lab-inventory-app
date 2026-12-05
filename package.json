@@ -42,6 +42,7 @@
     "e2e:soak": "node scripts/e2e-soak.mjs",
     "verify:pwa": "node scripts/verify-pwa.js",
     "test:scripts": "node --test 'scripts/lib/*.test.mjs'",
+    "check:secrets-tracked": "node scripts/check-secrets-tracked.mjs",
     "quality": "npm run typecheck && npm run test && npm run build && npm run verify:pwa",
     "cypress": "cypress open",
     "seed": "node src/seeds/seedOnFirstLaunch.js",
