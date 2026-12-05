@@ -112,6 +112,77 @@ class ReviewResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# Unità di misura valide (allineate con quelle gestite dal frontend OCR).
+VALID_UNITS = {"kg", "g", "l", "ml", "pz"}
+
+
+class NewProductInput(BaseModel):
+    """Prodotto da creare ex-novo durante la creazione lotti da documento."""
+    name: str = Field(..., min_length=1, max_length=200, description="Nome del prodotto")
+    sku: Optional[str] = Field(None, max_length=100, description="SKU opzionale")
+    unit: str = Field(..., min_length=1, max_length=20, description="Unità di misura predefinita")
+    default_supplier_id: Optional[int] = Field(None, description="Fornitore predefinito opzionale")
+
+
+class CreateLotItem(BaseModel):
+    """Singola riga da convertire in lotto durante la creazione da documento."""
+    lineIndex: int = Field(..., ge=0, description="Indice della riga nel documento (per errori)")
+    productId: Optional[int] = Field(None, description="ID prodotto esistente (alternativa a newProduct)")
+    newProduct: Optional[NewProductInput] = Field(None, description="Prodotto da creare (alternativa a productId)")
+    lotNumber: Optional[str] = Field(None, max_length=100, description="Numero lotto (se omesso, generato)")
+    quantity: float = Field(..., description="Quantità del lotto")
+    unit: str = Field(..., min_length=1, max_length=20, description="Unità di misura")
+    expiryDate: Optional[str] = Field(None, description="Data di scadenza (ISO, opzionale)")
+
+    model_config = {"extra": "allow"}
+
+
+class CreateLotsRequest(BaseModel):
+    """Richiesta POST /documents/{id}/create-lots."""
+    items: List[CreateLotItem] = Field(..., max_length=500, description="Righe da convertire in lotti (max 500)")
+    supplierId: Optional[int] = Field(None, description="Fornitore comune opzionale a tutti i lotti")
+
+    model_config = {"extra": "allow"}
+
+
+class CreatedProduct(BaseModel):
+    lineIndex: int
+    productId: int
+    name: str
+
+
+class CreatedLot(BaseModel):
+    lineIndex: int
+    lotId: int
+    lotNumber: str
+    productId: int
+    quantity: float
+    unit: Optional[str] = None
+
+
+class CreatedMovement(BaseModel):
+    lineIndex: int
+    movementId: int
+    type: str
+    quantity: float
+
+
+class CreateLotsResponse(BaseModel):
+    """Risposta POST /documents/{id}/create-lots."""
+    documentId: int
+    status: str = "linked"
+    createdProducts: List[CreatedProduct]
+    createdLots: List[CreatedLot]
+    createdMovements: List[CreatedMovement]
+
+
+class LotAlreadyExists(Exception):
+    """Eccezione interna: lotto già esistente per (prodotto, numero lotto)."""
+    def __init__(self, lot_number: str):
+        self.lot_number = lot_number
+        super().__init__(f"Lotto già esistente: {lot_number}")
+
+
 class OCRExtractResponse(BaseModel):
     """Risposta OCR allineata al contratto docs/ocr-api-contract.md."""
     rawText: str = Field(..., description="Testo grezzo estratto dall'OCR")

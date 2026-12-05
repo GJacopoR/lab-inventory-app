@@ -242,7 +242,135 @@ Tentativi di scriverli vengono ignorati.
 
 ---
 
-## 6. Configurazione backend
+## 6. POST /documents/{id}/create-lots
+
+Crea lotti e movimenti di carico (IN) da un documento revisionato, in una
+transazione atomica unica.
+
+### Endpoint
+```
+POST /api/v1/documents/{document_id}/create-lots
+```
+
+### Autenticazione
+Richiede capability `canCreate` (ruolo operatore o admin). Restituisce 403 per
+lettura, 401 se non autenticato.
+
+### Path parameter
+| Parametro | Tipo | Descrizione |
+|-----------|------|-------------|
+| `document_id` | int | ID del documento (deve essere in stato `reviewed`) |
+
+### Request Body
+```json
+{
+  "supplierId": 1,
+  "items": [
+    {
+      "lineIndex": 0,
+      "productId": 42,
+      "lotNumber": "LOT-20240115-001",
+      "quantity": 10.5,
+      "unit": "kg",
+      "expiryDate": "2024-06-30"
+    },
+    {
+      "lineIndex": 1,
+      "newProduct": {
+        "name": "Branzino fresco",
+        "unit": "kg",
+        "sku": "BNZ-001",
+        "defaultSupplierId": 1
+      },
+      "lotNumber": "LOT-20240115-002",
+      "quantity": 5,
+      "unit": "kg"
+    }
+  ]
+}
+```
+
+- `supplierId` (opzionale): fornitore comune applicato a tutti i lotti.
+- `items`: lista (max 500) di righe. Per ogni riga specifica **o** `productId`
+  (prodotto esistente) **o** `newProduct` (prodotto da creare ex-novo), mai entrambi.
+- `lotNumber`: se omesso, viene generato automaticamente come
+  `LOT-{document_id}-{lineIndex}`.
+- `quantity`: deve essere > 0.
+- `unit`: deve essere tra `kg`, `g`, `l`, `ml`, `pz`.
+- `expiryDate`: opzionale, formato ISO (YYYY-MM-DD).
+
+### Validazione di business
+| Regola | Errore |
+|--------|--------|
+| `quantity <= 0` | 422 con `lineIndex` |
+| `unit` non in `kg/g/l/ml/pz` | 422 con `lineIndex` |
+| `expiryDate` non parsabile | 422 con `lineIndex` |
+| `lotNumber` già esistente per quel prodotto | 409 con `lineIndex` |
+| più di 500 item | 422 |
+| `productId` + `newProduct` entrambi presenti | 422 con `lineIndex` |
+| nessuno dei due presenti | 422 con `lineIndex` |
+
+### Risposta 201 Created
+```json
+{
+  "documentId": 7,
+  "status": "linked",
+  "createdProducts": [
+    { "lineIndex": 1, "productId": 100, "name": "Branzino fresco" }
+  ],
+  "createdLots": [
+    { "lineIndex": 0, "lotId": 5, "lotNumber": "LOT-20240115-001", "productId": 42, "quantity": 10.5, "unit": "kg" },
+    { "lineIndex": 1, "lotId": 6, "lotNumber": "LOT-20240115-002", "productId": 100, "quantity": 5, "unit": "kg" }
+  ],
+  "createdMovements": [
+    { "lineIndex": 0, "movementId": 20, "type": "IN", "quantity": 10.5 },
+    { "lineIndex": 1, "movementId": 21, "type": "IN", "quantity": 5 }
+  ]
+}
+```
+
+### Errori
+| Status | Condizione |
+|--------|------------|
+| 404 | Documento non trovato |
+| 409 | Documento non in stato `reviewed` (es. `draft`, `saved`, `ocr_done`) |
+| 409 | Transizione `reviewed` → `linked` persa in gara concorrente (una richiesta vince) |
+| 403 | Utente senza capability `canCreate` |
+| 422 | Struttura/regole di business non valide (con `lineIndex`) |
+| 413 | Payload oltre 1 MB |
+
+### Idempotenza
+- Un documento già `linked` restituisce **200** con i lotti/movimenti già
+  creati (recuperati dai movimenti con `document_id`), senza creare doppioni.
+- Due richieste simultanee sullo stesso documento `reviewed`: una crea i
+  lotti (201), l'altra riceve 409 (transizione `reviewed` → `linked` persa
+  in gara concorrente) senza creare doppioni.
+
+### Rischio residuo — unicità lotto
+Non esiste un vincolo di unicità DB su `(product_id, lot_number)` della
+tabella `lots`. Il controllo è applicativo: due documenti diversi elaborati
+in parallelo con lo stesso `(product_id, lot_number)` potrebbero creare
+entrambi il lotto (race condition tra il SELECT di verifica e l'INSERT).
+Mitigazione: l'operatore deve assicurarsi che i numeri lotto siano univoci
+per prodotto (es. includendo il numero documento).
+
+### Lock ottimistico
+La transizione `reviewed` → `linked` è atomica:
+```sql
+UPDATE documents
+SET status = 'linked', updated_at = now()
+WHERE id = :id AND status = 'reviewed'
+```
+Due richieste simultanee sullo stesso documento: una crea i lotti (201),
+l'altra riceve 409 senza creare doppioni.
+
+### Originali OCR e review
+Le colonne `raw_text`, `ocr_*`, `reviewed_*`, `review_version` non vengono
+modificate da questo endpoint.
+
+---
+
+## 7. Configurazione backend
 | Variabile | Default | Descrizione |
 |-----------|---------|-------------|
 | `OCR_SERVICE_URL` | `http://127.0.0.1:8008` | URL del servizio OCR (estrazione e readiness) |
