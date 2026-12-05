@@ -32,6 +32,8 @@
     "e2e:adopt:frontend": "node scripts/e2e-lifecycle.mjs adopt:frontend",
     "e2e:adopt:frontend:confirm": "node scripts/e2e-lifecycle.mjs adopt:frontend:confirm",
     "e2e:stop": "node scripts/e2e-lifecycle.mjs stop",
+    "e2e:backend:test": "node scripts/e2e-lifecycle.mjs test:backend",
+    "e2e:backend:migrate": "node scripts/e2e-lifecycle.mjs migrate",
     "e2e:test": "node scripts/e2e-lifecycle.mjs test",
     "verify:pwa": "node scripts/verify-pwa.js",
     "quality": "npm run typecheck && npm run test && npm run verify:pwa",

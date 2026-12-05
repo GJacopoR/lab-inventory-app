@@ -3,6 +3,8 @@ import pytest
 from httpx import AsyncClient
 from unittest.mock import AsyncMock, patch, MagicMock
 
+from app.config import settings
+
 
 class TestHealth:
     async def test_health_liveness(self, client: AsyncClient):
@@ -20,11 +22,15 @@ class TestReadiness:
         data = response.json()
         assert data["db"] is True
 
-    async def test_readiness_ocr_false_when_unavailable(self, client: AsyncClient):
-        """Readiness returns ocr=false when OCR service is not reachable."""
+    async def test_readiness_ocr_false_when_unavailable(self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch):
+        """Readiness returns ocr=false when OCR service is not reachable.
+
+        Forces an unreachable OCR URL so the test is independent of what
+        happens to be listening on the machine (port 8001 / 8008 / …).
+        """
+        monkeypatch.setattr(settings, "ocr_service_url", "http://127.0.0.1:1")
         response = await client.get("/ready")
         data = response.json()
-        # OCR service not running in tests
         assert data["ocr"] is False
 
     @patch("app.api.v1.health.httpx.AsyncClient")

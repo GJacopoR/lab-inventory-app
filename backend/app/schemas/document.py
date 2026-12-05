@@ -28,7 +28,24 @@ class DocumentResponse(DocumentBase):
     created_at: datetime
     updated_at: datetime
 
+    # OCR result fields (populated by POST /documents/{id}/ocr)
+    raw_text: Optional[str] = Field(None, description="Testo grezzo estratto dall'OCR")
+    ocr_header_json: Optional[str] = Field(None, description="Header OCR serializzato in JSON")
+    ocr_items_json: Optional[str] = Field(None, description="Righe OCR serializzate in JSON")
+    ocr_engine: Optional[str] = Field(None, description="Motore OCR utilizzato")
+    ocr_processing_ms: Optional[int] = Field(None, description="Tempo di elaborazione OCR in ms")
+    ocr_error: Optional[str] = Field(None, description="Errore OCR se presente")
+
     model_config = {"from_attributes": True}
+
+
+class OCRExtractResponse(BaseModel):
+    """Risposta OCR allineata al contratto docs/ocr-api-contract.md."""
+    rawText: str = Field(..., description="Testo grezzo estratto dall'OCR")
+    header: dict = Field(..., description="Header del documento estratto")
+    items: list = Field(..., description="Righe di documento estratte")
+    engine: str = Field(..., description="Motore OCR utilizzato")
+    processingTimeMs: int = Field(..., description="Tempo di elaborazione in ms")
 
 
 class DocumentListItem(BaseModel):

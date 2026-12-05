@@ -280,6 +280,7 @@ async function startBackend(env) {
         APP_PORT: String(E2E_BACKEND_PORT),
         ENVIRONMENT: 'test',
         CORS_ORIGINS: JSON.stringify([`http://localhost:${E2E_FRONTEND_PORT}`]),
+        OCR_SERVICE_URL: process.env.E2E_OCR_SERVICE_URL ?? 'http://127.0.0.1:8008',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
@@ -748,6 +749,123 @@ function cmdTest() {
   };
 }
 
+/**
+ * Esegue la suite backend pytest contro il DB E2E già up.
+ * Riusa DATABASE_URL e JWT_SECRET da .env.e2e (stessa logica di startBackend).
+ * Non stampa mai segreti. Accetta argomenti pass-through per pytest.
+ */
+function cmdTestBackend(env, testArgs = []) {
+  return async () => {
+    setupSignalHandlers();
+    const state = readState();
+    if (!state.backend) {
+      die('Nessun backend tracciato in .e2e/state.json. Esegui prima e2e:start.');
+    }
+
+    const port = state.backend.port || E2E_BACKEND_PORT;
+    const health = await httpGet(`http://127.0.0.1:${port}/health`, 3000);
+    if (!health.ok) {
+      die(`Backend /health non OK su porta ${port}: status ${health.status}`);
+    }
+
+    const dbHost = env.E2E_DB_HOST || '127.0.0.1';
+    const dbPort = env.E2E_DB_PORT || E2E_DB_PORT;
+    const dbUser = env.E2E_DB_USER || 'postgres';
+    const dbPassword = env.E2E_DB_PASSWORD;
+    const dbName = env.E2E_DB_NAME || 'inventory_e2e';
+    const jwtSecret = env.E2E_JWT_SECRET;
+
+    if (!dbPassword || !jwtSecret) {
+      die('.env.e2e manca E2E_DB_PASSWORD o E2E_JWT_SECRET.');
+    }
+
+    const databaseUrl = `postgresql+asyncpg://${dbUser}:${dbPassword}@${dbHost}:${dbPort}/${dbName}`;
+
+    const pytestArgs = testArgs.length > 0 ? testArgs.join(' ') : '';
+    const cmd = `cd backend && .venv/bin/pytest -q ${pytestArgs}`;
+
+    try {
+      execSync(cmd, {
+        cwd: ROOT,
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          DATABASE_URL: databaseUrl,
+          JWT_SECRET: jwtSecret,
+          E2E_TEST_DB: '1',
+          ENVIRONMENT: 'test',
+          COOKIE_SECURE: 'false',
+        },
+      });
+    } catch (err) {
+      die(`pytest backend fallito (codice ${err.status}).`);
+    }
+
+    log('=== Suite backend E2E completata ===');
+    process.exit(0);
+  };
+}
+
+/**
+ * Applica le migrazioni Alembic al solo DB E2E (PostgreSQL 55433, database inventory_e2e).
+ * Guardia obbligatoria: rifiuta se la porta DB non è 55433 o il nome DB non è inventory_e2e.
+ * Riusa la costruzione di DATABASE_URL/JWT_SECRET del lifecycle.
+ * Non stampa mai env, URL o password.
+ */
+function cmdMigrateBackend(env) {
+  return async () => {
+    setupSignalHandlers();
+
+    const dbPort = env.E2E_DB_PORT || E2E_DB_PORT;
+    const dbName = env.E2E_DB_NAME || 'inventory_e2e';
+
+    if (Number(dbPort) !== E2E_DB_PORT) {
+      die(`Porta DB non autorizzata per migrate: ${dbPort} (attesa ${E2E_DB_PORT}).`);
+    }
+    if (dbName !== 'inventory_e2e') {
+      die(`Database non autorizzato per migrate: ${dbName} (atteso inventory_e2e).`);
+    }
+
+    const dbHost = env.E2E_DB_HOST || '127.0.0.1';
+    const dbUser = env.E2E_DB_USER || 'postgres';
+    const dbPassword = env.E2E_DB_PASSWORD;
+    const jwtSecret = env.E2E_JWT_SECRET;
+
+    if (!dbPassword || !jwtSecret) {
+      die('.env.e2e manca E2E_DB_PASSWORD o E2E_JWT_SECRET.');
+    }
+
+    const databaseUrl = `postgresql+asyncpg://${dbUser}:${dbPassword}@${dbHost}:${dbPort}/${dbName}`;
+
+    const backendDir = path.join(ROOT, 'backend');
+    const alembicEnv = {
+      ...process.env,
+      DATABASE_URL: databaseUrl,
+      JWT_SECRET: jwtSecret,
+    };
+
+    function runAlembic(args) {
+      execSync(`cd ${backendDir} && .venv/bin/alembic ${args}`, {
+        cwd: ROOT,
+        stdio: 'inherit',
+        env: alembicEnv,
+      });
+    }
+
+    log('Revisione corrente (prima):');
+    runAlembic('current');
+
+    log('Applicazione migrazioni (alembic upgrade head)...');
+    runAlembic('upgrade head');
+
+    log('Revisione corrente (dopo):');
+    runAlembic('current');
+
+    log('=== Migrazione DB E2E completata ===');
+    process.exit(0);
+  };
+}
+
 const command = process.argv[2];
 const env = readEnvFile();
 
@@ -785,7 +903,13 @@ switch (command) {
   case 'test':
     cmdTest()().catch((err) => die(err.message || String(err)));
     break;
+  case 'test:backend':
+    cmdTestBackend(env, process.argv.slice(3))().catch((err) => die(err.message || String(err)));
+    break;
+  case 'migrate':
+    cmdMigrateBackend(env)().catch((err) => die(err.message || String(err)));
+    break;
   default:
-    console.log('Uso: node scripts/e2e-lifecycle.mjs <start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test>');
+    console.log('Uso: node scripts/e2e-lifecycle.mjs <start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]>');
     process.exit(1);
 }
