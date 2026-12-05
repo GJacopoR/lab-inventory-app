@@ -26,17 +26,9 @@ export default defineConfig({
       fullyParallel: false,
       workers: 1,
     },
-    {
-      // E2E tests - isolated environment (ports 55433/8010/5174)
-      name: 'chromium-e2e',
-      use: {
-        ...devices['Desktop Chrome'],
-        baseURL: 'http://localhost:5174',
-      },
-      testMatch: ['auth-and-catalog.spec.ts', 'lots.spec.ts', 'movements.spec.ts', 'stock.spec.ts', 'movements-ui.spec.ts', 'documents-backend.spec.ts', 'documents-upload.spec.ts', 'documents-create-lots.spec.ts'],
-      fullyParallel: false,
-      workers: 1,
-    },
+    // Il progetto chromium-e2e (stack isolato 55433/8010/5174) vive in
+    // playwright.e2e.config.ts, senza webServer: questa config avvia sempre
+    // `npm run dev` sulla porta demo 5173 e non va usata per lo stack E2E.
     {
       // Isolated tests - run in parallel with multiple workers
       name: 'chromium-isolated',

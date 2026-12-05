@@ -19,7 +19,8 @@
  *   e2e:restart:backend   riavvia solo uvicorn (se tracciato)
  *   e2e:restart:frontend  riavvia solo Vite (se tracciato)
  *   e2e:stop        ferma solo i processi tracciati
- *   e2e:test        avvia stack, verifica salute, esegue Playwright (lascia stack attivo)
+ *   e2e:test        avvia stack, verifica salute, esegue l'intero progetto Playwright
+ *                   chromium-e2e con playwright.e2e.config.ts (lascia stack attivo)
  *   e2e:backend:foreground  backend diagnostico in primo piano su 8011 (stesso ambiente,
  *                   output ereditato, non tracciato in state.json)
  */
@@ -776,12 +777,13 @@ function cmdTest() {
     if (!ready.ok) log(`Attenzione: /ready non OK: status ${ready.status}`);
     if (!root.ok) die(`Frontend / non OK: status ${root.status}`);
 
-    log('Salute stack verificata. Eseguo Playwright...');
+    log('Salute stack verificata. Eseguo Playwright (progetto chromium-e2e, config dedicata)...');
 
     let testResult;
     try {
+      // playwright.e2e.config.ts: nessun webServer, nessuna porta demo (5173).
       execSync(
-        `E2E_EXTERNAL_STACK=1 npx playwright test tests/e2e/auth-and-catalog.spec.ts --project=chromium-e2e`,
+        `npx playwright test --config playwright.e2e.config.ts`,
         {
           cwd: ROOT,
           stdio: 'inherit',
