@@ -47,13 +47,6 @@ async def get_db_context() -> AsyncSession:
             await session.close()
 
 
-async def init_db() -> None:
-    """Initialize database (create tables). Used for testing without Alembic."""
-    from app.models import Base  # noqa: F401
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-
 async def close_db() -> None:
     """Close database connections."""
     await engine.dispose()

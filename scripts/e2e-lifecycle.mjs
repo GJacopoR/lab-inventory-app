@@ -359,6 +359,11 @@ function buildBackendSpawnEnv(env, port) {
   if (String(dbPort) !== String(E2E_DB_PORT) || dbName !== 'inventory_e2e') {
     die(`Guardia DB: il backend E2E richiede porta ${E2E_DB_PORT} e database inventory_e2e.`);
   }
+  // Stessa regola del backend fuori dai test (audit D12): almeno 32 caratteri. Il backend
+  // E2E gira con ENVIRONMENT=test e non la applica; la si verifica qui senza stampare il valore.
+  if (jwtSecret.length < 32) {
+    die(`.env.e2e: E2E_JWT_SECRET troppo corto (${jwtSecret.length} caratteri, minimo 32). Rigeneralo con npm run e2e:env:up.`);
+  }
 
   const databaseUrl = `postgresql+asyncpg://${dbUser}:${dbPassword}@${dbHost}:${dbPort}/${dbName}`;
   return {

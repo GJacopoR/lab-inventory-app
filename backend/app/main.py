@@ -11,15 +11,17 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.api.v1 import api_router
 from app.api.v1.health import router as health_router
 from app.config import settings
-from app.database import close_db, init_db
+from app.database import close_db, engine
+from app.startup_checks import check_jwt_secret, warn_if_schema_outdated
 
 logger = logging.getLogger("app")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
-    await init_db()
+    # Startup. Lo schema si crea solo con Alembic (niente create_all, audit D11).
+    check_jwt_secret(settings)  # D12: fuori dai test rifiuta l'avvio con segreto debole
+    await warn_if_schema_outdated(engine)  # D11: solo avviso, l'avvio prosegue
     yield
     # Shutdown
     await close_db()
