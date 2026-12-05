@@ -4,6 +4,11 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   const isGitHubPages = process.env.GITHUB_PAGES === 'true';
+  // Target del proxy dev: SOLO l'origine (schema://host:porta) di VITE_API_BASE.
+  // VITE_API_BASE include già /api/v1 (es. http://localhost:8010/api/v1): usarlo come
+  // target intero produceva /api/v1/api/v1/... (audit D02).
+  const apiBase = process.env.VITE_API_BASE;
+  const proxyTarget = apiBase && /^https?:\/\//.test(apiBase) ? new URL(apiBase).origin : 'http://localhost:8009';
 
   return {
     base: isGitHubPages ? '/lab-inventory-app/' : '/',
@@ -52,12 +57,12 @@ export default defineConfig(() => {
       port: Number(process.env.VITE_PORT) || 5173,
       proxy: {
         '/api/v1': {
-          target: process.env.VITE_API_BASE || 'http://localhost:8009',
+          target: proxyTarget,
           changeOrigin: true,
           secure: false,
         },
         '/health': {
-          target: process.env.VITE_API_BASE || 'http://localhost:8009',
+          target: proxyTarget,
           changeOrigin: true,
           secure: false,
         },

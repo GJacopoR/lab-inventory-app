@@ -21,7 +21,7 @@
     "e2e:up": "node scripts/e2e-lifecycle.mjs up",
     "e2e:serve": "node scripts/e2e-serve.mjs",
     "e2e:serve:backend": "cd backend && E2E=1 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8010",
-    "e2e:serve:frontend": "VITE_PORT=5174 VITE_API_BASE=http://localhost:8010 npm run dev",
+    "e2e:serve:frontend": "VITE_PORT=5174 VITE_API_BASE=http://localhost:8010/api/v1 npm run dev",
     "e2e:env:down": "docker stop inventory-e2e-postgres 2>/dev/null || true",
     "e2e:start": "node scripts/e2e-lifecycle.mjs start",
     "e2e:status": "node scripts/e2e-lifecycle.mjs status",
