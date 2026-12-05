@@ -17,8 +17,8 @@ import apiClient from '../api/client';
 import { db } from './db';
 import type { SupplierListItem, ProductListItem } from '../models';
 
-const SUPPLIERS_API = '/api/v1/suppliers';
-const PRODUCTS_API = '/api/v1/products';
+const SUPPLIERS_API = '/suppliers';
+const PRODUCTS_API = '/products';
 
 const REPORT_KEY = 'migration-report';
 

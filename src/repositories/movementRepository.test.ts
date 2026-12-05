@@ -102,7 +102,7 @@ describe('movementRepository backend', () => {
 
     const items = await listMovementsFromBackend();
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/movements', { params: {} });
+    expect(mockGet).toHaveBeenCalledWith('/movements', { params: {} });
     expect(items).toHaveLength(2);
     expect(items[0].type).toBe('IN');
     expect(mockMovementsBulkAdd).toHaveBeenCalled();
@@ -113,7 +113,7 @@ describe('movementRepository backend', () => {
 
     const movement = await getMovementFromBackend(1);
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/movements/1');
+    expect(mockGet).toHaveBeenCalledWith('/movements/1');
     expect(movement.id).toBe(1);
     expect(mockMovementsPut).toHaveBeenCalled();
   });
@@ -129,7 +129,7 @@ describe('movementRepository backend', () => {
 
     const movement = await createMovementBackend(input);
 
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/movements', {
+    expect(mockPost).toHaveBeenCalledWith('/movements', {
       product_id: 10,
       supplier_id: undefined,
       lot_id: 5,
@@ -158,7 +158,7 @@ describe('movementRepository backend', () => {
 
     const movement = await updateMovementBackend(1, { quantity: 7 });
 
-    expect(mockPatch).toHaveBeenCalledWith('/api/v1/movements/1', {
+    expect(mockPatch).toHaveBeenCalledWith('/movements/1', {
       product_id: undefined,
       supplier_id: undefined,
       lot_id: undefined,
@@ -175,7 +175,7 @@ describe('movementRepository backend', () => {
 
     await deleteMovementBackend(1);
 
-    expect(mockDelete).toHaveBeenCalledWith('/api/v1/movements/1');
+    expect(mockDelete).toHaveBeenCalledWith('/movements/1');
     expect(mockMovementsDelete).toHaveBeenCalledWith('1');
   });
 
@@ -192,7 +192,7 @@ describe('movementRepository backend', () => {
       limit: 10,
     });
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/movements', {
+    expect(mockGet).toHaveBeenCalledWith('/movements', {
       params: { search: 'IN', product_id: 10, supplier_id: 1, lot_id: 5, skip: 0, limit: 10 },
     });
   });

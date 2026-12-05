@@ -188,9 +188,9 @@ export async function listMovementsByDocument(documentId: string): Promise<Inven
 
 /** Get stock summary for a document from the backend API. */
 export async function getStockByDocument(documentId: string): Promise<StockByDocument | null> {
-  const response = await apiClient.get<StockByDocument>(
-    `/api/v1/movements/stock-by-document?document_id=${documentId}`
-  );
+  const response = await apiClient.get<StockByDocument>('/movements/stock-by-document', {
+    params: { document_id: documentId },
+  });
   return response.data;
 }
 

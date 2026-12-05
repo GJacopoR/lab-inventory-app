@@ -82,7 +82,7 @@ describe('lotRepository backend', () => {
 
     const items = await listLotsFromBackend();
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/lots', { params: {} });
+    expect(mockGet).toHaveBeenCalledWith('/lots', { params: {} });
     expect(items).toHaveLength(2);
     expect(items[0].lot_number).toBe('LOT-001');
     expect(mockLotsBulkAdd).toHaveBeenCalled();
@@ -93,7 +93,7 @@ describe('lotRepository backend', () => {
 
     const lot = await getLotFromBackend(1);
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/lots/1');
+    expect(mockGet).toHaveBeenCalledWith('/lots/1');
     expect(lot.id).toBe(1);
     expect(mockLotsPut).toHaveBeenCalled();
   });
@@ -104,7 +104,7 @@ describe('lotRepository backend', () => {
 
     const lot = await createLotBackend(input);
 
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/lots', {
+    expect(mockPost).toHaveBeenCalledWith('/lots', {
       product_id: 10,
       supplier_id: undefined,
       quantity: 5,
@@ -128,7 +128,7 @@ describe('lotRepository backend', () => {
 
     const lot = await updateLotBackend(1, { quantity: 7 });
 
-    expect(mockPatch).toHaveBeenCalledWith('/api/v1/lots/1', { product_id: undefined, supplier_id: undefined, quantity: 7, expiry_date: undefined, lot_number: undefined });
+    expect(mockPatch).toHaveBeenCalledWith('/lots/1', { product_id: undefined, supplier_id: undefined, quantity: 7, expiry_date: undefined, lot_number: undefined });
     expect(lot.quantity).toBe(7);
     expect(mockLotsPut).toHaveBeenCalled();
   });
@@ -138,7 +138,7 @@ describe('lotRepository backend', () => {
 
     await deleteLotBackend(1);
 
-    expect(mockDelete).toHaveBeenCalledWith('/api/v1/lots/1');
+    expect(mockDelete).toHaveBeenCalledWith('/lots/1');
     expect(mockLotsDelete).toHaveBeenCalledWith('1');
   });
 
@@ -148,7 +148,7 @@ describe('lotRepository backend', () => {
 
     await listLotsFromBackend({ search: 'LOT', product_id: 10, supplier_id: 1, skip: 0, limit: 10 });
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/lots', {
+    expect(mockGet).toHaveBeenCalledWith('/lots', {
       params: { search: 'LOT', product_id: 10, supplier_id: 1, skip: 0, limit: 10 },
     });
   });

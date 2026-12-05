@@ -7,7 +7,7 @@ import apiClient from '../api/client';
 import { db } from './db';
 import type { MovementDto, MovementListItem, MovementCreateInput } from '../models';
 
-const API_BASE = '/api/v1/movements';
+const API_BASE = '/movements';
 
 /** Map backend MovementResponse to frontend MovementDto. */
 function mapMovement(data: any): MovementDto {
@@ -93,6 +93,30 @@ export async function listMovementsFromBackend(
   const items = response.data.map(mapMovementListItem);
   await cacheMovements(items);
   return items;
+}
+
+/** Derived stock row returned by GET /movements/stock (IN − OUT per product/lot). */
+export interface StockRow {
+  product_id: number;
+  lot_id: number | null;
+  quantity: number;
+  movements_count: number;
+  last_movement_at: string | null;
+}
+
+/**
+ * Derived stock from the backend ledger (read-only, not cached).
+ * Goes through apiClient so the access token and the refresh-on-401 flow apply.
+ */
+export async function getStockFromBackend(filter?: {
+  product_id?: number;
+  lot_id?: number;
+}): Promise<StockRow[]> {
+  const params: Record<string, number> = {};
+  if (filter?.product_id !== undefined) params.product_id = filter.product_id;
+  if (filter?.lot_id !== undefined) params.lot_id = filter.lot_id;
+  const response = await apiClient.get<StockRow[]>(`${API_BASE}/stock`, { params });
+  return response.data;
 }
 
 /** Get a single movement from backend and update the local cache. */

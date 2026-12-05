@@ -7,6 +7,7 @@ import {
 import { db } from '../repositories/db';
 import { createLot, createItem, createMovement, listMovementsByDocument, getStockByDocument } from '../repositories/inventoryRepository';
 import { listProductsFromBackend } from '../repositories/productRepository';
+import { apiUrl } from '../api/client';
 import { InventoryMovement } from '../domain/inventoryTypes';
 import type { ProductListItem, DocumentListItem } from '../models';
 import type { StockByDocument } from '../repositories/inventoryRepository';
@@ -482,7 +483,7 @@ const [uploadedDocument, setUploadedDocument] = useState<DocumentListItem | null
                   <Button
                     variant="secondary"
                     onClick={() => {
-                      window.open(`/api/v1/documents/${uploadedDocument.id}/file`, '_blank');
+                      window.open(apiUrl(`/documents/${uploadedDocument.id}/file`), '_blank');
                     }}
                     disabled={uploadLoading}
                     className="px-2 py-1"
