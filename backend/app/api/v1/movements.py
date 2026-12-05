@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Movement, Product, Supplier, Lot
+from app.models import CapabilityEnum, Document, Movement, Product, Supplier, Lot
 from app.schemas.movement import (
     MovementCreate,
     MovementListItem,
@@ -103,6 +103,18 @@ async def _ensure_no_negative_stock(db: AsyncSession, old: Optional[tuple], new:
                 available=before,
                 requested=before - after,
             )
+
+
+async def _validate_document_ref(db: AsyncSession, document_id: Optional[int]) -> None:
+    # 400 come per prodotto/fornitore/lotto di riferimento inesistenti (stesso endpoint).
+    if document_id is None:
+        return
+    result = await db.execute(select(Document.id).where(Document.id == document_id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Documento di riferimento non esistente",
+        )
 
 router = APIRouter(prefix="/movements", tags=["movements"])
 
@@ -283,6 +295,8 @@ async def create_movement(
                 detail="Lotto di riferimento non esistente",
             )
 
+    await _validate_document_ref(db, movement_in.document_id)
+
     movement_type = movement_in.type.upper()
     if movement_type == "OUT":
         # Scarico: blocco con 409 se supera la giacenza della stessa riga (prodotto, lotto).
@@ -358,6 +372,8 @@ async def update_movement(
     update_data = movement_in.model_dump(exclude_unset=True)
     if "type" in update_data and update_data["type"] is not None:
         update_data["type"] = update_data["type"].upper()
+    if "document_id" in update_data:
+        await _validate_document_ref(db, update_data["document_id"])
 
     old = (movement.product_id, movement.lot_id, movement.type, movement.quantity)
     new = (

@@ -1,7 +1,10 @@
 """FastAPI application entry point."""
+import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -9,6 +12,8 @@ from app.api.v1 import api_router
 from app.api.v1.health import router as health_router
 from app.config import settings
 from app.database import close_db, init_db
+
+logger = logging.getLogger("app")
 
 
 @asynccontextmanager
@@ -42,6 +47,29 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error_handler(request: Request, exc: IntegrityError) -> JSONResponse:
+    """Violazione di vincolo DB non gestita dall'endpoint (audit D09).
+
+    La sessione viene annullata da get_db (rollback). La risposta è 409 senza testo SQL,
+    nomi di tabelle o vincoli; il dettaglio tecnico resta solo nel log del server.
+    """
+    logger.warning(
+        "IntegrityError su %s %s: %s", request.method, request.url.path, type(exc.orig).__name__ if exc.orig else "?"
+    )
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={
+            "detail": {
+                "code": "integrity_conflict",
+                "message": "Operazione non consentita: i dati sono in conflitto con dati esistenti o collegati.",
+            }
+        },
+    )
+
 
 # Health probes at root (standard k8s/Docker convention)
 app.include_router(health_router)

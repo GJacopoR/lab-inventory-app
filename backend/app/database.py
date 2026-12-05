@@ -22,10 +22,17 @@ AsyncSessionLocal = async_sessionmaker(
 
 
 async def get_db() -> AsyncSession:
-    """FastAPI dependency for database session."""
+    """FastAPI dependency for database session.
+
+    Su qualunque eccezione dell'endpoint (incluso IntegrityError al commit) la transazione
+    viene annullata esplicitamente prima di chiudere la sessione.
+    """
     async with AsyncSessionLocal() as session:
         try:
             yield session
+        except Exception:
+            await session.rollback()
+            raise
         finally:
             await session.close()
 
