@@ -15,18 +15,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Document
+from app.models import CapabilityEnum, Document, User
 from app.schemas.document import (
     DocumentCreate,
     DocumentListItem,
     DocumentResponse,
     DocumentUpdate,
     OCRExtractResponse,
+    ReviewResponse,
+    ReviewUpdate,
 )
 
 VALID_DOCUMENT_STATUSES = {"draft", "saved"}
 VALID_MIME_TYPES = {"application/pdf", "image/png", "image/jpeg"}
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
+# Limite ragionevole per il payload della review (circa 1 MB).
+MAX_REVIEW_PAYLOAD_BYTES = 1024 * 1024
+# Campi che il CRUD generico (PATCH /documents/{id}) non deve mai modificare:
+# sono gestiti esclusivamente dagli endpoint OCR/review.
+PROTECTED_DOCUMENT_FIELDS = {
+    "status",
+    "review_version",
+    "reviewed_by",
+    "reviewed_at",
+    "reviewed_header_json",
+    "reviewed_items_json",
+    "raw_text",
+    "ocr_header_json",
+    "ocr_items_json",
+    "ocr_engine",
+    "ocr_processing_ms",
+    "ocr_error",
+    "created_at",
+    "updated_at",
+    "id",
+}
 
 # Margine (secondi) aggiunto al timeout di estrazione per considerare
 # scaduto uno stato "processing" lasciato da un backend interrotto.
@@ -195,8 +218,10 @@ async def run_ocr(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
 
-    # Idempotente: se OCR già completato, restituisce il risultato esistente.
-    if document.status == "ocr_done" and document.ocr_header_json:
+    # Idempotente: se OCR già completato (ocr_done o reviewed), restituisce il
+    # risultato esistente senza rieseguire l'OCR e senza toccare originali,
+    # stato di review né review_version.
+    if document.ocr_header_json is not None:
         return DocumentResponse.model_validate(document)
 
     now = datetime.now(timezone.utc)
@@ -336,6 +361,105 @@ async def get_ocr_result(
     )
 
 
+@router.put("/{document_id}/review", response_model=DocumentResponse, status_code=status.HTTP_200_OK)
+async def save_review(
+    document_id: int,
+    review_in: ReviewUpdate,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentResponse:
+    """Salva la review operatore sul risultato OCR (ottimismo lock su review_version)."""
+    # 1. Carica il documento.
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+
+    # 2. L'OCR deve essere completato prima di poter revisionare.
+    # Lo status puo' essere "ocr_done" o gia' "reviewed":
+    # conta che esistano gli originali OCR.
+    if not document.ocr_header_json:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="OCR non completato per questo documento.",
+        )
+
+    # 3. Validazione strutturale già effettuata da Pydantic (ReviewHeader, ReviewItem,
+    #    con campi extra ammessi e max 500 item).
+
+    # 4. Limite dimensione payload.
+    payload_bytes = len(
+        json.dumps({
+            "header": review_in.header.model_dump(),
+            "items": [item.model_dump() for item in review_in.items],
+        }).encode("utf-8")
+    )
+    if payload_bytes > MAX_REVIEW_PAYLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Payload review troppo grande: {payload_bytes} byte. Limite: {MAX_REVIEW_PAYLOAD_BYTES} byte.",
+        )
+
+    # 5. Update atomico con optimistic lock su review_version.
+    now = datetime.now(timezone.utc)
+    stmt = (
+        update(Document)
+        .where(Document.id == document_id)
+        .where(Document.review_version == review_in.version)
+        .values(
+            reviewed_header_json=json.dumps(review_in.header.model_dump()),
+            reviewed_items_json=json.dumps([item.model_dump() for item in review_in.items]),
+            review_version=Document.review_version + 1,
+            reviewed_by=current_user.id,
+            reviewed_at=now,
+            status="reviewed",
+        )
+        .returning(Document)
+    )
+    result = await db.execute(stmt)
+    await db.commit()
+    updated = result.scalar_one_or_none()
+    if updated is None:
+        # 0 righe aggiornate: versione obsoleta (stale) o gara concorrente.
+        result2 = await db.execute(select(Document).where(Document.id == document_id))
+        doc2 = result2.scalar_one_or_none()
+        if not doc2:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Versione review obsoleta. Versione corrente: {doc2.review_version}",
+        )
+
+    return DocumentResponse.model_validate(updated)
+
+
+@router.get("/{document_id}/review", response_model=ReviewResponse, status_code=status.HTTP_200_OK)
+async def get_review(
+    document_id: int,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> ReviewResponse:
+    """Restituisce la review salvata per un documento."""
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+
+    if not document.reviewed_header_json:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Review non disponibile per questo documento.",
+        )
+
+    return ReviewResponse(
+        header=json.loads(document.reviewed_header_json),
+        items=json.loads(document.reviewed_items_json) if document.reviewed_items_json else [],
+        version=document.review_version,
+        reviewed_at=document.reviewed_at,
+        reviewed_by=document.reviewed_by,
+    )
+
+
 @router.patch("/{document_id}", response_model=DocumentResponse)
 async def update_document(
     document_id: int,
@@ -354,7 +478,10 @@ async def update_document(
     update_data = document_in.model_dump(exclude_unset=True)
     if "status" in update_data and update_data["status"] is not None:
         update_data["status"] = update_data["status"].lower()
+    # I campi protetti non sono modificabili tramite il CRUD generico.
     for field, value in update_data.items():
+        if field in PROTECTED_DOCUMENT_FIELDS:
+            continue
         setattr(document, field, value)
     await db.commit()
     await db.refresh(document)
