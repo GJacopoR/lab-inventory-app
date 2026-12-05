@@ -40,3 +40,14 @@ jobs:
         run: npm run test:scripts
       - name: No tracked env files
         run: npm run check:secrets-tracked
+      - name: No legacy in-browser OCR flow
+        # Audit D07: l'OCR passa solo dal backend. git grep esce con 1 se non trova nulla.
+        run: |
+          if git grep -nE "ocr/extract|tesseract|useOCRReview|services/ocrApi" -- src tests package.json ':!src/api/legacyOcrGuard.test.ts'; then
+            echo "Riferimenti al flusso OCR legacy trovati" >&2
+            exit 1
+          fi
+          if git ls-files | grep -E "\.traineddata$"; then
+            echo "Asset .traineddata tracciati" >&2
+            exit 1
+          fi
