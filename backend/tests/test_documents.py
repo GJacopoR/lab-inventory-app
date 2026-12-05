@@ -242,12 +242,13 @@ class TestDocumentsCRUD:
         new_name = _unique_name("Documento Aggiornato")
         response = await client.patch(
             f"/api/v1/documents/{doc.id}",
-            json={"file_name": new_name, "status": "saved"},
+            json={"file_name": new_name},
         )
         assert response.status_code == 200
         data = response.json()
         assert data["file_name"] == new_name
-        assert data["status"] == "saved"
+        # status non è modificabile tramite PATCH generico (campo protetto).
+        assert data["status"] == "draft"
 
     async def test_delete_document(self, client: AsyncClient, admin_user, db_session):
         """DELETE /documents/{id} removes the document."""

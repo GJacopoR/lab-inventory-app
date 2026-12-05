@@ -87,18 +87,28 @@ async function apiFetch(path: string, { method = 'GET', body, token }: { method?
   return res;
 }
 
-/** Crea un documento con nome univoco e restituisce il suo ID. */
-async function createDocument(token: string, documentName?: string): Promise<number> {
+/** Crea un documento con nome univoco e restituisce il suo ID e nome file.
+ *
+ * Usa l'endpoint di upload (come documents-upload.spec.ts), che accetta
+ * solo il file e restituisce 201. Il POST generico /api/v1/documents
+ * richiede tutti i campi di DocumentCreate (file_name, stored_filename,
+ * storage_path, mime_type, file_size, file_hash) e risponderebbe 422.
+ */
+async function createDocument(
+  token: string,
+  documentName?: string,
+): Promise<{ id: number; fileName: string }> {
   const name = documentName || `Documento UI ${Date.now().toString()}.pdf`;
-  const res = await apiFetch('/api/v1/documents', {
+  const form = new FormData();
+  const blob = new Blob(['%PDF-1.4 e2e dummy pdf'], { type: 'application/pdf' });
+  form.append('file', blob, name);
+  const res = await fetch(`${BACKEND_BASE}/api/v1/documents/upload`, {
     method: 'POST',
-    token,
-    body: {
-      file_name: name,
-    },
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
   });
   expect(res.status).toBe(201);
-  return (await res.json()).id;
+  return { id: (await res.json()).id, fileName: name };
 }
 
 test.describe('E2E Environment - Documents (M1B-B-SYNC-12)', () => {
@@ -128,7 +138,7 @@ test.describe('E2E Environment - Documents (M1B-B-SYNC-12)', () => {
   });
 
   test('E2E-MOV-UI-03. Creazione documento → visibile in tabella', async ({ page }) => {
-    const documentId = await createDocument(token);
+    const { id: documentId, fileName: documentFileName } = await createDocument(token);
 
     await login(page);
     await page.click('a[href="/documents"], nav a:has-text("Documenti")');
@@ -140,7 +150,7 @@ test.describe('E2E Environment - Documents (M1B-B-SYNC-12)', () => {
   });
 
   test('E2E-MOV-UI-04. Persistenza dopo refresh', async ({ page }) => {
-    const documentId = await createDocument(token);
+    const { id: documentId, fileName: documentFileName } = await createDocument(token);
 
     await login(page);
     await page.click('a[href="/documents"], nav a:has-text("Documenti")');
@@ -163,20 +173,24 @@ test.describe('E2E Environment - Documents (M1B-B-SYNC-12)', () => {
   });
 
   test('E2E-MOV-UI-06. Upload documento tramite API e verifica visibilità in tabella', async ({ page }) => {
-    const documentId = await createDocument(token);
+    const { id: documentId, fileName: documentFileName } = await createDocument(token);
 
     await login(page);
     await page.click('a[href="/documents"], nav a:has-text("Documenti")');
     await page.waitForURL(/.*\/documents/);
 
     await expect(page.locator('text=Cronologia Documenti').first()).toBeVisible({ timeout: 10000 });
-    await expect(page.locator(`text=${documentId}`).first()).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.locator('table tbody tr', { hasText: documentFileName }).first(),
+    ).toBeVisible({ timeout: 10000 });
 
     await page.reload();
     await page.waitForURL(/.*\/documents/);
     await login(page);
     await page.click('a[href="/documents"], nav a:has-text("Documenti")');
     await page.waitForURL(/.*\/documents/);
-    await expect(page.locator(`text=${documentId}`).first()).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.locator('table tbody tr', { hasText: documentFileName }).first(),
+    ).toBeVisible({ timeout: 10000 });
   });
 });

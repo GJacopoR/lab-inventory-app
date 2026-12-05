@@ -8,25 +8,56 @@ from typing import List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, status, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Document
+from app.models import CapabilityEnum, Document, Lot, Movement, Product, Supplier, User
 from app.schemas.document import (
+    CreateLotsRequest,
+    CreateLotsResponse,
+    CreatedLot,
+    CreatedMovement,
+    CreatedProduct,
     DocumentCreate,
     DocumentListItem,
     DocumentResponse,
     DocumentUpdate,
+    LotAlreadyExists,
+    NewProductInput,
     OCRExtractResponse,
+    ReviewResponse,
+    ReviewUpdate,
+    VALID_UNITS,
 )
 
 VALID_DOCUMENT_STATUSES = {"draft", "saved"}
 VALID_MIME_TYPES = {"application/pdf", "image/png", "image/jpeg"}
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
+# Limite ragionevole per il payload della review (circa 1 MB).
+MAX_REVIEW_PAYLOAD_BYTES = 1024 * 1024
+# Campi che il CRUD generico (PATCH /documents/{id}) non deve mai modificare:
+# sono gestiti esclusivamente dagli endpoint OCR/review.
+PROTECTED_DOCUMENT_FIELDS = {
+    "status",
+    "review_version",
+    "reviewed_by",
+    "reviewed_at",
+    "reviewed_header_json",
+    "reviewed_items_json",
+    "raw_text",
+    "ocr_header_json",
+    "ocr_items_json",
+    "ocr_engine",
+    "ocr_processing_ms",
+    "ocr_error",
+    "created_at",
+    "updated_at",
+    "id",
+}
 
 # Margine (secondi) aggiunto al timeout di estrazione per considerare
 # scaduto uno stato "processing" lasciato da un backend interrotto.
@@ -195,8 +226,10 @@ async def run_ocr(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
 
-    # Idempotente: se OCR già completato, restituisce il risultato esistente.
-    if document.status == "ocr_done" and document.ocr_header_json:
+    # Idempotente: se OCR già completato (ocr_done o reviewed), restituisce il
+    # risultato esistente senza rieseguire l'OCR e senza toccare originali,
+    # stato di review né review_version.
+    if document.ocr_header_json is not None:
         return DocumentResponse.model_validate(document)
 
     now = datetime.now(timezone.utc)
@@ -336,6 +369,398 @@ async def get_ocr_result(
     )
 
 
+@router.put("/{document_id}/review", response_model=DocumentResponse, status_code=status.HTTP_200_OK)
+async def save_review(
+    document_id: int,
+    review_in: ReviewUpdate,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentResponse:
+    """Salva la review operatore sul risultato OCR (ottimismo lock su review_version)."""
+    # 1. Carica il documento.
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+
+    # 2. L'OCR deve essere completato prima di poter revisionare.
+    # Lo status puo' essere "ocr_done" o gia' "reviewed":
+    # conta che esistano gli originali OCR.
+    if not document.ocr_header_json:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="OCR non completato per questo documento.",
+        )
+
+    # 3. Validazione strutturale già effettuata da Pydantic (ReviewHeader, ReviewItem,
+    #    con campi extra ammessi e max 500 item).
+
+    # 4. Limite dimensione payload.
+    payload_bytes = len(
+        json.dumps({
+            "header": review_in.header.model_dump(),
+            "items": [item.model_dump() for item in review_in.items],
+        }).encode("utf-8")
+    )
+    if payload_bytes > MAX_REVIEW_PAYLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Payload review troppo grande: {payload_bytes} byte. Limite: {MAX_REVIEW_PAYLOAD_BYTES} byte.",
+        )
+
+    # 5. Update atomico con optimistic lock su review_version.
+    now = datetime.now(timezone.utc)
+    stmt = (
+        update(Document)
+        .where(Document.id == document_id)
+        .where(Document.review_version == review_in.version)
+        .values(
+            reviewed_header_json=json.dumps(review_in.header.model_dump()),
+            reviewed_items_json=json.dumps([item.model_dump() for item in review_in.items]),
+            review_version=Document.review_version + 1,
+            reviewed_by=current_user.id,
+            reviewed_at=now,
+            status="reviewed",
+        )
+        .returning(Document)
+    )
+    result = await db.execute(stmt)
+    await db.commit()
+    updated = result.scalar_one_or_none()
+    if updated is None:
+        # 0 righe aggiornate: versione obsoleta (stale) o gara concorrente.
+        result2 = await db.execute(select(Document).where(Document.id == document_id))
+        doc2 = result2.scalar_one_or_none()
+        if not doc2:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Versione review obsoleta. Versione corrente: {doc2.review_version}",
+        )
+
+    return DocumentResponse.model_validate(updated)
+
+
+@router.get("/{document_id}/review", response_model=ReviewResponse, status_code=status.HTTP_200_OK)
+async def get_review(
+    document_id: int,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> ReviewResponse:
+    """Restituisce la review salvata per un documento."""
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+
+    if not document.reviewed_header_json:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Review non disponibile per questo documento.",
+        )
+
+    return ReviewResponse(
+        header=json.loads(document.reviewed_header_json),
+        items=json.loads(document.reviewed_items_json) if document.reviewed_items_json else [],
+        version=document.review_version,
+        reviewed_at=document.reviewed_at,
+        reviewed_by=document.reviewed_by,
+    )
+
+
+async def _build_create_lots_response(
+    db: AsyncSession, document_id: int
+) -> CreateLotsResponse:
+    """Ricostruisce la risposta create-lots da movimenti esistenti (documento già linked)."""
+    result = await db.execute(
+        select(Movement, Lot, Product)
+        .join(Lot, Movement.lot_id == Lot.id, isouter=True)
+        .join(Product, Lot.product_id == Product.id, isouter=True)
+        .where(Movement.document_id == document_id)
+        .order_by(Movement.id)
+    )
+    rows = result.all()
+    created_lots: list[CreatedLot] = []
+    created_movements: list[CreatedMovement] = []
+    created_products_map: dict[int, CreatedProduct] = {}
+    for idx, (movement, lot, product) in enumerate(rows):
+        created_movements.append(
+            CreatedMovement(
+                lineIndex=idx,
+                movementId=movement.id,
+                type=movement.type,
+                quantity=movement.quantity,
+            )
+        )
+        if lot:
+            created_lots.append(
+                CreatedLot(
+                    lineIndex=idx,
+                    lotId=lot.id,
+                    lotNumber=lot.lot_number,
+                    productId=lot.product_id,
+                    quantity=lot.quantity,
+                    unit=None,
+                )
+            )
+            if product and product.id not in created_products_map:
+                created_products_map[product.id] = CreatedProduct(
+                    lineIndex=idx,
+                    productId=product.id,
+                    name=product.name,
+                )
+    return CreateLotsResponse(
+        documentId=document_id,
+        status="linked",
+        createdProducts=list(created_products_map.values()),
+        createdLots=created_lots,
+        createdMovements=created_movements,
+    )
+
+
+async def _create_lot_with_movement(
+    db: AsyncSession,
+    product_id: int,
+    supplier_id: Optional[int],
+    lot_number: str,
+    quantity: float,
+    unit: str,
+    expiry_date: Optional[datetime],
+    document_id: int,
+) -> tuple[Lot, Movement]:
+    """Crea un lotto e il relativo movimento di carico (IN), in un'unica transazione.
+
+    Solleva LotAlreadyExists se (product_id, lot_number) esiste già.
+    Usa flush (non commit) per permettere il rollback totale del chiamante.
+    """
+    # Verifica lotto duplicato per (prodotto, numero lotto).
+    result = await db.execute(
+        select(Lot).where(
+            Lot.product_id == product_id,
+            Lot.lot_number == lot_number,
+        )
+    )
+    if result.scalar_one_or_none() is not None:
+        raise LotAlreadyExists(lot_number)
+
+    lot = Lot(
+        product_id=product_id,
+        supplier_id=supplier_id,
+        quantity=quantity,
+        expiry_date=expiry_date,
+        lot_number=lot_number,
+    )
+    db.add(lot)
+    await db.flush()  # ottiene lot.id senza committare
+
+    movement = Movement(
+        product_id=product_id,
+        supplier_id=supplier_id,
+        lot_id=lot.id,
+        document_id=document_id,
+        type="IN",
+        quantity=quantity,
+        note=f"Carico da documento {document_id}",
+    )
+    db.add(movement)
+    await db.flush()  # ottiene movement.id
+    return lot, movement
+
+
+@router.post(
+    "/{document_id}/create-lots",
+    response_model=CreateLotsResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_lots(
+    document_id: int,
+    lots_in: CreateLotsRequest,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> CreateLotsResponse:
+    """Crea lotti e movimenti di carico (IN) da un documento revisionato.
+
+    Transazione atomica unica: prodotti nuovi + lotti + movimenti +
+    transizione stato documento reviewed -> linked. Qualsiasi errore
+    provoca rollback totale. L'idempotenza e' garantita dalla
+    transizione atomica reviewed -> linked e da un documento gia'
+    collegato che restituisce 200 con il risultato esistente.
+    """
+    # --- Carica documento ------------------------------------------------
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+
+    # --- Se già collegato, restituisce esistente (idempotente) ---------
+    if document.status == "linked":
+        response_data = await _build_create_lots_response(db, document_id)
+        return JSONResponse(status_code=200, content=response_data.model_dump())
+
+    # --- Deve essere in stato reviewed ----------------------------------
+    if document.status != "reviewed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Documento non revisionato (stato attuale: {document.status})",
+        )
+
+    # --- Validazione business di tutti i item (prima di modificare DB) --
+    validated_items: list[dict] = []
+    for item in lots_in.items:
+        if item.productId is not None and item.newProduct is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Riga {item.lineIndex}: specifica solo uno tra productId e newProduct",
+            )
+        if item.productId is None and item.newProduct is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Riga {item.lineIndex}: specifica productId o newProduct",
+            )
+        if item.quantity is None or item.quantity <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Riga {item.lineIndex}: quantità deve essere positiva",
+            )
+        if item.unit not in VALID_UNITS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Riga {item.lineIndex}: unità non valida '{item.unit}'",
+            )
+        expiry_dt: Optional[datetime] = None
+        if item.expiryDate:
+            try:
+                expiry_dt = datetime.fromisoformat(item.expiryDate)
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Riga {item.lineIndex}: data di scadenza non valida",
+                )
+        lot_number = item.lotNumber or f"LOT-{document_id}-{item.lineIndex}"
+        validated_items.append(
+            {
+                "lineIndex": item.lineIndex,
+                "productId": item.productId,
+                "newProduct": item.newProduct,
+                "lotNumber": lot_number,
+                "quantity": item.quantity,
+                "unit": item.unit,
+                "expiryDate": expiry_dt,
+            }
+        )
+
+    # --- Transizione atomica reviewed -> linked --------------------------
+    now = datetime.now(timezone.utc)
+    stmt = (
+        update(Document)
+        .where(Document.id == document_id)
+        .where(Document.status == "reviewed")
+        .values(status="linked", updated_at=now)
+        .returning(Document)
+    )
+    result = await db.execute(stmt)
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Documento già collegato o non più in stato reviewed",
+        )
+
+    # --- Crea prodotti, lotti e movimenti --------------------------------
+    created_products: list[CreatedProduct] = []
+    created_lots: list[CreatedLot] = []
+    created_movements: list[CreatedMovement] = []
+
+    for item in validated_items:
+        product_id = item["productId"]
+        if product_id is None:
+            np = item["newProduct"]
+            if np.default_supplier_id is not None:
+                result = await db.execute(
+                    select(Supplier).where(Supplier.id == np.default_supplier_id)
+                )
+                if result.scalar_one_or_none() is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"Riga {item['lineIndex']}: fornitore predefinito non esistente",
+                    )
+            product = Product(
+                name=np.name,
+                sku=np.sku,
+                default_unit=np.unit,
+                default_supplier_id=np.default_supplier_id,
+            )
+            db.add(product)
+            await db.flush()
+            product_id = product.id
+            created_products.append(
+                CreatedProduct(lineIndex=item["lineIndex"], productId=product_id, name=np.name)
+            )
+
+        # Valida che il prodotto esista.
+        result = await db.execute(select(Product).where(Product.id == product_id))
+        if result.scalar_one_or_none() is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Riga {item['lineIndex']}: prodotto non esistente",
+            )
+
+        # Valida fornitore comune se fornito.
+        supplier_id = lots_in.supplierId
+        if supplier_id is not None:
+            result = await db.execute(select(Supplier).where(Supplier.id == supplier_id))
+            if result.scalar_one_or_none() is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Fornitore comune non esistente",
+                )
+
+        try:
+            lot, movement = await _create_lot_with_movement(
+                db,
+                product_id,
+                supplier_id,
+                item["lotNumber"],
+                item["quantity"],
+                item["unit"],
+                item["expiryDate"],
+                document_id,
+            )
+        except LotAlreadyExists:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Riga {item['lineIndex']}: lotto già esistente '{item['lotNumber']}'",
+            )
+
+        created_lots.append(
+            CreatedLot(
+                lineIndex=item["lineIndex"],
+                lotId=lot.id,
+                lotNumber=lot.lot_number,
+                productId=product_id,
+                quantity=lot.quantity,
+                unit=item["unit"],
+            )
+        )
+        created_movements.append(
+            CreatedMovement(
+                lineIndex=item["lineIndex"],
+                movementId=movement.id,
+                type=movement.type,
+                quantity=movement.quantity,
+            )
+        )
+
+    await db.commit()
+
+    return CreateLotsResponse(
+        documentId=document_id,
+        status="linked",
+        createdProducts=created_products,
+        createdLots=created_lots,
+        createdMovements=created_movements,
+    )
+
+
 @router.patch("/{document_id}", response_model=DocumentResponse)
 async def update_document(
     document_id: int,
@@ -354,7 +779,10 @@ async def update_document(
     update_data = document_in.model_dump(exclude_unset=True)
     if "status" in update_data and update_data["status"] is not None:
         update_data["status"] = update_data["status"].lower()
+    # I campi protetti non sono modificabili tramite il CRUD generico.
     for field, value in update_data.items():
+        if field in PROTECTED_DOCUMENT_FIELDS:
+            continue
         setattr(document, field, value)
     await db.commit()
     await db.refresh(document)

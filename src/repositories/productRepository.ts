@@ -7,7 +7,7 @@ import apiClient from '../api/client';
 import { db } from './db';
 import type { ProductDto, ProductListItem, ProductFilter } from '../models';
 
-const API_BASE = '/api/v1/products';
+const API_BASE = '/products';
 
 /** Map backend ProductResponse to frontend ProductDto. */
 function mapProduct(data: any): ProductDto {

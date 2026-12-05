@@ -1,0 +1,378 @@
+# Documenti API Contract — OCR e Review (M1B-B-SYNC-14A / 14B)
+
+Questo documento definisce i contratti API per l'OCR e la review dei documenti.
+Si applica al backend FastAPI montato su `/api/v1`.
+
+---
+
+## 1. POST /documents/{id}/ocr
+
+Esegue l'OCR sul file di un documento e persiste il risultato sul record del documento.
+
+### Endpoint
+```
+POST /api/v1/documents/{document_id}/ocr
+```
+
+### Autenticazione
+Richiede capability `canCreate` (ruolo operatore o admin). Restituisce 403 per lettura, 401 se non autenticato.
+
+### Path parameter
+| Parametro | Tipo | Descrizione |
+|-----------|------|-------------|
+| `document_id` | int | ID del documento (esistente, con file caricato) |
+
+### Risposta 200 OK — OCR già completato (idempotente)
+Se il documento ha già un risultato OCR (`ocr_header_json` presente), restituisce il record esistente senza rieseguire l'OCR. Lo stato e la `review_version` non cambiano.
+
+### Risposta 200 OK — OCR eseguito
+Esegue l'OCR sul file archiviato, salva `raw_text`, `ocr_header_json`, `ocr_items_json`, `ocr_engine`, `ocr_processing_ms`, imposta `status = "ocr_done"` e restituisce il record aggiornato.
+
+### Errori
+| Status | Condizione |
+|--------|------------|
+| 404 | Documento non trovato, o file del documento assente sullo storage |
+| 409 | OCR già in corso su questo documento (e non scaduto) |
+| 400 | Percorso file non valido (tentativo path traversal) |
+| 413 | File troppo grande per l'OCR (> 50 MB) |
+| 422 | Servizio OCR ha restituito 400 (file non elaborabile) |
+| 502 | Servizio OCR non raggiungibile o errore interno |
+| 504 | Timeout nell'elaborazione OCR |
+
+Nessuno stack trace, URL interno o corpo grezzo del servizio OCR viene esposto al client.
+
+### Recupero stato "processing" scaduto
+Se il documento è in `status = "processing"` da più di `ocr_extract_timeout_seconds + 30s` (default 60 + 30 = 90s), si considera scaduto (es. backend interrotto durante l'OCR) e l'OCR viene rieseguito.
+
+---
+
+## 2. GET /documents/{id}/ocr/result
+
+Restituisce il risultato OCR salvato per un documento, nello schema del contratto OCR (`docs/ocr-api-contract.md`).
+
+### Endpoint
+```
+GET /api/v1/documents/{document_id}/ocr/result
+```
+
+### Autenticazione
+Richiede capability `canCreate`.
+
+### Risposta 200 OK
+```json
+{
+  "rawText": "DDT-2024-001\nEurofish Napoli S.r.l.\n...",
+  "header": {
+    "documentNumber": "DDT-2024-001",
+    "documentDate": "2024-01-15",
+    "supplierName": "Eurofish Napoli S.r.l.",
+    "supplierConfidence": "high",
+    "supplierNeedsReview": false,
+    "supplierSource": "explicit",
+    "recipientName": null,
+    "recipientConfidence": null,
+    "documentLotCode": null,
+    "documentLotCodeSource": null,
+    "documentLotCodeNeedsReview": false,
+    "notes": null,
+    "needsReview": true
+  },
+  "items": [
+    {
+      "id": "i1",
+      "productName": "Branzino fresco",
+      "quantity": 10.5,
+      "unit": "kg",
+      "lotCode": "LOT-20240115-001",
+      "lotCodeSource": "item",
+      "lotCodeNeedsReview": false,
+      "suggestedLotCode": null,
+      "suggestedLotCodeSource": null,
+      "expiryDate": null,
+      "notes": null,
+      "confidence": "high",
+      "needsReview": false,
+      "reviewReasons": null,
+      "reviewCodes": null,
+      "reviewMessages": null
+    }
+  ],
+  "engine": "paddleocr",
+  "processingTimeMs": 1234
+}
+```
+
+### Errori
+| Status | Condizione |
+|--------|------------|
+| 404 | Documento non trovato, o nessun risultato OCR disponibile |
+
+---
+
+## 3. PUT /documents/{id}/review
+
+Salva la review dell'operatore sul risultato OCR con ottimismo lock su `review_version`.
+
+### Endpoint
+```
+PUT /api/v1/documents/{document_id}/review
+```
+
+### Autenticazione
+Richiede capability `canCreate`.
+
+### Request Body
+```json
+{
+  "header": {
+    "documentNumber": "DDT-2024-001",
+    "documentDate": "2024-01-15",
+    "supplierName": "Eurofish Napoli S.r.l.",
+    "notes": "Consegna urgente",
+    "needsReview": false,
+    "supplierNeedsReview": false,
+    "documentLotCodeNeedsReview": false
+  },
+  "items": [
+    {
+      "productName": "Branzino fresco",
+      "quantity": 10.5,
+      "unit": "kg",
+      "lotCode": "LOT-20240115-001",
+      "expiryDate": "2024-01-22",
+      "notes": "",
+      "confidence": "high",
+      "needsReview": false
+    }
+  ],
+  "version": 0
+}
+```
+
+- `header`: oggetto con campi noti opzionali e tipi controllati. Campi extra ammessi (es. `originalValues`, `isModified` gestiti dal frontend).
+- `items`: lista (max 500) di oggetti. Campi noti: `productName`, `quantity`, `unit`, `lotCode`, `expiryDate`, `notes`, `confidence`, `needsReview`, `lotCodeNeedsReview`, `lotCodeSource`, `suggestedLotCode`, `suggestedLotCodeSource`. Tipi controllati; campi extra ammessi.
+- `version`: versione `review_version` letta dal client (ottimismo lock).
+
+### Validazione strutturale
+- `header` deve essere un oggetto; `items` deve essere una lista.
+- Ogni item deve essere un oggetto con tipi controllati (`quantity` numerico, `confidence` in `high\|medium\|low` se presente).
+- Item non-oggetto o `quantity` non numerica → 422.
+- Più di 500 item → 422.
+- Payload totale > 1 MB → 413.
+
+### Risposta 200 OK
+Record del documento aggiornato con:
+- `review_version` incrementato di 1
+- `status = "reviewed"`
+- `reviewed_by` = ID utente corrente
+- `reviewed_at` = timestamp corrente
+- `reviewed_header_json` / `reviewed_items_json` salvati
+
+### Errori
+| Status | Condizione |
+|--------|------------|
+| 404 | Documento non trovato |
+| 409 | OCR non completato (`ocr_header_json` assente) oppure `version` obsoleta (versione corrente inclusa nel dettaglio) |
+| 403 | Utente senza capability `canCreate` |
+| 422 | Struttura request non valida |
+| 413 | Payload oltre il limite (1 MB) |
+
+### Lock ottimistico
+L'update è atomico:
+```sql
+UPDATE documents
+SET reviewed_header_json = :h, reviewed_items_json = :i,
+    review_version = review_version + 1,
+    reviewed_by = :u, reviewed_at = :now, status = 'reviewed'
+WHERE id = :id AND review_version = :version
+```
+Se 0 righe aggiornate → 409 (versione obsoleta o gara concorrente: una sola richiesta vince).
+
+### Originali OCR
+Le colonne `raw_text` e `ocr_*` **non vengono mai modificate** dalla review.
+
+---
+
+## 4. GET /documents/{id}/review
+
+Restituisce la review salvata per un documento.
+
+### Endpoint
+```
+GET /api/v1/documents/{document_id}/review
+```
+
+### Autenticazione
+Richiede capability `canCreate`.
+
+### Risposta 200 OK
+```json
+{
+  "header": {
+    "documentNumber": "DDT-2024-001",
+    "supplierName": "Eurofish Napoli S.r.l."
+  },
+  "items": [
+    {
+      "productName": "Branzino fresco",
+      "quantity": 10.5,
+      "unit": "kg"
+    }
+  ],
+  "version": 1,
+  "reviewed_at": "2024-01-16T10:30:00Z",
+  "reviewed_by": 42
+}
+```
+
+### Errori
+| Status | Condizione |
+|--------|------------|
+| 404 | Documento non trovato, o nessuna review salvata (`reviewed_header_json` assente) |
+
+---
+
+## 5. PATCH /documents/{id} (CRUD generico)
+
+I seguenti campi sono **protetti** e non modificabili tramite PATCH generico (gestiti esclusivamente dagli endpoint OCR/review):
+
+`status`, `review_version`, `reviewed_by`, `reviewed_at`, `reviewed_header_json`, `reviewed_items_json`, `raw_text`, `ocr_header_json`, `ocr_items_json`, `ocr_engine`, `ocr_processing_ms`, `ocr_error`, `created_at`, `updated_at`, `id`.
+
+Tentativi di scriverli vengono ignorati.
+
+---
+
+## 6. POST /documents/{id}/create-lots
+
+Crea lotti e movimenti di carico (IN) da un documento revisionato, in una
+transazione atomica unica.
+
+### Endpoint
+```
+POST /api/v1/documents/{document_id}/create-lots
+```
+
+### Autenticazione
+Richiede capability `canCreate` (ruolo operatore o admin). Restituisce 403 per
+lettura, 401 se non autenticato.
+
+### Path parameter
+| Parametro | Tipo | Descrizione |
+|-----------|------|-------------|
+| `document_id` | int | ID del documento (deve essere in stato `reviewed`) |
+
+### Request Body
+```json
+{
+  "supplierId": 1,
+  "items": [
+    {
+      "lineIndex": 0,
+      "productId": 42,
+      "lotNumber": "LOT-20240115-001",
+      "quantity": 10.5,
+      "unit": "kg",
+      "expiryDate": "2024-06-30"
+    },
+    {
+      "lineIndex": 1,
+      "newProduct": {
+        "name": "Branzino fresco",
+        "unit": "kg",
+        "sku": "BNZ-001",
+        "defaultSupplierId": 1
+      },
+      "lotNumber": "LOT-20240115-002",
+      "quantity": 5,
+      "unit": "kg"
+    }
+  ]
+}
+```
+
+- `supplierId` (opzionale): fornitore comune applicato a tutti i lotti.
+- `items`: lista (max 500) di righe. Per ogni riga specifica **o** `productId`
+  (prodotto esistente) **o** `newProduct` (prodotto da creare ex-novo), mai entrambi.
+- `lotNumber`: se omesso, viene generato automaticamente come
+  `LOT-{document_id}-{lineIndex}`.
+- `quantity`: deve essere > 0.
+- `unit`: deve essere tra `kg`, `g`, `l`, `ml`, `pz`.
+- `expiryDate`: opzionale, formato ISO (YYYY-MM-DD).
+
+### Validazione di business
+| Regola | Errore |
+|--------|--------|
+| `quantity <= 0` | 422 con `lineIndex` |
+| `unit` non in `kg/g/l/ml/pz` | 422 con `lineIndex` |
+| `expiryDate` non parsabile | 422 con `lineIndex` |
+| `lotNumber` già esistente per quel prodotto | 409 con `lineIndex` |
+| più di 500 item | 422 |
+| `productId` + `newProduct` entrambi presenti | 422 con `lineIndex` |
+| nessuno dei due presenti | 422 con `lineIndex` |
+
+### Risposta 201 Created
+```json
+{
+  "documentId": 7,
+  "status": "linked",
+  "createdProducts": [
+    { "lineIndex": 1, "productId": 100, "name": "Branzino fresco" }
+  ],
+  "createdLots": [
+    { "lineIndex": 0, "lotId": 5, "lotNumber": "LOT-20240115-001", "productId": 42, "quantity": 10.5, "unit": "kg" },
+    { "lineIndex": 1, "lotId": 6, "lotNumber": "LOT-20240115-002", "productId": 100, "quantity": 5, "unit": "kg" }
+  ],
+  "createdMovements": [
+    { "lineIndex": 0, "movementId": 20, "type": "IN", "quantity": 10.5 },
+    { "lineIndex": 1, "movementId": 21, "type": "IN", "quantity": 5 }
+  ]
+}
+```
+
+### Errori
+| Status | Condizione |
+|--------|------------|
+| 404 | Documento non trovato |
+| 409 | Documento non in stato `reviewed` (es. `draft`, `saved`, `ocr_done`) |
+| 409 | Transizione `reviewed` → `linked` persa in gara concorrente (una richiesta vince) |
+| 403 | Utente senza capability `canCreate` |
+| 422 | Struttura/regole di business non valide (con `lineIndex`) |
+| 413 | Payload oltre 1 MB |
+
+### Idempotenza
+- Un documento già `linked` restituisce **200** con i lotti/movimenti già
+  creati (recuperati dai movimenti con `document_id`), senza creare doppioni.
+- Due richieste simultanee sullo stesso documento `reviewed`: una crea i
+  lotti (201), l'altra riceve 409 (transizione `reviewed` → `linked` persa
+  in gara concorrente) senza creare doppioni.
+
+### Rischio residuo — unicità lotto
+Non esiste un vincolo di unicità DB su `(product_id, lot_number)` della
+tabella `lots`. Il controllo è applicativo: due documenti diversi elaborati
+in parallelo con lo stesso `(product_id, lot_number)` potrebbero creare
+entrambi il lotto (race condition tra il SELECT di verifica e l'INSERT).
+Mitigazione: l'operatore deve assicurarsi che i numeri lotto siano univoci
+per prodotto (es. includendo il numero documento).
+
+### Lock ottimistico
+La transizione `reviewed` → `linked` è atomica:
+```sql
+UPDATE documents
+SET status = 'linked', updated_at = now()
+WHERE id = :id AND status = 'reviewed'
+```
+Due richieste simultanee sullo stesso documento: una crea i lotti (201),
+l'altra riceve 409 senza creare doppioni.
+
+### Originali OCR e review
+Le colonne `raw_text`, `ocr_*`, `reviewed_*`, `review_version` non vengono
+modificate da questo endpoint.
+
+---
+
+## 7. Configurazione backend
+| Variabile | Default | Descrizione |
+|-----------|---------|-------------|
+| `OCR_SERVICE_URL` | `http://127.0.0.1:8008` | URL del servizio OCR (estrazione e readiness) |
+| `OCR_EXTRACT_TIMEOUT_SECONDS` | `60` | Timeout richiesta OCR (secondi) |
+| `OCR_TIMEOUT_SECONDS` | `5.0` | Timeout readiness check `/ready` (secondi) |

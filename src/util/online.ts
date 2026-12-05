@@ -1,0 +1,17 @@
+/** Rileva se il browser è attualmente offline. */
+export function isOffline(): boolean {
+  return typeof navigator !== 'undefined' && !navigator.onLine;
+}
+
+/** Converte un errore API in un messaggio utente chiaro, senza esporre dettagli interni. */
+export function apiErrorMessage(error: any, fallback: string): string {
+  if (!error) return fallback;
+  const status = error?.response?.status;
+  const detail = error?.response?.data?.detail;
+  if (status === 422) return detail ? `Dati non validi: ${String(detail)}` : fallback;
+  if (status === 502) return 'Servizio temporaneamente non disponibile. Riprova più tardi.';
+  if (status === 504) return 'Il server ha impiegato troppo tempo. Riprova più tardi.';
+  if (status === 500) return 'Errore del server. Riprova più tardi.';
+  if (detail && typeof detail === 'string' && detail.length < 200) return detail;
+  return fallback;
+}

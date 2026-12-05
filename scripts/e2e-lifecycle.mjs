@@ -20,6 +20,8 @@
  *   e2e:restart:frontend  riavvia solo Vite (se tracciato)
  *   e2e:stop        ferma solo i processi tracciati
  *   e2e:test        avvia stack, verifica salute, esegue Playwright (lascia stack attivo)
+ *   e2e:backend:foreground  backend diagnostico in primo piano su 8011 (stesso ambiente,
+ *                   output ereditato, non tracciato in state.json)
  */
 
 import { spawn, execSync } from 'child_process';
@@ -242,17 +244,13 @@ async function ensureMigrations(env) {
   }
 }
 
-async function startBackend(env) {
-  const existing = findProcessOnPort(E2E_BACKEND_PORT);
-  if (existing) {
-    const health = await httpGet(`http://127.0.0.1:${E2E_BACKEND_PORT}/health`, 3000);
-    if (health.ok) {
-      log(`Backend E2E già in esecuzione su porta ${E2E_BACKEND_PORT} (${existing.command} PID ${existing.pid}).`);
-      return { pid: Number(existing.pid), external: true };
-    }
-    log(`Porta ${E2E_BACKEND_PORT} occupata da ${existing.command} PID ${existing.pid} ma /health non risponde.`);
-  }
-
+/**
+ * Ambiente del processo uvicorn E2E (condiviso da startBackend e
+ * backend:foreground). Contiene segreti: non va mai stampato.
+ * Guardia: solo DB E2E (porta 55433, database inventory_e2e).
+ */
+function buildBackendSpawnEnv(env, port) {
+  if (!env) die('.env.e2e non trovato. Esegui prima: npm run e2e:env:up');
   const dbHost = env.E2E_DB_HOST || '127.0.0.1';
   const dbPort = env.E2E_DB_PORT || E2E_DB_PORT;
   const dbUser = env.E2E_DB_USER || 'postgres';
@@ -263,8 +261,69 @@ async function startBackend(env) {
   if (!dbPassword || !jwtSecret) {
     die('.env.e2e manca E2E_DB_PASSWORD o E2E_JWT_SECRET.');
   }
+  if (String(dbPort) !== String(E2E_DB_PORT) || dbName !== 'inventory_e2e') {
+    die(`Guardia DB: il backend E2E richiede porta ${E2E_DB_PORT} e database inventory_e2e.`);
+  }
 
   const databaseUrl = `postgresql+asyncpg://${dbUser}:${dbPassword}@${dbHost}:${dbPort}/${dbName}`;
+  return {
+    ...process.env,
+    DATABASE_URL: databaseUrl,
+    JWT_SECRET: jwtSecret,
+    APP_HOST: '127.0.0.1',
+    APP_PORT: String(port),
+    ENVIRONMENT: 'test',
+    CORS_ORIGINS: JSON.stringify([`http://localhost:${E2E_FRONTEND_PORT}`]),
+    OCR_SERVICE_URL: process.env.E2E_OCR_SERVICE_URL ?? 'http://127.0.0.1:8008',
+  };
+}
+
+/**
+ * Backend E2E diagnostico in primo piano (porta 8011 di default):
+ * stesso interprete, app, DB e OCR di startBackend, stdout/stderr ereditati,
+ * nessun file scritto, nessuna modifica a .e2e/state.json né al backend su 8010.
+ */
+function cmdBackendForeground(env) {
+  return async () => {
+    const port = Number(process.env.E2E_FOREGROUND_PORT || 8011);
+    if (port === E2E_BACKEND_PORT || port === 8009) {
+      die(`Porta ${port} riservata: usa una porta diagnostica dedicata (default 8011).`);
+    }
+    const existing = findProcessOnPort(port);
+    if (existing) die(`Porta ${port} già occupata da ${existing.command} PID ${existing.pid}.`);
+
+    log(`Backend diagnostico in primo piano su porta ${port} (Ctrl+C per fermare)...`);
+    const child = spawn(
+      '.venv/bin/uvicorn',
+      ['app.main:app', '--host', '127.0.0.1', '--port', String(port)],
+      { cwd: BACKEND_DIR, env: buildBackendSpawnEnv(env, port), stdio: 'inherit' }
+    );
+    log(`PID backend diagnostico: ${child.pid}`);
+    const forward = (sig) => () => child.kill(sig);
+    process.on('SIGINT', forward('SIGINT'));
+    process.on('SIGTERM', forward('SIGTERM'));
+    child.on('exit', (code, signal) => {
+      log(`Backend diagnostico terminato (code=${code}, signal=${signal}).`);
+      process.exit(code ?? 0);
+    });
+  };
+}
+
+async function startBackend(env) {
+  // Log del backend su file (troncato a ogni start) per diagnostica E2E.
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const logPath = path.join(STATE_DIR, 'backend.log');
+  const logStream = fs.createWriteStream(logPath, { flags: 'w' });
+
+  const existing = findProcessOnPort(E2E_BACKEND_PORT);
+  if (existing) {
+    const health = await httpGet(`http://127.0.0.1:${E2E_BACKEND_PORT}/health`, 3000);
+    if (health.ok) {
+      log(`Backend E2E già in esecuzione su porta ${E2E_BACKEND_PORT} (${existing.command} PID ${existing.pid}).`);
+      return { pid: Number(existing.pid), external: true };
+    }
+    log(`Porta ${E2E_BACKEND_PORT} occupata da ${existing.command} PID ${existing.pid} ma /health non risponde.`);
+  }
 
   log(`Avvio backend FastAPI su porta ${E2E_BACKEND_PORT}...`);
   const backend = spawn(
@@ -272,16 +331,7 @@ async function startBackend(env) {
     ['app.main:app', '--host', '127.0.0.1', '--port', String(E2E_BACKEND_PORT)],
     {
       cwd: BACKEND_DIR,
-      env: {
-        ...process.env,
-        DATABASE_URL: databaseUrl,
-        JWT_SECRET: jwtSecret,
-        APP_HOST: '127.0.0.1',
-        APP_PORT: String(E2E_BACKEND_PORT),
-        ENVIRONMENT: 'test',
-        CORS_ORIGINS: JSON.stringify([`http://localhost:${E2E_FRONTEND_PORT}`]),
-        OCR_SERVICE_URL: process.env.E2E_OCR_SERVICE_URL ?? 'http://127.0.0.1:8008',
-      },
+      env: buildBackendSpawnEnv(env, E2E_BACKEND_PORT),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     }
@@ -291,11 +341,17 @@ async function startBackend(env) {
 
   backend.stdout?.on('data', (d) => {
     const t = d.toString().trim();
-    if (t) log(`[backend] ${t}`);
+    if (t) {
+      log(`[backend] ${t}`);
+      logStream.write(t + '\n');
+    }
   });
   backend.stderr?.on('data', (d) => {
     const t = d.toString().trim();
-    if (t) console.error(`[backend ERR] ${t}`);
+    if (t) {
+      console.error(`[backend ERR] ${t}`);
+      logStream.write(t + '\n');
+    }
   });
 
   log(`Attesa readiness backend (health check su porta ${E2E_BACKEND_PORT})...`);
@@ -909,7 +965,10 @@ switch (command) {
   case 'migrate':
     cmdMigrateBackend(env)().catch((err) => die(err.message || String(err)));
     break;
+  case 'backend:foreground':
+    cmdBackendForeground(env)().catch((err) => die(err.message || String(err)));
+    break;
   default:
-    console.log('Uso: node scripts/e2e-lifecycle.mjs <start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]>');
+    console.log('Uso: node scripts/e2e-lifecycle.mjs <start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]|backend:foreground>');
     process.exit(1);
 }

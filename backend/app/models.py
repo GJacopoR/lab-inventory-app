@@ -262,5 +262,19 @@ class Document(Base):
     ocr_processing_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     ocr_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    # Review fields (populated by PUT /documents/{id}/review)
+    # Original OCR values (ocr_* columns and raw_text) are never modified by review.
+    reviewed_header_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    reviewed_items_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    review_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
+    reviewed_by: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
     movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="document")
+
+    @property
+    def has_review(self) -> bool:
+        return self.reviewed_header_json is not None
 
