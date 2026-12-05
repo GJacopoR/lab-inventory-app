@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   frontend:
-    name: frontend (tsc, vitest, build, verify:pwa)
+    name: frontend (tsc, vitest, build, verify:pwa, script)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -36,3 +36,7 @@ jobs:
         run: npm run build
       - name: Verify PWA
         run: npm run verify:pwa
+      - name: Script tests (node:test)
+        run: npm run test:scripts
+      - name: No tracked env files
+        run: npm run check:secrets-tracked
