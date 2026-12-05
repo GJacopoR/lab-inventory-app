@@ -9,6 +9,8 @@ export const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
     uploaded: 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300',
     processed: 'bg-accent-50 text-accent-700 dark:bg-accent-900/30 dark:text-accent-300',
     saved: 'bg-accent-100 text-accent-800 dark:bg-accent-800/50 dark:text-accent-200',
+    ocr_done: 'bg-primary-100 text-primary-800 dark:bg-primary-800/30 dark:text-primary-100',
+    reviewed: 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-200',
     linked: 'bg-accent-200 text-accent-900 dark:bg-accent-700/50 dark:text-accent-100',
     error: 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300',
   };
@@ -17,6 +19,8 @@ export const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
     uploaded: 'Caricato',
     processed: 'Elaborato',
     saved: 'Salvato',
+    ocr_done: 'OCR completato',
+    reviewed: 'Revisionato',
     linked: 'Collegato',
     error: 'Errore',
   };
