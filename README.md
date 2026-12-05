@@ -25,7 +25,7 @@ npm run dev          # Start dev server at http://localhost:5173
 | `npm run test:e2e:ocr:journey` | Explicit serial workflow |
 | `npm run test:e2e:ocr:isolated` | Parallel isolated tests (mocked OCR) |
 | `npm run test:e2e:ocr:all` | Both suites |
-| `npm run test:e2e:e2e` | Isolated E2E suite (Auth & Catalog) against external stack |
+| `npm run test:e2e:e2e` | Full `chromium-e2e` project (8 specs, 43 tests) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
 | `npm run e2e:start` | Start isolated E2E stack (PostgreSQL 55433 + Backend 8010 + Frontend 5174) |
 | `npm run e2e:status` | Show E2E stack status and health checks |
 | `npm run e2e:restart` | Restart entire E2E stack |
@@ -33,7 +33,7 @@ npm run dev          # Start dev server at http://localhost:5173
 | `npm run e2e:restart:frontend` | Restart only E2E frontend (Vite on 5174) |
 | `npm run e2e:stop` | Stop only tracked E2E processes |
 | `npm run e2e:backend:foreground` | Diagnostic E2E backend in foreground on 8011 (same env/DB as 8010, output on the terminal, not tracked; stop with Ctrl+C). Point spec API calls at it with `E2E_BACKEND_URL=http://localhost:8011` |
-| `npm run e2e:test` | Start stack, verify health, run Playwright E2E (stack stays up) |
+| `npm run e2e:test` | Start stack, verify health, run the full `chromium-e2e` project with `playwright.e2e.config.ts` (stack stays up) |
 | `npm run e2e:env:up` | Create isolated E2E environment (`.env.e2e`, DB, user) |
 | `npm run e2e:serve` | Legacy: start E2E stack without PID tracking |
 
@@ -67,7 +67,7 @@ npm run typecheck        # TypeScript check
 npm run test             # Unit tests (Vitest)
 npm run test:e2e:ocr     # E2E tests for Documents/OCR workflow (Playwright)
 npm run verify:pwa       # Static PWA verification
-npm run quality          # Run all: typecheck + test + verify:pwa
+npm run quality          # Run all: typecheck + test + build + verify:pwa
 ```
 
 ## Build & Deploy
@@ -75,8 +75,10 @@ npm run quality          # Run all: typecheck + test + verify:pwa
 ```bash
 npm run build      # Build to /dist
 GITHUB_PAGES=true npm run build  # Build with /lab-inventory-app/ base path
-npm run deploy     # Deploy to GitHub Pages (gh-pages branch)
+npm run deploy     # Deploy to GitHub Pages (gh-pages branch) — DISABLED, see below
 ```
+
+> **GitHub Pages deploy is disabled** (audit decision Q9, 2026-12-05): the app needs the FastAPI backend, so the static Pages build cannot log in. `.github/workflows/deploy.yml` only runs on manual dispatch. CI (`.github/workflows/ci.yml`) runs typecheck, vitest, build and verify:pwa on PRs and pushes to `dev`/`main`.
 
 ## Features
 

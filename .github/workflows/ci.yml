@@ -1,0 +1,38 @@
+name: CI
+
+# Verifica minima del frontend (PR-1, audit M1B). Il job backend (pytest con
+# PostgreSQL) arriverà dopo l'isolamento del DB di test (A04).
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: frontend (tsc, vitest, build, verify:pwa)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit test (vitest)
+        run: npm run test
+      - name: Build
+        run: npm run build
+      - name: Verify PWA
+        run: npm run verify:pwa

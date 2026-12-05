@@ -1,8 +1,10 @@
-name: Deploy to GitHub Pages
+name: Deploy to GitHub Pages (disattivato)
 
+# Deploy su GitHub Pages DISATTIVATO (decisione Q9, audit M1B 2026-12-05):
+# l'app richiede il backend FastAPI e su Pages il login non funziona.
+# Il workflow resta per lo storico ed è avviabile solo a mano.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   deploy:
