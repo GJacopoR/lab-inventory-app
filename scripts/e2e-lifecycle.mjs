@@ -537,9 +537,21 @@ async function bringUp({ cold = false } = {}) {
   const backendResult = await startBackend(env);
   const frontendResult = await startFrontend(env);
 
+  // Se il servizio era già attivo ed era stato avviato da noi (PID tracciato ancora vivo),
+  // conserva il tracking: non va declassato a "esterno".
+  const prev = readState();
+  const entry = (name, result, port) => {
+    const p = prev[name];
+    if (result.external && p && !p.external && isProcessAlive(p.pid)) {
+      log(`${name} già tracciato (PID ${p.pid}): tracking conservato.`);
+      return { ...p, port };
+    }
+    return { pid: result.pid, external: !!result.external, port };
+  };
+
   const state = {
-    backend: { pid: backendResult.pid, external: !!backendResult.external, port: E2E_BACKEND_PORT },
-    frontend: { pid: frontendResult.pid, external: !!frontendResult.external, port: E2E_FRONTEND_PORT },
+    backend: entry('backend', backendResult, E2E_BACKEND_PORT),
+    frontend: entry('frontend', frontendResult, E2E_FRONTEND_PORT),
     startedAt: new Date().toISOString(),
     ports: { db: E2E_DB_PORT, backend: E2E_BACKEND_PORT, frontend: E2E_FRONTEND_PORT },
     logs: { dir: path.relative(ROOT, LOG_DIR) },
@@ -648,16 +660,17 @@ function cmdStop() {
     const state = readState();
     const results = [];
 
-    if (state.backend) {
-      const ok = await killProcessGracefully(state.backend.pid, 'Backend');
-      results.push(`backend: ${ok ? 'fermo' : 'errore'}`);
-      delete state.backend;
-    }
-
-    if (state.frontend) {
-      const ok = await killProcessGracefully(state.frontend.pid, 'Frontend');
-      results.push(`frontend: ${ok ? 'fermo' : 'errore'}`);
-      delete state.frontend;
+    // Solo i processi avviati dal lifecycle: quelli "esterni" non vengono mai terminati.
+    for (const [name, label] of [['backend', 'Backend'], ['frontend', 'Frontend']]) {
+      const entry = state[name];
+      if (!entry) continue;
+      if (entry.external) {
+        results.push(`${name}: esterno (PID ${entry.pid}), NON terminato; usa e2e:adopt:${name}:confirm se è da gestire`);
+        continue;
+      }
+      const ok = await killProcessGracefully(entry.pid, label);
+      results.push(`${name}: ${ok ? 'fermo' : 'errore'}`);
+      delete state[name];
     }
 
     state.stoppedAt = new Date().toISOString();
