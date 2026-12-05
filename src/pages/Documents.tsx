@@ -16,6 +16,7 @@ import { NumberStepper } from '../components/ui/NumberStepper';
 import { ReviewHeader } from '../components/ui/ReviewHeader';
 import { OCRReviewItems } from '../components/ui/OCRReviewItems';
 import { ConfidenceBadge, NeedsReviewBadge } from '../components/ui/ConfidenceBadge';
+import { DocumentReviewPanel } from '../components/ui/DocumentReviewPanel';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
 import { useOCRReview } from '../hooks/useOCRReview';
@@ -507,6 +508,11 @@ const [uploadedDocument, setUploadedDocument] = useState<DocumentListItem | null
               </div>
             )}
           </div>
+        )}
+
+        {/* Nuovo flusso OCR → Review → Create Lots (documenti caricati sul backend) */}
+        {uploadedDocument && (
+          <DocumentReviewPanel documentId={uploadedDocument.id} />
         )}
 
         {/* Lettura user notice */}

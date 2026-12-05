@@ -32,6 +32,7 @@ npm run dev          # Start dev server at http://localhost:5173
 | `npm run e2e:restart:backend` | Restart only E2E backend (uvicorn on 8010) |
 | `npm run e2e:restart:frontend` | Restart only E2E frontend (Vite on 5174) |
 | `npm run e2e:stop` | Stop only tracked E2E processes |
+| `npm run e2e:backend:foreground` | Diagnostic E2E backend in foreground on 8011 (same env/DB as 8010, output on the terminal, not tracked; stop with Ctrl+C). Point spec API calls at it with `E2E_BACKEND_URL=http://localhost:8011` |
 | `npm run e2e:test` | Start stack, verify health, run Playwright E2E (stack stays up) |
 | `npm run e2e:env:up` | Create isolated E2E environment (`.env.e2e`, DB, user) |
 | `npm run e2e:serve` | Legacy: start E2E stack without PID tracking |

@@ -44,8 +44,8 @@ L’agente è responsabile del ciclo di vita dell’ambiente E2E locale.
 
 Può:
 - avviare, verificare, riavviare e fermare lo stack E2E tramite `scripts/e2e-lifecycle.mjs`;
-- usare solo le porte E2E dedicate (PostgreSQL 55433, Backend 8010, Frontend 5174);
-- terminare esclusivamente i processi figli che ha avviato (tracciati in `.e2e/state.json`);
+- usare solo le porte E2E dedicate (PostgreSQL 55433, Backend 8010, Frontend 5174; 8011 solo per il backend diagnostico `e2e:backend:foreground`);
+- terminare esclusivamente i processi figli che ha avviato (tracciati in `.e2e/state.json`, oppure il PID del backend diagnostico 8011 avviato nella sessione);
 - usare `child.kill('SIGTERM')` dal gestore di processo E2E.
 
 Non può:
@@ -66,6 +66,7 @@ Non può:
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
 | `npm run e2e:test` | Avvia stack, verifica salute, esegue Playwright E2E |
+| `npm run e2e:backend:foreground` | Backend diagnostico in primo piano su 8011 (stesso ambiente e DB del backend 8010, output sul terminale, nessun file, non tracciato). Lo spec `documents-create-lots` lo usa con `E2E_BACKEND_URL=http://localhost:8011` |
 | `npm run test:e2e:e2e` | Esegue Playwright E2E contro stack esterno |
 
 ## Mobile vs Desktop Behavior
