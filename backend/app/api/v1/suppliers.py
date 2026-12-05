@@ -31,7 +31,7 @@ async def list_suppliers(
     stmt = select(Supplier)
     if search:
         stmt = stmt.where(Supplier.name.ilike(f"%{search}%"))
-    stmt = stmt.offset(skip).limit(limit)
+    stmt = stmt.order_by(Supplier.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     suppliers = result.scalars().all()
     return [SupplierListItem.model_validate(s) for s in suppliers]

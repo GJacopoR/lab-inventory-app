@@ -22,10 +22,17 @@ AsyncSessionLocal = async_sessionmaker(
 
 
 async def get_db() -> AsyncSession:
-    """FastAPI dependency for database session."""
+    """FastAPI dependency for database session.
+
+    Su qualunque eccezione dell'endpoint (incluso IntegrityError al commit) la transazione
+    viene annullata esplicitamente prima di chiudere la sessione.
+    """
     async with AsyncSessionLocal() as session:
         try:
             yield session
+        except Exception:
+            await session.rollback()
+            raise
         finally:
             await session.close()
 
@@ -38,13 +45,6 @@ async def get_db_context() -> AsyncSession:
             yield session
         finally:
             await session.close()
-
-
-async def init_db() -> None:
-    """Initialize database (create tables). Used for testing without Alembic."""
-    from app.models import Base  # noqa: F401
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
 
 
 async def close_db() -> None:

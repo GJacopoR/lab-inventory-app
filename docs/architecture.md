@@ -166,6 +166,8 @@ Client UI  →  Repository (lotRepository)
 
 Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic migration: `004_lots`.
 
+**Stock integrity (PR-4).** The derived stock is the movement ledger (IN − OUT per product/lot, `GET /movements/stock`); `Lot.quantity` is not part of it. Outbound movements beyond the stock of the same (product, lot) row, and PATCH/DELETE that would make a row negative, are rejected with 409 `insufficient_stock`, serialized with row locks (`SELECT ... FOR UPDATE`). Full rules and error format: `docs/documents-api-contract.md` §7.
+
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 
 La pagina `MigrationPage` (rotta `/migration`, visibile solo agli `admin` tramite `canAccessSettings`) migra i fornitori e i prodotti dalla cache locale IndexedDB al backend PostgreSQL.
