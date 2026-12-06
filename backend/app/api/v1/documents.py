@@ -35,6 +35,13 @@ from app.schemas.document import (
 )
 
 VALID_DOCUMENT_STATUSES = {"draft", "saved"}
+# Stati in cui la review è modificabile (D04): dopo "linked" i lotti sono già stati creati,
+# durante "processing" l'OCR è in corso.
+REVIEWABLE_DOCUMENT_STATUSES = ("ocr_done", "reviewed")
+REVIEW_BLOCKED_MESSAGES = {
+    "linked": "Review non modificabile: i lotti di questo documento sono già stati creati.",
+    "processing": "Review non modificabile: elaborazione OCR in corso per questo documento.",
+}
 VALID_MIME_TYPES = {"application/pdf", "image/png", "image/jpeg"}
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 # Limite ragionevole per il payload della review (circa 1 MB).
@@ -83,7 +90,7 @@ async def list_documents(
     search: Optional[str] = Query(None, description="Cerca per nome file"),
 ) -> List[DocumentListItem]:
     """List documents with optional search, pagination."""
-    stmt = select(Document)
+    stmt = select(Document).order_by(Document.id)
     if search:
         stmt = stmt.where(Document.file_name.ilike(f"%{search}%"))
     stmt = stmt.offset(skip).limit(limit)
@@ -383,7 +390,12 @@ async def save_review(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
 
-    # 2. L'OCR deve essere completato prima di poter revisionare.
+    # 2. Stato: dopo "linked" (lotti creati) o durante "processing" la review è bloccata,
+    # così un documento già caricato non può tornare "reviewed" ed essere ricaricato (D04).
+    if document.status in REVIEW_BLOCKED_MESSAGES:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=REVIEW_BLOCKED_MESSAGES[document.status])
+
+    # L'OCR deve essere completato prima di poter revisionare.
     # Lo status puo' essere "ocr_done" o gia' "reviewed":
     # conta che esistano gli originali OCR.
     if not document.ocr_header_json:
@@ -408,12 +420,14 @@ async def save_review(
             detail=f"Payload review troppo grande: {payload_bytes} byte. Limite: {MAX_REVIEW_PAYLOAD_BYTES} byte.",
         )
 
-    # 5. Update atomico con optimistic lock su review_version.
+    # 5. Update atomico con optimistic lock su review_version. La condizione sullo stato
+    # chiude anche la gara con una create-lots concorrente (reviewed -> linked).
     now = datetime.now(timezone.utc)
     stmt = (
         update(Document)
         .where(Document.id == document_id)
         .where(Document.review_version == review_in.version)
+        .where(Document.status.in_(REVIEWABLE_DOCUMENT_STATUSES))
         .values(
             reviewed_header_json=json.dumps(review_in.header.model_dump()),
             reviewed_items_json=json.dumps([item.model_dump() for item in review_in.items]),
@@ -433,6 +447,8 @@ async def save_review(
         doc2 = result2.scalar_one_or_none()
         if not doc2:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+        if doc2.status in REVIEW_BLOCKED_MESSAGES:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=REVIEW_BLOCKED_MESSAGES[doc2.status])
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Versione review obsoleta. Versione corrente: {doc2.review_version}",

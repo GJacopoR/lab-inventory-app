@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Movement, Product, Supplier, Lot
+from app.models import CapabilityEnum, Document, Movement, Product, Supplier, Lot
 from app.schemas.movement import (
     MovementCreate,
     MovementListItem,
@@ -19,6 +19,102 @@ from app.schemas.movement import (
 )
 
 VALID_MOVEMENT_TYPES = {"IN", "OUT"}
+
+# Tolleranza per il confronto tra Float: le quantità sono arrotondate a 6 decimali.
+STOCK_DECIMALS = 6
+
+
+def _stock_quantity_expr():
+    """Giacenza derivata: somma IN meno somma OUT (stessa logica di GET /movements/stock)."""
+    return func.coalesce(
+        func.sum(case((Movement.type == "IN", Movement.quantity), else_=0.0))
+        - func.sum(case((Movement.type == "OUT", Movement.quantity), else_=0.0)),
+        0.0,
+    )
+
+
+async def _bucket_stock(db: AsyncSession, product_id: int, lot_id: Optional[int]) -> float:
+    """Giacenza della coppia (prodotto, lotto), come una riga di GET /movements/stock.
+
+    Un movimento senza lotto appartiene alla riga (prodotto, lotto nullo): la giacenza
+    caricata su un lotto non è disponibile per uno scarico senza lotto, altrimenti la
+    riga senza lotto di /movements/stock diventerebbe negativa.
+    """
+    stmt = select(_stock_quantity_expr()).where(Movement.product_id == product_id)
+    stmt = stmt.where(Movement.lot_id.is_(None) if lot_id is None else Movement.lot_id == lot_id)
+    result = await db.execute(stmt)
+    return float(result.scalar_one() or 0.0)
+
+
+async def _lock_stock_buckets(db: AsyncSession, buckets) -> None:
+    """Serializza le operazioni che riducono la giacenza (SELECT ... FOR UPDATE).
+
+    Ordine fisso (prodotti per id, poi lotti per id) per evitare deadlock: il lock sul
+    prodotto copre anche i movimenti senza lotto, quello sul lotto i movimenti del lotto.
+    Il lock resta fino al commit/rollback della transazione corrente.
+    """
+    product_ids = sorted({b[0] for b in buckets if b[0] is not None})
+    lot_ids = sorted({b[1] for b in buckets if b[1] is not None})
+    if product_ids:
+        await db.execute(
+            select(Product.id).where(Product.id.in_(product_ids)).order_by(Product.id).with_for_update()
+        )
+    if lot_ids:
+        await db.execute(select(Lot.id).where(Lot.id.in_(lot_ids)).order_by(Lot.id).with_for_update())
+
+
+def _insufficient_stock(message: str, available: float, requested: float) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "code": "insufficient_stock",
+            "message": message,
+            "available": round(available, STOCK_DECIMALS),
+            "requested": round(requested, STOCK_DECIMALS),
+        },
+    )
+
+
+def _signed(type_value: str, quantity: float) -> float:
+    return quantity if type_value == "IN" else -quantity
+
+
+async def _ensure_no_negative_stock(db: AsyncSession, old: Optional[tuple], new: Optional[tuple], action: str) -> None:
+    """Verifica che una modifica/cancellazione non porti sotto zero nessuna riga di giacenza.
+
+    old/new: (product_id, lot_id, type, quantity) del movimento prima e dopo
+    (new=None per la cancellazione). Calcolo aritmetico sulla giacenza attuale, senza
+    scrivere: in caso di rifiuto non c'è nulla da annullare.
+    """
+    buckets = {(m[0], m[1]) for m in (old, new) if m is not None}
+    await _lock_stock_buckets(db, buckets)
+    for bucket in sorted(buckets, key=lambda b: (b[0], b[1] if b[1] is not None else -1)):
+        before = await _bucket_stock(db, bucket[0], bucket[1])
+        after = before
+        if old is not None and (old[0], old[1]) == bucket:
+            after -= _signed(old[2], old[3])
+        if new is not None and (new[0], new[1]) == bucket:
+            after += _signed(new[2], new[3])
+        if round(after, STOCK_DECIMALS) < 0:
+            raise _insufficient_stock(
+                f"Impossibile {action}: la giacenza del prodotto {bucket[0]}"
+                + (f", lotto {bucket[1]}" if bucket[1] is not None else ", senza lotto")
+                + " diventerebbe negativa.",
+                available=before,
+                requested=before - after,
+            )
+
+
+async def _validate_document_ref(db: AsyncSession, document_id: Optional[int]) -> None:
+    # 400 come per prodotto/fornitore/lotto di riferimento inesistenti (stesso endpoint).
+    if document_id is None:
+        return
+    result = await db.execute(select(Document.id).where(Document.id == document_id))
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Documento di riferimento non esistente",
+        )
 
 router = APIRouter(prefix="/movements", tags=["movements"])
 
@@ -55,7 +151,7 @@ async def list_movements(
         stmt = stmt.where(Movement.lot_id == lot_id)
     if document_id is not None:
         stmt = stmt.where(Movement.document_id == document_id)
-    stmt = stmt.offset(skip).limit(limit)
+    stmt = stmt.order_by(Movement.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     movements = result.scalars().all()
     return [MovementListItem.model_validate(m) for m in movements]
@@ -199,12 +295,29 @@ async def create_movement(
                 detail="Lotto di riferimento non esistente",
             )
 
+    await _validate_document_ref(db, movement_in.document_id)
+
+    movement_type = movement_in.type.upper()
+    if movement_type == "OUT":
+        # Scarico: blocco con 409 se supera la giacenza della stessa riga (prodotto, lotto).
+        # Il lock serializza gli scarichi concorrenti fino al commit.
+        await _lock_stock_buckets(db, {(movement_in.product_id, movement_in.lot_id)})
+        available = await _bucket_stock(db, movement_in.product_id, movement_in.lot_id)
+        if round(movement_in.quantity, STOCK_DECIMALS) > round(available, STOCK_DECIMALS):
+            raise _insufficient_stock(
+                "Giacenza insufficiente per lo scarico: disponibili "
+                f"{round(available, STOCK_DECIMALS):g}, richiesti {round(movement_in.quantity, STOCK_DECIMALS):g}"
+                + (" (lotto indicato)." if movement_in.lot_id is not None else " (movimenti senza lotto)."),
+                available=available,
+                requested=movement_in.quantity,
+            )
+
     movement = Movement(
         product_id=movement_in.product_id,
         supplier_id=movement_in.supplier_id,
         lot_id=movement_in.lot_id,
         document_id=movement_in.document_id,
-        type=movement_in.type.upper(),
+        type=movement_type,
         quantity=movement_in.quantity,
         note=movement_in.note,
     )
@@ -259,6 +372,19 @@ async def update_movement(
     update_data = movement_in.model_dump(exclude_unset=True)
     if "type" in update_data and update_data["type"] is not None:
         update_data["type"] = update_data["type"].upper()
+    if "document_id" in update_data:
+        await _validate_document_ref(db, update_data["document_id"])
+
+    old = (movement.product_id, movement.lot_id, movement.type, movement.quantity)
+    new = (
+        update_data.get("product_id") or movement.product_id,
+        update_data["lot_id"] if "lot_id" in update_data else movement.lot_id,
+        update_data.get("type") or movement.type,
+        update_data["quantity"] if update_data.get("quantity") is not None else movement.quantity,
+    )
+    if new != old:
+        await _ensure_no_negative_stock(db, old, new, "modificare il movimento")
+
     for field, value in update_data.items():
         setattr(movement, field, value)
     await db.commit()
@@ -277,6 +403,13 @@ async def delete_movement(
     movement = result.scalar_one_or_none()
     if not movement:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Movimento non trovato")
+
+    if movement.type == "IN":
+        # Cancellare un carico riduce la giacenza: non deve portarla sotto zero.
+        await _ensure_no_negative_stock(
+            db, (movement.product_id, movement.lot_id, movement.type, movement.quantity), None,
+            "eliminare il carico",
+        )
 
     await db.delete(movement)
     await db.commit()

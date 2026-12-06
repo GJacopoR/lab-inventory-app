@@ -37,7 +37,7 @@ async def list_lots(
         stmt = stmt.where(Lot.product_id == product_id)
     if supplier_id is not None:
         stmt = stmt.where(Lot.supplier_id == supplier_id)
-    stmt = stmt.offset(skip).limit(limit)
+    stmt = stmt.order_by(Lot.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     lots = result.scalars().all()
     return [LotListItem.model_validate(lot) for lot in lots]

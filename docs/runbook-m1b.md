@@ -271,6 +271,12 @@ systemctl start inventory-backend
 ./scripts/rotate-secrets.sh
 ```
 
+### Regola JWT_SECRET (PR-4, audit D12)
+Fuori dall'ambiente `test` il backend **rifiuta l'avvio** se `JWT_SECRET` è vuoto o più corto di **32 caratteri** (messaggio `JWT_SECRET mancante o troppo corto ...`, il valore non viene mai stampato). `install-m1b.sh` e `rotate-secrets.sh` generano 64 caratteri (`openssl rand -base64 48`); per generarne uno a mano: `openssl rand -hex 32`. Il lifecycle E2E applica la stessa regola a `E2E_JWT_SECRET` (generato da `e2e:env:up` con 48 caratteri).
+
+### Schema DB solo via Alembic (PR-4, audit D11)
+All'avvio il backend **non crea più le tabelle** (`create_all` rimosso). Lo schema si crea e si aggiorna solo con `alembic upgrade head` (in produzione prima di riavviare il backend; in E2E lo fa `npm run e2e:start`). Se la revisione del DB non è l'ultima, il backend parte comunque e scrive nel log un avviso `Schema DB alla revisione ...` o `Schema DB non inizializzato con Alembic ...`.
+
 ### Differenza JWT vs PostgreSQL
 | Segreto | Impatto | Rotazione |
 |---------|---------|-----------|

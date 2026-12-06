@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Product, Supplier
+from app.models import CapabilityEnum, Lot, Movement, Product, Supplier
 from app.schemas.product import (
     ProductCreate,
     ProductListItem,
@@ -34,7 +34,7 @@ async def list_products(
         stmt = stmt.where(Product.name.ilike(f"%{search}%"))
     if supplier_id is not None:
         stmt = stmt.where(Product.default_supplier_id == supplier_id)
-    stmt = stmt.offset(skip).limit(limit)
+    stmt = stmt.order_by(Product.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     products = result.scalars().all()
     return [ProductListItem.model_validate(p) for p in products]
@@ -124,6 +124,21 @@ async def delete_product(
     product = result.scalar_one_or_none()
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prodotto non trovato")
+
+    # Lotti e movimenti referenziano il prodotto (FK RESTRICT): la cancellazione fallirebbe
+    # nel DB (prima: 500). Si risponde 409 con un messaggio chiaro, senza toccare i dati.
+    has_lots = (await db.execute(select(Lot.id).where(Lot.product_id == product_id).limit(1))).first()
+    has_movements = (
+        await db.execute(select(Movement.id).where(Movement.product_id == product_id).limit(1))
+    ).first()
+    if has_lots or has_movements:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "product_in_use",
+                "message": "Impossibile eliminare il prodotto: ha lotti o movimenti collegati.",
+            },
+        )
 
     await db.delete(product)
     await db.commit()

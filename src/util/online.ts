@@ -13,5 +13,10 @@ export function apiErrorMessage(error: any, fallback: string): string {
   if (status === 504) return 'Il server ha impiegato troppo tempo. Riprova più tardi.';
   if (status === 500) return 'Errore del server. Riprova più tardi.';
   if (detail && typeof detail === 'string' && detail.length < 200) return detail;
+  // Errori strutturati del backend (es. 409 insufficient_stock, product_in_use,
+  // integrity_conflict): { code, message, ... }.
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.length < 300) {
+    return detail.message;
+  }
   return fallback;
 }

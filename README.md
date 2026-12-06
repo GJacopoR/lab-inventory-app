@@ -39,6 +39,12 @@ npm run dev          # Start dev server at http://localhost:5173
 | `npm run e2e:env:up` | Create isolated E2E environment (`.env.e2e`, DB, user) |
 | `npm run e2e:serve` | Legacy: start E2E stack without PID tracking |
 
+### Backend: secret and schema rules
+
+- Outside `ENVIRONMENT=test` the backend refuses to start if `JWT_SECRET` is empty or shorter than 32 characters (`openssl rand -hex 32`).
+- The schema is created and upgraded only with Alembic (`alembic upgrade head`); the backend no longer runs `create_all` at startup and logs a warning when the DB is not at the latest revision.
+- Data integrity rules (outbound stock, locked reviews, 409 error format): `docs/documents-api-contract.md` §7. Details: `docs/runbook-m1b.md`.
+
 ### API base URL
 
 `VITE_API_BASE` is the full API base **including** `/api/v1` (default `/api/v1`; E2E stack: `http://localhost:8010/api/v1`). Repository paths are relative to it. The rule is enforced by `src/api/apiUrls.test.ts`; details in `docs/architecture.md`.

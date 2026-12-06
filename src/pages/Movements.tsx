@@ -13,6 +13,7 @@ import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { PageHeader, AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
+import { apiErrorMessage } from '../util/online';
 import {
   createMovementBackend,
   getStockFromBackend,
@@ -142,11 +143,8 @@ export const MovementsPage: React.FC = () => {
       setCreateNote('');
       await loadData();
     } catch (err: any) {
-      setError(
-        err?.response?.data?.detail ??
-          err?.message ??
-          'Impossibile creare il movimento.',
-      );
+      // detail può essere un oggetto (es. 409 insufficient_stock): mai renderizzarlo grezzo.
+      setError(apiErrorMessage(err, 'Impossibile creare il movimento.'));
     } finally {
       setLoading(false);
     }
@@ -162,7 +160,7 @@ export const MovementsPage: React.FC = () => {
       setSuccess('Movimento eliminato.');
       await loadData();
     } catch (err: any) {
-      setError('Impossibile eliminare il movimento.');
+      setError(apiErrorMessage(err, 'Impossibile eliminare il movimento.'));
     } finally {
       setLoading(false);
     }

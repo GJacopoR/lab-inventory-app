@@ -172,6 +172,7 @@ Record del documento aggiornato con:
 | Status | Condizione |
 |--------|------------|
 | 404 | Documento non trovato |
+| 409 | Documento in stato `linked` (lotti già creati: "Review non modificabile: i lotti di questo documento sono già stati creati.") o `processing` (OCR in corso). Nessun dato modificato (audit D04) |
 | 409 | OCR non completato (`ocr_header_json` assente) oppure `version` obsoleta (versione corrente inclusa nel dettaglio) |
 | 403 | Utente senza capability `canCreate` |
 | 422 | Struttura request non valida |
@@ -185,8 +186,11 @@ SET reviewed_header_json = :h, reviewed_items_json = :i,
     review_version = review_version + 1,
     reviewed_by = :u, reviewed_at = :now, status = 'reviewed'
 WHERE id = :id AND review_version = :version
+  AND status IN ('ocr_done', 'reviewed')
 ```
-Se 0 righe aggiornate → 409 (versione obsoleta o gara concorrente: una sola richiesta vince).
+Se 0 righe aggiornate → 409 (versione obsoleta, gara concorrente: una sola richiesta vince; oppure documento passato nel frattempo a `linked` da una create-lots concorrente).
+
+Un documento `linked` non può tornare `reviewed` per nessuna via: la review risponde 409, `PATCH /documents/{id}` ignora `status` (campo protetto) e rifiuta con 400 valori diversi da `draft`/`saved`, `POST /ocr` su un documento con OCR già fatto restituisce il risultato esistente senza cambiare stato.
 
 ### Originali OCR
 Le colonne `raw_text` e `ocr_*` **non vengono mai modificate** dalla review.
@@ -370,7 +374,20 @@ modificate da questo endpoint.
 
 ---
 
-## 7. Configurazione backend
+## 7. Errori comuni a tutta l'API (PR-4)
+
+- **Errori strutturati**: alcuni 409 hanno `detail` come oggetto `{ "code": ..., "message": ... }` (più campi specifici). Il frontend mostra `detail.message` (`apiErrorMessage` in `src/util/online.ts`).
+- **`integrity_conflict`** (409): qualunque violazione di vincolo DB non gestita dall'endpoint. La transazione viene annullata e la risposta non contiene SQL né nomi di tabelle o vincoli.
+- **Movimenti** (`POST/PATCH/DELETE /api/v1/movements`), regola di giacenza (decisione Q3):
+  - uno scarico (`OUT`) oltre la giacenza → **409** `{"code": "insufficient_stock", "message", "available", "requested"}`;
+  - la giacenza è quella di `GET /movements/stock` per la stessa coppia (prodotto, lotto): IN − OUT, confronto arrotondato a 6 decimali. Uno scarico **senza lotto** usa solo i movimenti senza lotto; la merce caricata su un lotto va scaricata indicando il lotto (altrimenti la riga senza lotto di `/stock` diventerebbe negativa);
+  - `PATCH` (quantità, tipo, prodotto, lotto) e `DELETE` di un carico sono rifiutati con lo stesso 409 se una riga di giacenza diventerebbe negativa (`requested` = riduzione richiesta, `available` = giacenza attuale della riga);
+  - gli scarichi concorrenti sono serializzati con `SELECT ... FOR UPDATE` sulla riga del prodotto e del lotto, nella stessa transazione;
+  - `document_id` inesistente → **400** "Documento di riferimento non esistente" (come prodotto, fornitore e lotto di riferimento inesistenti nello stesso endpoint).
+- **`DELETE /api/v1/products/{id}`** con lotti o movimenti → **409** `{"code": "product_in_use", "message"}` (prima: 500).
+- **Liste paginate** (`GET` di prodotti, fornitori, lotti, movimenti, documenti): ordinate per `id` crescente; `skip`/`limit` danno pagine senza duplicati né buchi.
+
+## 8. Configurazione backend
 | Variabile | Default | Descrizione |
 |-----------|---------|-------------|
 | `OCR_SERVICE_URL` | `http://127.0.0.1:8008` | URL del servizio OCR (estrazione e readiness) |

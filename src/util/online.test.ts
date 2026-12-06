@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { apiErrorMessage } from './online';
+
+const axiosError = (status: number, detail: unknown) => ({ response: { status, data: { detail } } });
+
+describe('apiErrorMessage', () => {
+  it('uses the message of a structured 409 detail (insufficient_stock)', () => {
+    const err = axiosError(409, {
+      code: 'insufficient_stock',
+      message: 'Giacenza insufficiente per lo scarico: disponibili 2, richiesti 5 (lotto indicato).',
+      available: 2,
+      requested: 5,
+    });
+    expect(apiErrorMessage(err, 'fallback')).toBe(
+      'Giacenza insufficiente per lo scarico: disponibili 2, richiesti 5 (lotto indicato).',
+    );
+  });
+
+  it('uses the message of other structured errors (product_in_use, integrity_conflict)', () => {
+    expect(apiErrorMessage(axiosError(409, { code: 'product_in_use', message: 'In uso.' }), 'f')).toBe('In uso.');
+    expect(apiErrorMessage(axiosError(409, { code: 'integrity_conflict', message: 'Conflitto.' }), 'f')).toBe('Conflitto.');
+  });
+
+  it('keeps string details and falls back for objects without message', () => {
+    expect(apiErrorMessage(axiosError(409, 'Versione review obsoleta.'), 'f')).toBe('Versione review obsoleta.');
+    expect(apiErrorMessage(axiosError(409, { code: 'x' }), 'fallback')).toBe('fallback');
+    expect(apiErrorMessage(undefined, 'fallback')).toBe('fallback');
+  });
+
+  it('never returns an object (safe to render)', () => {
+    const msg = apiErrorMessage(axiosError(409, { code: 'insufficient_stock', available: 1, requested: 2 }), 'Errore.');
+    expect(typeof msg).toBe('string');
+  });
+});

@@ -225,13 +225,19 @@ class TestMovementsCRUD:
         assert data["note"] == "Nota di test"
 
     async def test_create_movement_type_out(self, client: AsyncClient, admin_user, db_session):
-        """POST /movements with type OUT is accepted."""
+        """POST /movements with type OUT is accepted when stock is available (Q3: blocco oltre giacenza)."""
         from app.models import Product
 
         await _login_as_admin(client)
         p = Product(name=_unique_name("Prodotto"), default_unit="kg")
         db_session.add(p)
         await db_session.flush()
+
+        load = await client.post(
+            "/api/v1/movements",
+            json={"product_id": p.id, "type": "IN", "quantity": 5.0},
+        )
+        assert load.status_code == 201
 
         response = await client.post(
             "/api/v1/movements",
