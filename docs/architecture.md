@@ -66,13 +66,12 @@ State and errors are handled by `src/hooks/useBackendDocumentReview.ts`; API cal
 
 ## Data Model (Dexie)
 
-13 tables defined in `src/repositories/db.ts`:
+17 tables defined in `src/repositories/db.ts` (Dexie schema **version 2**, PR-5): 12 local tables and 5 `cache_*` tables. Version 2 removed the `users` table (demo password hashes; login is server-side, audit D29).
 
 | Table | Source | Notes |
 |-------|--------|-------|
-| `users` | `src/models.ts` | Auth users (bcrypt password hash) |
-| `suppliers` | `src/models.ts` | Supplier master data (Dexie cache; source of truth: PostgreSQL `suppliers`) |
-| `products` | `src/models.ts` | Legacy product master data (Dexie cache; source of truth: PostgreSQL `products`) |
+| `suppliers` | `src/models.ts` | Legacy local suppliers (pre-backend data, source of the migration page; never written by backend repositories) |
+| `products` | `src/models.ts` | Legacy local products (same as above) |
 | `lots` | `src/models.ts` | Legacy lot tracking |
 | `movements` | `src/models.ts` | Legacy stock movements |
 | `inventoryItems` | `src/domain/inventoryTypes.ts` | Primary inventory items |
@@ -82,12 +81,33 @@ State and errors are handled by `src/hooks/useBackendDocumentReview.ts`; API cal
 | `recipeIngredients` | `src/domain/recipeTypes.ts` | Recipe-ingredient links |
 | `productionBatches` | `src/domain/recipeTypes.ts` | Historical production records |
 | `recipePreparations` | `src/domain/recipeTypes.ts` | Preparation records for label printing |
-| `documents` | `src/domain/documentTypes.ts` | OCR metadata (binaries stored separately) |
+| `documents` | `src/domain/documentTypes.ts` | Legacy local document metadata (never written by backend repositories) |
+| `cache_products` | `ProductListItem` | Read-only cache of `GET /products` (key: backend id) |
+| `cache_suppliers` | `SupplierListItem` | Read-only cache of `GET /suppliers` |
+| `cache_lots` | `LotListItem` | Read-only cache of `GET /lots` |
+| `cache_movements` | `MovementListItem` | Read-only cache of `GET /movements` |
+| `cache_documents` | `DocumentListItem` | Read-only cache of `GET /documents` (metadata only) |
+
+### Backend cache rules (PR-5, audit D05)
+
+PostgreSQL is the only source of truth; the `cache_*` tables are a read-only cache written only by the backend repositories (`productRepository`, `supplierRepository`, `lotRepository`, `movementRepository`, `documentRepository`) through `src/repositories/cacheSync.ts`:
+
+- **never `clear()`**: received rows are upserted (`bulkPut`);
+- **`fetchAll: true` without other filters** (all pages, `limit` 100, the backend maximum): the cache is aligned to the backend — rows whose id no longer exists in the backend are deleted, so the cache equals the backend total;
+- **default call** (one request, backend default 50 rows) or `fetchAll` with filters: upsert of the received rows only;
+- single create/update/get: upsert of that row; delete: removal of that row after the API answers 2xx;
+- `fetchAll` is opt-in: the Documents page uses it for its history and the migration for its comparison. The Movements page keeps one request per list (backend default 50 rows), so a page visit does not download the whole catalog and ledger; its product/supplier/lot dropdowns are still limited to the first 50 rows (known limitation, see the audit register).
+
+The legacy tables keep the pre-backend local data for the migration page and the JSON backup. Decision record: `docs/decisions/006-dexie-backend-cache.md`.
+
+### Demo seed (audit D29)
+
+`initDb()` (`main.tsx`) seeds the demo suppliers, products, lots (`src/seeds/seedData.ts`) and demo inventory **only in development builds** (`import.meta.env.DEV`, which includes the E2E frontend on 5174). Production builds never seed. No users are seeded.
 
 ## Backup/Restore
 
-- All 11 active entity tables exported via `backupRepository.ts`
-- Validation checks `version === '1.0'`, `exportedAt`, and all 11 entity arrays
+- 10 local entity tables exported via `backupRepository.ts` (`cache_*` tables are not backed up: they are rebuilt from the backend)
+- Validation checks `version === '1.0'`, `exportedAt`, and all 10 entity arrays; the `users` array of pre-v2 backups is accepted and ignored
 - Legacy tables `lots` and `movements` are **not** included in backup
 - Restore runs in transaction: clears then bulk-adds all tables
 - Settings page provides export/import UI with confirmation dialog
@@ -102,7 +122,7 @@ State and errors are handled by `src/hooks/useBackendDocumentReview.ts`; API cal
 
 ## Backend-First: Suppliers and Products (M1B-B-SYNC-1)
 
-Starting with M1B-B-SYNC-1, `suppliers` and `products` use PostgreSQL as the source of truth, exposed via REST API under `/api/v1/suppliers` and `/api/v1/products`. IndexedDB remains a read-through cache.
+Starting with M1B-B-SYNC-1, `suppliers` and `products` use PostgreSQL as the source of truth, exposed via REST API under `/api/v1/suppliers` and `/api/v1/products`. IndexedDB is a read-only cache in the `cache_suppliers` / `cache_products` tables (see "Backend cache rules").
 
 ### Data flow
 
@@ -135,7 +155,7 @@ Backend models: `app/models.py` (`Supplier`, `Product`). Schemas: `app/schemas/s
 
 ## Backend-First: Lots (M1B-B-SYNC-3)
 
-Starting with M1B-B-SYNC-3, `lots` use PostgreSQL as the source of truth, exposed via REST API under `/api/v1/lots`. IndexedDB remains a read-through cache.
+Starting with M1B-B-SYNC-3, `lots` use PostgreSQL as the source of truth, exposed via REST API under `/api/v1/lots`. IndexedDB is a read-only cache in the `cache_lots` table (see "Backend cache rules").
 
 ### Data flow
 
@@ -156,7 +176,7 @@ Client UI  →  Repository (lotRepository)
 - **No offline queue**: write operations fail fast if the backend is unreachable; no client-side write buffering.
 - **RBAC enforcement**: all mutating endpoints require the corresponding capability (`canCreate`, `canEdit`, `canDelete`) via FastAPI dependencies; reads require `canRead`.
 - **Existing flows untouched**: movements, recipes and legacy Dexie tables continue to use IndexedDB only — no changes to their repositories or UI flows.
-- **Legacy lots untouched**: legacy `lots` in IndexedDB are never modified by `lotRepository`.
+- **Legacy lots untouched**: legacy `lots` in IndexedDB are never modified by `lotRepository` (its cache is `cache_lots`).
 
 ### API surface
 
@@ -170,17 +190,18 @@ Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic m
 
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 
-La pagina `MigrationPage` (rotta `/migration`, visibile solo agli `admin` tramite `canAccessSettings`) migra i fornitori e i prodotti dalla cache locale IndexedDB al backend PostgreSQL.
+La pagina `MigrationPage` (rotta `/migration`, visibile solo agli `admin` tramite `canAccessSettings`) migra i fornitori e i prodotti dalle tabelle legacy IndexedDB `suppliers` e `products` al backend PostgreSQL. Da PR-5 quelle tabelle non vengono più sovrascritte dalle liste del backend (che scrivono in `cache_*`), quindi contengono davvero i dati locali pre-backend.
 
 ### Garanzie
 
 - **Sola lettura su Dexie**: i record locali non vengono mai modificati, sovrascritti o cancellati.
 - **Nessun duplicato**: prima di creare, si confronta con il backend; i record già presenti sono marcati come "already present".
-- **Idempotente**: può essere ripetuta più volte senza creare duplicati.
+- **Idempotente**: può essere ripetuta più volte senza creare duplicati. Le risposte del backend (snake_case: `default_unit`, `default_supplier_id`) sono mappate con i mapper dei repository prima del confronto (audit D15: prima i prodotti venivano ricreati a ogni esecuzione).
+- **Seed demo escluso**: i fornitori e i prodotti del seed di sviluppo (stessi nome e contatto, o nome, unità e fornitore del seed) non vengono mai inviati al backend; il report li conta in `suppliersSeedSkipped` / `productsSeedSkipped`.
 - **Conflitti visibili**: se un nome si risolve a multiple record backend, o il fornitore di un prodotto non è mappabile, l'elemento va in "conflict" e non viene creato.
 - **Errori isolati**: un POST fallito non blocca la migrazione; l'errore viene registrato nel report.
 - **Report**: salvato in localStorage sotto chiave `migration-report` (nessun segreto/token), con categorie `created`, `alreadyPresent`, `conflict`, `error`.
 
 ### Repository
 
-`src/repositories/migrationRepository.ts` espone `runMigration()`, `getLastMigrationReport()` e `clearMigrationReport()`. Usa `apiClient` (con token e refresh automatico) per chiamare `GET` e `POST` su `/suppliers` e `/products` (path relativi alla base `/api/v1` di `apiClient`) con paginazione (skip/limit 50).
+`src/repositories/migrationRepository.ts` espone `runMigration()`, `getLastMigrationReport()` e `clearMigrationReport()`. Usa `apiClient` (con token e refresh automatico) per chiamare `GET` e `POST` su `/suppliers` e `/products` (path relativi alla base `/api/v1` di `apiClient`) leggendo tutte le pagine (`fetchAllPages`, limit 100).

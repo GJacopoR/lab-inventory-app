@@ -28,7 +28,7 @@ See `README.md` for all commands. Quick reference:
 11. Documents → Verify mobile view shows stacked product cards for editing OCR items (not horizontal scroll)
 12. Documents → Click on history card opens scanned document in new tab
 13. Documents → Verify dark mode inputs show light text on dark backgrounds
-14. Settings → Migrazione dati (solo admin): eseguire la migrazione, verificare il report con categorie created/alreadyPresent/conflict/error. I dati locali IndexedDB non devono essere modificati.
+14. Settings → Migrazione dati (solo admin): eseguire la migrazione, verificare il report con categorie created/alreadyPresent/conflict/error e i record demo ignorati. Una seconda esecuzione deve dare 0 creati. I dati locali IndexedDB non devono essere modificati, nemmeno dopo aver visitato Movimenti e Documenti (verifica automatica: spec E2E `dexie-cache`).
 15. Migrazione → rieseguire: deve essere idempotente (tutti già presenti, nessun duplicato).
 
 For exhaustive checks, see `MANUAL_CHECKLIST.md`.

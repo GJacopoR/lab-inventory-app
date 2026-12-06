@@ -13,7 +13,7 @@ See `README.md` for key commands and `docs/runbook.md` for the full command chec
 - **Shell**: `src/components/ui/AuthenticatedShell.tsx` - Flex layout, responsive nav
 - **Router**: `src/App.tsx` - Protected routes wrapper
 - **Auth**: `src/auth/AuthContext.tsx` - Role-based capabilities (see below)
-- **DB**: `src/repositories/db.ts` - 13 Dexie tables (see `docs/architecture.md` for schema)
+- **DB**: `src/repositories/db.ts` - 17 Dexie tables, schema v2: 12 local + 5 `cache_*` (see `docs/architecture.md` for schema)
 - **Repositories**: `src/repositories/` - productRepository, supplierRepository, lotRepository (backend-first write-through), backupRepository (export/import, validation)
 - **PWA config**: `vite.config.mts` - base path via GITHUB_PAGES env var
 - **Backup**: `src/repositories/backupRepository.ts` (export/import, validation)
@@ -68,7 +68,7 @@ Non può:
 | `npm run e2e:restart:backend` | Riavvia solo il backend E2E (8010) |
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
-| `npm run e2e:test` | Avvia stack, verifica salute, esegue l'intero progetto `chromium-e2e` (8 spec) con `playwright.e2e.config.ts` |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue l'intero progetto `chromium-e2e` (9 spec) con `playwright.e2e.config.ts` |
 | `npm run e2e:verify` | Verifica completa: tsc, vitest, build, verify:pwa, test script, stack (`e2e:up`), pytest, Playwright `chromium-e2e`. Tabella finale passo/esito/durata; exit 0 solo se tutto passa. Output dei passi in `tmp/e2e-logs/verify-<passo>.txt` (redatto) |
 | `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Ultime N righe (default 100) dei log, con redazione di password, token, JWT, cookie e credenziali negli URL. Unico canale di lettura dei log per l'agente |
 | `npm run e2e:soak -- --minutes 30` | Prova di stabilità del frontend 5174 con aggiornamenti HMR periodici (tocca solo la data di `src/index.css`) |
@@ -108,12 +108,13 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 ## Critical Invariants
 
-1. **PostgreSQL (backend FastAPI) is the only source of truth** for the MVP (audit decision Q2, 2026-12-05). IndexedDB/Dexie is a read-only cache for backend entities; Inventory, Recipes and Labels still read/write Dexie until the 14E/14F migration (see `docs/audit/product-audit.md`). The old invariant "All data lives in IndexedDB" is obsolete.
+1. **PostgreSQL (backend FastAPI) is the only source of truth** for the MVP (audit decision Q2, 2026-12-05). IndexedDB/Dexie is a read-only cache for backend entities, kept in the `cache_*` tables: backend repositories write only there, never with `clear()`, and never touch the legacy local tables (`suppliers`, `products`, `lots`, `movements`, `documents`), which feed the migration page and the backup (PR-5, `docs/decisions/006-dexie-backend-cache.md`). Inventory, Recipes and Labels still read/write Dexie until the 14E/14F migration (see `docs/audit/product-audit.md`). The old invariant "All data lives in IndexedDB" is obsolete.
 2. `LabelPreviewModal` is the **single source of truth** for label preview/print - uses `print-none` and `print-label` CSS classes
 3. Service worker registration is **inline in index.html** (not auto-injected) - detects `/lab-inventory-app/` path at runtime
 4. Manifest uses **relative paths** (`.`) for GitHub Pages compatibility
 5. Build with `GITHUB_PAGES=true` for correct base paths
 6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present
+7. Demo seed data (`src/seeds/seedData.ts`, `seedDemoInventory`) is written **only in development builds**; production builds never seed and Dexie has no `users` table (audit D29).
 
 **Cache note**: After broken deployments, users may need hard refresh or clear site data to remove stale service workers.
 
