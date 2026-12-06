@@ -1,10 +1,13 @@
 /**
  * Repository for Document entity.
- * Backend-first: PostgreSQL is source of truth, IndexedDB is read-through cache.
+ * Backend-first: PostgreSQL is source of truth, IndexedDB is a read-only cache.
  * All write operations go through the REST API and update the local cache only on success.
+ * The cache lives in the Dexie table `cache_documents` (upsert, never `clear()`, audit D05);
+ * the legacy local table `documents` is never touched by this repository.
  */
 import apiClient from '../api/client';
 import { db } from './db';
+import { fetchAllPages, replaceCacheSnapshot, upsertCache } from './cacheSync';
 import type { DocumentDto, DocumentListItem, DocumentCreateInput } from '../models';
 
 const API_BASE = '/documents';
@@ -41,37 +44,32 @@ function mapDocumentListItem(data: any): DocumentListItem {
   };
 }
 
-/** Sync a single document from backend into IndexedDB cache. */
+/** Cache row = backend list shape (metadata only, never the file content). */
+function toCacheRow(doc: DocumentListItem): DocumentListItem {
+  return {
+    id: doc.id,
+    file_name: doc.file_name,
+    status: doc.status,
+    created_at: doc.created_at,
+    updated_at: doc.updated_at,
+    stored_filename: doc.stored_filename,
+    storage_path: doc.storage_path,
+    mime_type: doc.mime_type,
+    file_size: doc.file_size,
+    file_hash: doc.file_hash,
+  };
+}
+
+/** Upsert a single document into the cache. */
 async function cacheDocument(doc: DocumentListItem): Promise<void> {
-  await db.documents.put({
-    id: String(doc.id),
-    fileName: doc.file_name,
-    status: doc.status as 'draft' | 'saved' | 'uploaded' | 'processed' | 'error',
-    createdAt: doc.created_at ?? '',
-    updatedAt: doc.updated_at ?? '',
-  } as any);
+  await upsertCache(db.cache_documents, [toCacheRow(doc)]);
 }
 
-/** Sync multiple documents from backend into IndexedDB cache. */
-async function cacheDocuments(docs: DocumentListItem[]): Promise<void> {
-  await db.transaction('rw', db.documents, async () => {
-    await db.documents.clear();
-    await db.documents.bulkAdd(
-      docs.map((d) => ({
-        id: String(d.id),
-        fileName: d.file_name,
-        status: d.status as 'draft' | 'saved' | 'uploaded' | 'processed' | 'error',
-        createdAt: d.created_at ?? '',
-        updatedAt: d.updated_at ?? '',
-        fileData: '',
-        rawText: '',
-        extractedFields: { header: {}, items: [] },
-      }))
-    );
-  });
-}
-
-/** List documents from backend and refresh the local cache. */
+/**
+ * List documents from backend and refresh the local cache.
+ * - default: one page (`skip`/`limit`, backend default 50), cache upsert only;
+ * - `fetchAll`: every page; without `search` the cache is aligned to the full list.
+ */
 export async function listDocumentsFromBackend(
   filter?: { search?: string; skip?: number; limit?: number; fetchAll?: boolean }
 ): Promise<DocumentListItem[]> {
@@ -86,31 +84,20 @@ export async function listDocumentsFromBackend(
 
   const response = await apiClient.get<DocumentListItem[]>(API_BASE, { params });
   const items = response.data.map(mapDocumentListItem);
-  await cacheDocuments(items);
+  await upsertCache(db.cache_documents, items.map(toCacheRow));
   return items;
 }
 
-/** List ALL documents from backend using manual pagination (backend caps limit at 100). */
+/** List ALL documents from backend (every page, the backend caps `limit` at 100). */
 async function listAllDocumentsFromBackend(search?: string): Promise<DocumentListItem[]> {
-  const allItems: DocumentListItem[] = [];
-  let skip = 0;
-  const limit = 100;
-
-  while (true) {
-    const params: Record<string, string | number> = {};
-    if (search) params.search = search;
-    params.skip = skip;
-    params.limit = limit;
-
-    const response = await apiClient.get<DocumentListItem[]>(API_BASE, { params });
-    const batch = response.data.map(mapDocumentListItem);
-    allItems.push(...batch);
-
-    if (batch.length < limit) break;
-    skip += limit;
+  const params: Record<string, string | number> = {};
+  if (search) params.search = search;
+  const allItems = (await fetchAllPages<unknown>(API_BASE, params)).map(mapDocumentListItem);
+  if (search) {
+    await upsertCache(db.cache_documents, allItems.map(toCacheRow));
+  } else {
+    await replaceCacheSnapshot(db.cache_documents, allItems.map(toCacheRow));
   }
-
-  await cacheDocuments(allItems);
   return allItems;
 }
 
@@ -186,7 +173,7 @@ export async function updateDocumentBackend(
 /** Delete a document via backend, then remove from local cache. */
 export async function deleteDocumentBackend(id: number): Promise<void> {
   await apiClient.delete(`${API_BASE}/${id}`);
-  await db.documents.delete(String(id));
+  await db.cache_documents.delete(id);
 }
 
 /** Upload a document file via backend, then update the local cache. */
@@ -217,27 +204,14 @@ export async function uploadDocumentBackend(
   return doc;
 }
 
-/** Read documents from IndexedDB cache (read-only, no backend call). */
+/** Read documents from the IndexedDB cache (read-only, no backend call). */
 export async function listDocumentsFromCache(): Promise<DocumentListItem[]> {
-  const rows = await db.documents.toArray();
-  return rows.map((r) => ({
-    id: Number(r.id),
-    file_name: r.fileName,
-    status: r.status,
-    created_at: r.createdAt ?? undefined,
-    updated_at: r.createdAt ?? undefined,
-  }));
+  return db.cache_documents.orderBy('id').toArray();
 }
 
-/** Read a single document from IndexedDB cache. */
+/** Read a single document from the IndexedDB cache. */
 export async function getDocumentFromCache(id: number): Promise<DocumentDto | undefined> {
-  const row = await db.documents.get(String(id));
+  const row = await db.cache_documents.get(id);
   if (!row) return undefined;
-  return {
-    id: Number(row.id),
-    file_name: row.fileName,
-    status: row.status,
-    created_at: row.createdAt ?? undefined,
-    updated_at: row.createdAt ?? undefined,
-  };
+  return { ...row };
 }

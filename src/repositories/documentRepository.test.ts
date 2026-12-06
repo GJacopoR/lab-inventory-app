@@ -22,22 +22,14 @@ vi.mock('../api/client', () => ({
     delete: vi.fn(),
   },
 }));
-vi.mock('./db', () => ({
-  db: {
-    documents: {
-      toArray: vi.fn(),
-      get: vi.fn(),
-      put: vi.fn(),
-      delete: vi.fn(),
-      clear: vi.fn(),
-      bulkAdd: vi.fn(),
-    },
-    transaction: vi.fn(),
-  },
-}));
+vi.mock('./db', async () => {
+  const { createFakeDb } = await import('../test/fakeDexie');
+  return { db: createFakeDb(['cache_documents', 'documents']) };
+});
 
 import apiClient from '../api/client';
 import { db } from './db';
+import { resetFakeDb, type FakeDb, type FakeTable } from '../test/fakeDexie';
 import {
   listDocumentsFromBackend,
   getDocumentFromBackend,
@@ -53,13 +45,9 @@ const mockGet = vi.mocked(apiClient.get);
 const mockPost = vi.mocked(apiClient.post);
 const mockPatch = vi.mocked(apiClient.patch);
 const mockDelete = vi.mocked(apiClient.delete);
-const mockDocsToArray = vi.mocked(db.documents.toArray);
-const mockDocsGet = vi.mocked(db.documents.get);
-const mockDocsPut = vi.mocked(db.documents.put);
-const mockDocsDelete = vi.mocked(db.documents.delete);
-const mockDocsClear = vi.mocked(db.documents.clear);
-const mockDocsBulkAdd = vi.mocked(db.documents.bulkAdd);
-const mockTransaction = vi.mocked(db.transaction);
+const fakeDb = db as unknown as FakeDb;
+const cache = fakeDb.cache_documents as FakeTable;
+const legacy = fakeDb.documents as FakeTable;
 
 const doc1 = {
   id: 1,
@@ -79,10 +67,7 @@ const doc2 = {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorageMock.clear();
-  (mockTransaction as any).mockImplementation(async (..._args: any[]) => {
-    const fn = _args[_args.length - 1];
-    if (typeof fn === 'function') await fn();
-  });
+  resetFakeDb(fakeDb);
 });
 
 afterEach(() => {
@@ -92,14 +77,13 @@ afterEach(() => {
 describe('documentRepository backend', () => {
   it('listDocumentsFromBackend fetches and caches documents', async () => {
     mockGet.mockResolvedValue({ data: [doc1, doc2] } as any);
-    mockDocsToArray.mockResolvedValue([]);
 
     const items = await listDocumentsFromBackend();
 
     expect(mockGet).toHaveBeenCalledWith('/documents', { params: {} });
     expect(items).toHaveLength(2);
     expect(items[0].file_name).toBe('Documento 1.pdf');
-    expect(mockDocsBulkAdd).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('getDocumentFromBackend fetches single document and caches it', async () => {
@@ -109,7 +93,7 @@ describe('documentRepository backend', () => {
 
     expect(mockGet).toHaveBeenCalledWith('/documents/1');
     expect(doc.id).toBe(1);
-    expect(mockDocsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('createDocumentBackend writes through API then cache', async () => {
@@ -123,7 +107,7 @@ describe('documentRepository backend', () => {
       status: undefined,
     });
     expect(doc.id).toBe(99);
-    expect(mockDocsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('createDocumentBackend does not touch Dexie on API error', async () => {
@@ -131,7 +115,7 @@ describe('documentRepository backend', () => {
     mockPost.mockRejectedValue(new Error('API down') as any);
 
     await expect(createDocumentBackend(input)).rejects.toThrow('API down');
-    expect(mockDocsPut).not.toHaveBeenCalled();
+    expect(cache.bulkPut).not.toHaveBeenCalled();
   });
 
   it('updateDocumentBackend writes through API then cache', async () => {
@@ -144,7 +128,7 @@ describe('documentRepository backend', () => {
       status: undefined,
     });
     expect(doc.file_name).toBe('Aggiornato.pdf');
-    expect(mockDocsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('deleteDocumentBackend deletes via API then cache', async () => {
@@ -153,12 +137,11 @@ describe('documentRepository backend', () => {
     await deleteDocumentBackend(1);
 
     expect(mockDelete).toHaveBeenCalledWith('/documents/1');
-    expect(mockDocsDelete).toHaveBeenCalledWith('1');
+    expect(cache.delete).toHaveBeenCalledWith(1);
   });
 
   it('listDocumentsFromBackend forwards search and filters', async () => {
     mockGet.mockResolvedValue({ data: [] } as any);
-    mockDocsToArray.mockResolvedValue([]);
 
     await listDocumentsFromBackend({ search: 'Documento', skip: 0, limit: 10 });
 
@@ -169,41 +152,29 @@ describe('documentRepository backend', () => {
 });
 
 describe('documentRepository cache', () => {
-  it('listDocumentsFromCache maps Dexie rows', async () => {
-    mockDocsToArray.mockResolvedValue([
-      { id: '1', fileName: 'Documento 1.pdf', status: 'saved', createdAt: '2026-01-01', updatedAt: '2026-01-01' },
-    ] as any);
+  it('listDocumentsFromCache reads the cache_documents table, not the legacy one', async () => {
+    cache.seed([{ id: 1, file_name: 'Documento 1.pdf', status: 'saved', created_at: '2026-01-01', updated_at: '2026-01-01' }]);
+    legacy.seed([{ id: 'legacy-uuid-1', fileName: 'vecchio.pdf', status: 'saved', createdAt: '2025-01-01', fileData: '', rawText: '', extractedFields: { header: {}, items: [] } }]);
 
     const items = await listDocumentsFromCache();
 
     expect(items).toHaveLength(1);
     expect(items[0].id).toBe(1);
     expect(items[0].file_name).toBe('Documento 1.pdf');
-    expect(items[0].status).toBe('saved');
   });
 
   it('getDocumentFromCache returns undefined when missing', async () => {
-    mockDocsGet.mockResolvedValue(undefined);
-
-    const doc = await getDocumentFromCache(999);
-
-    expect(doc).toBeUndefined();
+    expect(await getDocumentFromCache(999)).toBeUndefined();
   });
 
-  it('getDocumentFromCache maps Dexie row', async () => {
-    mockDocsGet.mockResolvedValue({
-      id: '1',
-      fileName: 'Documento 1.pdf',
-      status: 'saved',
-      createdAt: '2026-01-01',
-      updatedAt: '2026-01-01',
-    } as any);
+  it('getDocumentFromCache returns the cached row', async () => {
+    cache.seed([{ id: 1, file_name: 'Documento 1.pdf', status: 'saved', created_at: '2026-01-01', updated_at: '2026-01-01' }]);
 
-    const doc = await getDocumentFromCache(1);
+    const row = await getDocumentFromCache(1);
 
-    expect(doc).toBeDefined();
-    expect(doc!.id).toBe(1);
-    expect(doc!.file_name).toBe('Documento 1.pdf');
+    expect(row).toBeDefined();
+    expect(row!.id).toBe(1);
+    expect(row!.file_name).toBe('Documento 1.pdf');
   });
 });
 
@@ -213,7 +184,6 @@ describe('documentRepository upload', () => {
   it('uploadDocumentBackend posts multipart form data and caches result', async () => {
     const uploaded = { ...doc1, id: 99, file_name: 'documento.pdf', status: 'saved' };
     mockPost.mockResolvedValue({ data: uploaded } as any);
-    mockDocsToArray.mockResolvedValue([]);
 
     const doc = await uploadDocumentBackend(testFile);
 
@@ -225,14 +195,14 @@ describe('documentRepository upload', () => {
     );
     expect(doc.id).toBe(99);
     expect(doc.file_name).toBe('documento.pdf');
-    expect(mockDocsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('uploadDocumentBackend does not touch Dexie on API error', async () => {
     mockPost.mockRejectedValue(new Error('API down') as any);
 
     await expect(uploadDocumentBackend(testFile)).rejects.toThrow('API down');
-    expect(mockDocsPut).not.toHaveBeenCalled();
+    expect(cache.bulkPut).not.toHaveBeenCalled();
   });
 
   it('uploadDocumentBackend uploads image/png', async () => {
@@ -259,5 +229,68 @@ describe('documentRepository upload', () => {
       expect.any(FormData),
       { headers: { 'Content-Type': undefined } },
     );
+  });
+});
+
+describe('documentRepository cache safety (audit D05)', () => {
+  const backendRow = (id: number) => ({ id: id, file_name: `D-${id}.pdf`, status: 'saved', created_at: '2026-01-01', updated_at: '2026-01-01' });
+
+  it('a full list never touches the legacy documents table and never calls clear()', async () => {
+    legacy.seed([{ id: 'legacy-uuid-1', fileName: 'vecchio.pdf', status: 'saved', createdAt: '2025-01-01', fileData: '', rawText: '', extractedFields: { header: {}, items: [] } }]);
+    mockGet.mockResolvedValue({ data: [{ id: 1, file_name: 'D-1.pdf', status: 'saved', created_at: '2026-01-01', updated_at: '2026-01-01' }, { id: 2, file_name: 'D-2.pdf', status: 'saved', created_at: '2026-01-01', updated_at: '2026-01-01' }] } as any);
+
+    await listDocumentsFromBackend({ fetchAll: true });
+
+    expect(legacy.rows.size).toBe(1);
+    expect(legacy.rows.get('legacy-uuid-1')).toBeDefined();
+    expect(legacy.clear).not.toHaveBeenCalled();
+    expect(legacy.bulkAdd).not.toHaveBeenCalled();
+    expect(legacy.put).not.toHaveBeenCalled();
+    expect(cache.clear).not.toHaveBeenCalled();
+    expect(cache.rows.size).toBe(2);
+  });
+
+  it('a full list reads every page (limit 100) so the cache equals the backend total', async () => {
+    const all = Array.from({ length: 230 }, (_, i) => backendRow(i + 1));
+    mockGet.mockImplementation(async (_url: string, cfg?: any) => {
+      const { skip, limit } = cfg.params;
+      return { data: all.slice(skip, skip + limit) } as any;
+    });
+
+    const items = await listDocumentsFromBackend({ fetchAll: true });
+
+    expect(items).toHaveLength(230);
+    expect(mockGet).toHaveBeenCalledTimes(3);
+    expect(mockGet.mock.calls.map((c: any[]) => c[1].params.skip)).toEqual([0, 100, 200]);
+    expect(cache.rows.size).toBe(230);
+  });
+
+  it('a full list removes cached rows deleted in the backend and keeps the others', async () => {
+    cache.seed([backendRow(1), backendRow(2), backendRow(3)]);
+    mockGet.mockResolvedValue({ data: [backendRow(1), backendRow(3), backendRow(4)] } as any);
+
+    await listDocumentsFromBackend({ fetchAll: true });
+
+    expect([...cache.rows.keys()].sort()).toEqual([1, 3, 4]);
+  });
+
+  it('a filtered list only upserts: rows outside the filter stay in the cache', async () => {
+    cache.seed([backendRow(1), backendRow(2)]);
+    mockGet.mockResolvedValue({ data: [backendRow(2), backendRow(5)] } as any);
+
+    await listDocumentsFromBackend({ fetchAll: true, search: 'D-' });
+
+    expect([...cache.rows.keys()].sort()).toEqual([1, 2, 5]);
+    expect(cache.bulkDelete).not.toHaveBeenCalled();
+  });
+
+  it('a single explicit page only upserts', async () => {
+    cache.seed([backendRow(1), backendRow(2)]);
+    mockGet.mockResolvedValue({ data: [backendRow(2)] } as any);
+
+    await listDocumentsFromBackend({ skip: 0, limit: 1 });
+
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect([...cache.rows.keys()].sort()).toEqual([1, 2]);
   });
 });

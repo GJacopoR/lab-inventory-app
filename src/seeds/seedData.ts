@@ -1,42 +1,69 @@
 import { db } from '../repositories/db';
-import { User, Supplier, Product, InventoryLot } from '../models';
-// Recipe and ProductionBatch seeds are omitted due to updated data model.
-// Import InventoryMovement from legacy models for compatibility with seeded movements.
-// import { InventoryMovement } from '../models';
-import bcrypt from 'bcryptjs';
+import { Supplier, Product, InventoryLot } from '../models';
 
 /** Simple ID generator – uses the browser's crypto API when available. */
 function genId(): string {
-  // In Node (seed script) crypto.randomUUID is available; fallback to Date.now.
   return (typeof crypto !== 'undefined' && 'randomUUID' in crypto)
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 }
 
-/** Seed data – runs only when the DB is empty. */
+/**
+ * Demo suppliers and products seeded in development builds only (audit D29).
+ * Exported so the Dexie → backend migration can recognise and skip them (audit D15).
+ */
+export const SEED_SUPPLIERS: ReadonlyArray<{ name: string; contact: string }> = [
+  { name: 'Fornitore Uno', contact: 'info@fornitore1.it' },
+  { name: 'Fornitore Due', contact: 'contatti@fornitore2.it' },
+];
+
+/** `supplier` is the index in SEED_SUPPLIERS. */
+export const SEED_PRODUCTS: ReadonlyArray<{ name: string; unit: string; supplier: number }> = [
+  { name: 'Farina 00', unit: 'kg', supplier: 0 },
+  { name: 'Zucchero', unit: 'kg', supplier: 1 },
+  { name: 'Uova', unit: 'pz', supplier: 0 },
+  { name: 'Latte intero', unit: 'l', supplier: 1 },
+];
+
+/** True if the legacy supplier is one of the demo seed records (same name and contact). */
+export function isSeedSupplier(s: { name: string; contact?: string }): boolean {
+  return SEED_SUPPLIERS.some((seed) => seed.name === s.name && seed.contact === (s.contact ?? ''));
+}
+
+/**
+ * True if the legacy product is one of the demo seed records: same name and unit,
+ * and its default supplier is the matching seed supplier.
+ */
+export function isSeedProduct(
+  p: { name: string; unit?: string },
+  supplier: { name: string; contact?: string } | undefined,
+): boolean {
+  return SEED_PRODUCTS.some((seed) => {
+    const seedSupplier = SEED_SUPPLIERS[seed.supplier];
+    return seed.name === p.name
+      && seed.unit === (p.unit ?? '')
+      && supplier !== undefined
+      && seedSupplier.name === supplier.name
+      && seedSupplier.contact === (supplier.contact ?? '');
+  });
+}
+
+/**
+ * Seed the legacy demo suppliers, products and lots when those tables are empty.
+ * Called by `initDb` in development builds only. No users are seeded: login is
+ * server-side and the local `users` table was removed (Dexie v2).
+ */
 export async function seedIfEmpty(): Promise<void> {
-  // Compute any async non‑DB work (e.g., password hashing) *outside* the Dexie transaction.
-  const password = 'password'; // simple demo password for all users
-  const hash = await bcrypt.hash(password, 10);
+  const existing = (await db.suppliers.count()) + (await db.products.count());
+  if (existing > 0) return;
 
-  // Prepare data structures that will be written inside the transaction.
-  const users: User[] = [
-    { id: genId(), username: 'admin', passwordHash: hash, role: 'admin' },
-    { id: genId(), username: 'operatore', passwordHash: hash, role: 'operatore' },
-    { id: genId(), username: 'lettura', passwordHash: hash, role: 'lettura' },
-  ];
-
-  const suppliers: Supplier[] = [
-    { id: genId(), name: 'Fornitore Uno', contact: 'info@fornitore1.it' },
-    { id: genId(), name: 'Fornitore Due', contact: 'contatti@fornitore2.it' },
-  ];
-
-  const products: Product[] = [
-    { id: genId(), name: 'Farina 00', unit: 'kg', defaultSupplierId: suppliers[0].id },
-    { id: genId(), name: 'Zucchero', unit: 'kg', defaultSupplierId: suppliers[1].id },
-    { id: genId(), name: 'Uova', unit: 'pz', defaultSupplierId: suppliers[0].id },
-    { id: genId(), name: 'Latte intero', unit: 'l', defaultSupplierId: suppliers[1].id },
-  ];
+  const suppliers: Supplier[] = SEED_SUPPLIERS.map((s) => ({ id: genId(), name: s.name, contact: s.contact }));
+  const products: Product[] = SEED_PRODUCTS.map((p) => ({
+    id: genId(),
+    name: p.name,
+    unit: p.unit,
+    defaultSupplierId: suppliers[p.supplier].id,
+  }));
 
   const today = new Date();
   const addDays = (d: number) => new Date(today.getTime() + d * 24 * 60 * 60 * 1000);
@@ -70,47 +97,9 @@ export async function seedIfEmpty(): Promise<void> {
     },
   ];
 
-
-  // The original seed included recipes and production batches, but the current data model stores ingredients separately
-  // and production batches have a different shape. To keep the seed simple and type‑correct we omit seeding recipes
-  // and production batches here. They can be created via the UI.
-
-  // NOTE: Movements seeding omitted for simplicity – the new inventory movements schema differs from the legacy one.
-  // Run the Dexie transaction *only* for database writes.
-  await db.transaction('rw', db.tables, async () => {
-    await db.users.bulkAdd(users);
+  await db.transaction('rw', [db.suppliers, db.products, db.lots], async () => {
     await db.suppliers.bulkAdd(suppliers);
     await db.products.bulkAdd(products);
     await db.lots.bulkAdd(lots);
-    // No movements added.
   });
-}
-
-/**
- * Ensure seeded users exist with correct credentials.
- * Called on app init to guarantee the 3 demo users are always available
- * and have the current password hash.
- */
-export async function ensureSeededUsers(): Promise<void> {
-  const roles = ['admin', 'operatore', 'lettura'];
-  const password = 'password';
-  const hash = await bcrypt.hash(password, 10);
-
-  const existing = await db.users.toArray();
-  const existingUsernames = new Set(existing.map(u => u.username));
-
-  for (const role of roles) {
-    const userExists = existing.find(u => u.username === role);
-    if (userExists) {
-      // Update password hash in case it changed
-      await db.users.update(userExists.id, { passwordHash: hash });
-    } else {
-      await db.users.add({
-        id: genId(),
-        username: role,
-        passwordHash: hash,
-        role: role as 'admin' | 'operatore' | 'lettura',
-      });
-    }
-  }
 }

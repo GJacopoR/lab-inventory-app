@@ -1,10 +1,14 @@
 import Dexie, { Table } from 'dexie';
 import {
-  User,
   Supplier,
   Product,
   InventoryLot,
   InventoryMovement,
+  ProductListItem,
+  SupplierListItem,
+  LotListItem,
+  MovementListItem,
+  DocumentListItem,
 } from '../models';
 import { Document } from '../domain/documentTypes';
 import { Recipe as DomainRecipe, RecipeIngredient as DomainRecipeIngredient, ProductionBatch as DomainProductionBatch, RecipePreparation as DomainRecipePreparation } from '../domain/recipeTypes';
@@ -12,12 +16,17 @@ import { InventoryItem, InventoryLot as DomainInventoryLot, InventoryMovement as
 
 /**
  * Dexie database definition.
- * Version 1 contains all core tables. All fields are stored as plain values
- * except the `ingredients` array in `recipes` which is persisted as a JSON string
- * because Dexie does not support nested arrays directly.
+ *
+ * Version 1 contains the legacy local tables. Version 2 (PR-5, audit D05/D29):
+ * - adds the read-only cache of backend entities in separate `cache_*` tables
+ *   (keyed by the backend numeric id, rows in the backend list shape). The legacy
+ *   tables `suppliers`, `products`, `lots`, `movements`, `documents` are no longer
+ *   written by the backend repositories: they keep the pre-backend local data used
+ *   by the migration page and the JSON backup;
+ * - drops the `users` table (demo password hashes; login is server-side).
  */
 export class LabInventoryDB extends Dexie {
-  users!: Table<User, string>;
+  // Legacy local tables (pre-backend data, never written by backend repositories)
   suppliers!: Table<Supplier, string>;
   products!: Table<Product, string>;
   lots!: Table<InventoryLot, string>;
@@ -33,6 +42,12 @@ export class LabInventoryDB extends Dexie {
   inventoryMovements!: Table<DomainInventoryMovement, string>;
   // New documents table
   documents!: Table<Document, string>;
+  // Read-only cache of backend entities (PostgreSQL is the source of truth)
+  cache_products!: Table<ProductListItem, number>;
+  cache_suppliers!: Table<SupplierListItem, number>;
+  cache_lots!: Table<LotListItem, number>;
+  cache_movements!: Table<MovementListItem, number>;
+  cache_documents!: Table<DocumentListItem, number>;
 
   constructor() {
     super('lab-inventory-db');
@@ -57,6 +72,16 @@ export class LabInventoryDB extends Dexie {
       // Documents table
       documents: 'id, fileName, createdAt'
     });
+    // version 2 – backend cache in separate tables; users table removed (D05, D29).
+    // Legacy tables are carried over unchanged.
+    this.version(2).stores({
+      users: null,
+      cache_products: 'id, name, defaultSupplierId',
+      cache_suppliers: 'id, name',
+      cache_lots: 'id, product_id, supplier_id, expiry_date',
+      cache_movements: 'id, product_id, lot_id, type',
+      cache_documents: 'id, status',
+    });
   }
 }
 
@@ -66,23 +91,17 @@ export const db = new LabInventoryDB();
 // ---------------------------------------------------------------------------
 // Seed‑on‑first‑launch helper – called once the DB is opened.
 // ---------------------------------------------------------------------------
-import { seedIfEmpty, ensureSeededUsers } from '../seeds/seedData';
+import { seedIfEmpty } from '../seeds/seedData';
 import { seedDemoInventory } from './inventoryRepository';
 
 /**
- * Initialise the DB and run seed data if no users are present.
- * This function is intended to be awaited once at app start (e.g. in `main.tsx`).
+ * Open the DB and, only in development builds (`import.meta.env.DEV`), seed the
+ * demo data on empty tables (audit D29). Production builds never seed.
+ * Intended to be called once at app start (`main.tsx`).
  */
-export async function initDb(): Promise<void> {
+export async function initDb(seedDemo: boolean = import.meta.env.DEV): Promise<void> {
   await db.open();
-  // Seed users and core data if empty.
-  const userCount = await db.users.count();
-  if (userCount === 0) {
-    await seedIfEmpty();
-  } else {
-    // Ensure seeded users have correct credentials even on existing DB
-    await ensureSeededUsers();
-  }
-  // Seed inventory demo data if inventory is empty.
+  if (!seedDemo) return;
+  await seedIfEmpty();
   await seedDemoInventory();
 }

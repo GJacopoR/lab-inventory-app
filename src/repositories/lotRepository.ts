@@ -1,11 +1,13 @@
 /**
  * Repository for Lot entity.
- * Backend-first: PostgreSQL is source of truth, IndexedDB is read-through cache.
+ * Backend-first: PostgreSQL is source of truth, IndexedDB is a read-only cache.
  * All write operations go through the REST API and update the local cache only on success.
- * Legacy lots in IndexedDB are never modified by this repository.
+ * The cache lives in the Dexie table `cache_lots` (upsert, never `clear()`, audit D05);
+ * the legacy local table `lots` is never touched by this repository.
  */
 import apiClient from '../api/client';
 import { db } from './db';
+import { fetchAllPages, replaceCacheSnapshot, upsertCache } from './cacheSync';
 import type { LotDto, LotListItem, LotCreateInput } from '../models';
 
 const API_BASE = '/lots';
@@ -36,51 +38,52 @@ function mapLotListItem(data: any): LotListItem {
   };
 }
 
-/** Sync a single lot from backend into IndexedDB cache. */
-async function cacheLot(lot: LotListItem & { created_at?: string }): Promise<void> {
-  await db.lots.put({
-    id: String(lot.id),
-    productId: String(lot.product_id),
-    supplierId: lot.supplier_id ? String(lot.supplier_id) : undefined,
+/** Cache row = backend list shape. */
+function toCacheRow(lot: LotListItem): LotListItem {
+  return {
+    id: lot.id,
+    product_id: lot.product_id,
+    supplier_id: lot.supplier_id,
     quantity: lot.quantity,
-    expiryDate: lot.expiry_date ?? '',
-    lotNumber: lot.lot_number,
-    createdAt: lot.created_at ?? '',
-  } as any);
+    expiry_date: lot.expiry_date,
+    lot_number: lot.lot_number,
+  };
 }
 
-/** Sync multiple lots from backend into IndexedDB cache. */
-async function cacheLots(lots: LotListItem[]): Promise<void> {
-  await db.transaction('rw', db.lots, async () => {
-    await db.lots.clear();
-    await db.lots.bulkAdd(
-      (lots as Array<LotListItem & { created_at?: string }>).map((l) => ({
-        id: String(l.id),
-        productId: String(l.product_id),
-        supplierId: l.supplier_id ? String(l.supplier_id) : undefined,
-        quantity: l.quantity,
-        expiryDate: l.expiry_date ?? '',
-        lotNumber: l.lot_number,
-        createdAt: l.created_at ?? '',
-      })) as any
-    );
-  });
+/** Upsert a single lot into the cache. */
+async function cacheLot(lot: LotListItem): Promise<void> {
+  await upsertCache(db.cache_lots, [toCacheRow(lot)]);
 }
 
-/** List lots from backend and refresh the local cache. */
+/**
+ * List lots from backend and refresh the local cache (never `clear()`).
+ * - default: one request with the given filters/`skip`/`limit` (backend default 50), cache upsert only;
+ * - `fetchAll`: every page (`limit` 100, the backend maximum); without other filters the
+ *   cache is aligned to the full backend list, with filters it is upserted only.
+ */
 export async function listLotsFromBackend(
-  filter?: { search?: string; product_id?: number; supplier_id?: number; skip?: number; limit?: number }
+  filter?: { search?: string; product_id?: number; supplier_id?: number; skip?: number; limit?: number; fetchAll?: boolean }
 ): Promise<LotListItem[]> {
   const params: Record<string, string | number> = {};
   if (filter?.search) params.search = filter.search;
   if (filter?.product_id !== undefined) params.product_id = filter.product_id;
   if (filter?.supplier_id !== undefined) params.supplier_id = filter.supplier_id;
-  if (filter?.skip !== undefined) params.skip = filter.skip;
-  if (filter?.limit !== undefined) params.limit = filter.limit;
 
-  const response = await apiClient.get<LotListItem[]>(API_BASE, { params });
-  const items = response.data.map(mapLotListItem);
-  await cacheLots(items);
+  if (!filter?.fetchAll) {
+    if (filter?.skip !== undefined) params.skip = filter.skip;
+    if (filter?.limit !== undefined) params.limit = filter.limit;
+    const response = await apiClient.get<LotListItem[]>(API_BASE, { params });
+    const items = response.data.map(mapLotListItem);
+    await upsertCache(db.cache_lots, items.map(toCacheRow));
+    return items;
+  }
+
+  const items = (await fetchAllPages<unknown>(API_BASE, params)).map(mapLotListItem);
+  if (Object.keys(params).length === 0) {
+    await replaceCacheSnapshot(db.cache_lots, items.map(toCacheRow));
+  } else {
+    await upsertCache(db.cache_lots, items.map(toCacheRow));
+  }
   return items;
 }
 
@@ -153,33 +156,17 @@ export async function updateLotBackend(
 /** Delete a lot via backend, then remove from local cache. */
 export async function deleteLotBackend(id: number): Promise<void> {
   await apiClient.delete(`${API_BASE}/${id}`);
-  await db.lots.delete(String(id));
+  await db.cache_lots.delete(id);
 }
 
-/** Read lots from IndexedDB cache (read-only, no backend call). */
+/** Read lots from the IndexedDB cache (read-only, no backend call). */
 export async function listLotsFromCache(): Promise<LotListItem[]> {
-  const rows = await db.lots.toArray();
-  return rows.map((r) => ({
-    id: Number(r.id),
-    product_id: Number(r.productId),
-    supplier_id: r.supplierId ? Number(r.supplierId) : undefined,
-    quantity: r.quantity,
-    expiry_date: r.expiryDate ?? undefined,
-    lot_number: r.lotNumber,
-  }));
+  return db.cache_lots.orderBy('id').toArray();
 }
 
-/** Read a single lot from IndexedDB cache. */
+/** Read a single lot from the IndexedDB cache. */
 export async function getLotFromCache(id: number): Promise<LotDto | undefined> {
-  const row = await db.lots.get(String(id));
+  const row = await db.cache_lots.get(id);
   if (!row) return undefined;
-  return {
-    id: Number(row.id),
-    product_id: Number(row.productId),
-    supplier_id: row.supplierId ? Number(row.supplierId) : undefined,
-    quantity: row.quantity,
-    expiry_date: row.expiryDate ?? undefined,
-    lot_number: row.lotNumber,
-    created_at: row.createdAt,
-  };
+  return { ...row };
 }

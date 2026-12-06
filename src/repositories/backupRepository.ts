@@ -1,15 +1,18 @@
 import { db } from './db';
-import { User } from '../models';
 import { Supplier, Product, InventoryLot, InventoryMovement } from '../models';
 import { Document } from '../domain/documentTypes';
 import { Recipe, RecipeIngredient, ProductionBatch, RecipePreparation } from '../domain/recipeTypes';
 import { InventoryItem, InventoryLot as DomainInventoryLot, InventoryMovement as DomainInventoryMovement } from '../domain/inventoryTypes';
 
-/** Shape of the exported backup data */
+/**
+ * Shape of the exported backup data (10 local tables).
+ * `users` exists only in backups exported before Dexie v2 (demo password hashes):
+ * it is accepted on import and ignored, never exported again (audit D29).
+ */
 export interface AppBackup {
   version: '1.0';
   exportedAt: string;
-  users: User[];
+  users?: unknown[];
   suppliers: Supplier[];
   products: Product[];
   inventoryItems: InventoryItem[];
@@ -29,9 +32,11 @@ export function validateBackup(data: unknown): data is AppBackup {
   if (b.version !== '1.0') return false;
   if (typeof b.exportedAt !== 'string') return false;
   // Check required arrays exist
-  const arrays = ['users', 'suppliers', 'products', 'inventoryItems', 'inventoryLots',
+  const arrays = ['suppliers', 'products', 'inventoryItems', 'inventoryLots',
                   'inventoryMovements', 'recipes', 'recipeIngredients',
                   'productionBatches', 'recipePreparations', 'documents'];
+  // Legacy key from pre-v2 backups: optional, but must be an array when present.
+  if (b.users !== undefined && !Array.isArray(b.users)) return false;
   return arrays.every(k => Array.isArray(b[k]));
 }
 
@@ -40,7 +45,6 @@ export async function exportBackup(): Promise<AppBackup> {
   const backup: AppBackup = {
     version: '1.0',
     exportedAt: new Date().toISOString(),
-    users: await db.users.toArray(),
     suppliers: await db.suppliers.toArray(),
     products: await db.products.toArray(),
     inventoryItems: await db.inventoryItems.toArray(),
@@ -66,7 +70,7 @@ export async function restoreBackup(data: unknown, clearFirst: boolean = true): 
     await db.transaction('rw', [
       db.recipePreparations, db.productionBatches, db.recipeIngredients, db.recipes,
       db.inventoryMovements, db.inventoryLots, db.inventoryItems,
-      db.documents, db.products, db.suppliers, db.users
+      db.documents, db.products, db.suppliers
     ], async () => {
       await Promise.all([
         db.recipePreparations.clear(),
@@ -79,20 +83,18 @@ export async function restoreBackup(data: unknown, clearFirst: boolean = true): 
         db.documents.clear(),
         db.products.clear(),
         db.suppliers.clear(),
-        db.users.clear(),
       ]);
     });
   }
 
   let total = 0;
   await db.transaction('rw', [
-    db.users, db.suppliers, db.products, db.inventoryItems, db.inventoryLots,
+    db.suppliers, db.products, db.inventoryItems, db.inventoryLots,
     db.inventoryMovements, db.recipes, db.recipeIngredients, db.productionBatches,
     db.recipePreparations, db.documents
   ], async () => {
     // Count returned by bulkAdd is number of items added (length of array)
     const counts = await Promise.all([
-      db.users.bulkAdd(data.users),
       db.suppliers.bulkAdd(data.suppliers),
       db.products.bulkAdd(data.products),
       db.inventoryItems.bulkAdd(data.inventoryItems),
