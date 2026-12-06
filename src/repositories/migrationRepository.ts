@@ -7,7 +7,12 @@
  *
  * The migration is idempotent: re-running it will find already-created
  * records in the backend and mark them as "already present" instead of
- * creating duplicates.
+ * creating duplicates. Backend list responses are snake_case and are mapped
+ * with the repository mappers before comparing (audit D15). The demo seed
+ * records (development builds only) are recognised and skipped.
+ *
+ * Source: the legacy Dexie tables `suppliers` and `products`, which the
+ * backend repositories no longer overwrite (their cache lives in `cache_*`).
  *
  * Report is saved to localStorage under key 'migration-report'. No secrets
  * or tokens are stored in the report.
@@ -16,6 +21,10 @@
 import apiClient from '../api/client';
 import { db } from './db';
 import type { SupplierListItem, ProductListItem } from '../models';
+import { fetchAllPages } from './cacheSync';
+import { mapProductListItem } from './productRepository';
+import { mapSupplierListItem } from './supplierRepository';
+import { isSeedProduct, isSeedSupplier } from '../seeds/seedData';
 
 const SUPPLIERS_API = '/suppliers';
 const PRODUCTS_API = '/products';
@@ -27,38 +36,18 @@ function normalizeName(name: string): string {
   return name.trim().toLowerCase();
 }
 
-/** Legge tutti i fornitori dal backend gestendo la paginazione. */
+/** Legge tutti i fornitori dal backend (tutte le pagine) nel formato del frontend. */
 async function fetchAllSuppliersFromBackend(): Promise<SupplierListItem[]> {
-  const all: SupplierListItem[] = [];
-  let skip = 0;
-  const limit = 50;
-  while (true) {
-    const res = await apiClient.get<SupplierListItem[]>(SUPPLIERS_API, {
-      params: { skip, limit },
-    });
-    const page = res.data;
-    all.push(...page);
-    if (page.length < limit) break;
-    skip += limit;
-  }
-  return all;
+  return (await fetchAllPages<unknown>(SUPPLIERS_API)).map(mapSupplierListItem);
 }
 
-/** Legge tutti i prodotti dal backend gestendo la paginazione. */
+/**
+ * Legge tutti i prodotti dal backend (tutte le pagine) mappando `default_unit` e
+ * `default_supplier_id` in camelCase: senza mappatura il confronto non trovava mai
+ * il prodotto e la migrazione lo ricreava a ogni esecuzione (audit D15).
+ */
 async function fetchAllProductsFromBackend(): Promise<ProductListItem[]> {
-  const all: ProductListItem[] = [];
-  let skip = 0;
-  const limit = 50;
-  while (true) {
-    const res = await apiClient.get<ProductListItem[]>(PRODUCTS_API, {
-      params: { skip, limit },
-    });
-    const page = res.data;
-    all.push(...page);
-    if (page.length < limit) break;
-    skip += limit;
-  }
-  return all;
+  return (await fetchAllPages<unknown>(PRODUCTS_API)).map(mapProductListItem);
 }
 
 export interface MigrationReport {
@@ -69,6 +58,9 @@ export interface MigrationReport {
   suppliersAlreadyPresent: number;
   productsCreated: number;
   productsAlreadyPresent: number;
+  /** Demo seed records (development builds only) skipped, never sent to the backend. */
+  suppliersSeedSkipped: number;
+  productsSeedSkipped: number;
   conflicts: Array<{
     entity: 'supplier' | 'product';
     name: string;
@@ -91,6 +83,8 @@ function emptyReport(): MigrationReport {
     suppliersAlreadyPresent: 0,
     productsCreated: 0,
     productsAlreadyPresent: 0,
+    suppliersSeedSkipped: 0,
+    productsSeedSkipped: 0,
     conflicts: [],
     errors: [],
     durationMs: 0,
@@ -120,8 +114,12 @@ export async function runMigration(): Promise<MigrationReport> {
       else backendByName.set(key, [s]);
     }
 
-    // 3. Per ogni fornitore Dexie: crea se assente, conflitto se ambiguo.
+    // 3. Per ogni fornitore Dexie: salta il seed demo, crea se assente, conflitto se ambiguo.
     for (const s of dexieSuppliers) {
+      if (isSeedSupplier(s)) {
+        report.suppliersSeedSkipped++;
+        continue;
+      }
       const key = normalizeName(s.name);
       const matches = backendByName.get(key);
       if (!matches || matches.length === 0) {
@@ -174,11 +172,14 @@ export async function runMigration(): Promise<MigrationReport> {
     // 6. Per ogni prodotto Dexie: crea se assente, conflitto se ambiguo o fornitore non mappabile.
     for (const p of dexieProducts) {
       // Mappa defaultSupplierId Dexie (string uuid) → nome supplier nel backend.
-      let supplierName: string | undefined;
-      if (p.defaultSupplierId) {
-        const supplier = dexieSuppliers.find((s) => s.id === p.defaultSupplierId);
-        supplierName = supplier?.name;
+      const dexieSupplier = p.defaultSupplierId
+        ? dexieSuppliers.find((s) => s.id === p.defaultSupplierId)
+        : undefined;
+      if (isSeedProduct(p, dexieSupplier)) {
+        report.productsSeedSkipped++;
+        continue;
       }
+      const supplierName: string | undefined = dexieSupplier?.name;
 
       if (!supplierName) {
         report.conflicts.push({
@@ -209,7 +210,6 @@ export async function runMigration(): Promise<MigrationReport> {
       }
       const backendSupplierId = supplierMatches[0].id;
 
-      const productKey = `${normalizeName(p.name)}|${(p.unit ?? '').trim().toLowerCase()}|${backendSupplierId}`;
       const productMatches = backendProductsByName.get(
         `${normalizeName(p.name)}|${(p.unit ?? '').trim().toLowerCase()}`
       );

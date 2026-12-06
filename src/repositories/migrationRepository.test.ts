@@ -42,13 +42,15 @@ const supplier2 = { id: 's2', name: 'Fornitore B', contact: 'tel B' };
 const product1 = { id: 'p1', name: 'Prodotto X', unit: 'kg', defaultSupplierId: 's1' };
 const product2 = { id: 'p2', name: 'Prodotto Y', unit: 'pz', defaultSupplierId: 's2' };
 
-const backendSupplier = (id: number, name: string) => ({ id, name, contact: undefined });
+const backendSupplier = (id: number, name: string) => ({ id, name, contact: null });
+// Risposta reale del backend: snake_case (ProductListItem di FastAPI). Il mock precedente
+// restituiva camelCase e nascondeva il bug D15 (prodotti duplicati a ogni esecuzione).
 const backendProduct = (id: number, name: string, defaultUnit: string, defaultSupplierId?: number, sku?: string) => ({
   id,
   name,
-  sku,
-  defaultUnit,
-  defaultSupplierId,
+  sku: sku ?? null,
+  default_unit: defaultUnit,
+  default_supplier_id: defaultSupplierId ?? null,
 });
 
 let backendSuppliersData: Array<{ id: number; name: string }> = [];
@@ -201,5 +203,53 @@ describe('runMigration', () => {
 
   it('getLastMigrationReport returns null when no report exists', () => {
     expect(getLastMigrationReport()).toBeNull();
+  });
+});
+
+describe('runMigration idempotency and demo seed (audit D15)', () => {
+  it('running twice creates nothing the second time (snake_case backend responses)', async () => {
+    mockSuppliersToArray.mockResolvedValue([supplier1, supplier2]);
+    mockProductsToArray.mockResolvedValue([product1, product2]);
+
+    const first = await runMigration();
+    expect(first.suppliersCreated).toBe(2);
+    expect(first.productsCreated).toBe(2);
+
+    const second = await runMigration();
+    expect(second.suppliersCreated).toBe(0);
+    expect(second.productsCreated).toBe(0);
+    expect(second.suppliersAlreadyPresent).toBe(2);
+    expect(second.productsAlreadyPresent).toBe(2);
+    expect(second.conflicts).toEqual([]);
+    expect(backendProductsData).toHaveLength(2);
+    expect(backendSuppliersData).toHaveLength(2);
+  });
+
+  it('skips the demo seed suppliers and products and migrates the real ones', async () => {
+    const seedSupplier = { id: 'seed-s1', name: 'Fornitore Uno', contact: 'info@fornitore1.it' };
+    const seedProduct = { id: 'seed-p1', name: 'Farina 00', unit: 'kg', defaultSupplierId: 'seed-s1' };
+    mockSuppliersToArray.mockResolvedValue([seedSupplier, supplier1]);
+    mockProductsToArray.mockResolvedValue([seedProduct, product1]);
+
+    const report = await runMigration();
+
+    expect(report.suppliersSeedSkipped).toBe(1);
+    expect(report.productsSeedSkipped).toBe(1);
+    expect(report.suppliersCreated).toBe(1);
+    expect(report.productsCreated).toBe(1);
+    expect(report.conflicts).toEqual([]);
+    expect(mockPost.mock.calls.map((c: any[]) => c[1].name)).toEqual(['Fornitore A', 'Prodotto X']);
+  });
+
+  it('a real record that only shares the seed name is not skipped', async () => {
+    // Stesso nome del seed ma contatto diverso: è un dato dell'utente, va migrato.
+    const userSupplier = { id: 'u-s1', name: 'Fornitore Uno', contact: 'altro contatto' };
+    mockSuppliersToArray.mockResolvedValue([userSupplier]);
+    mockProductsToArray.mockResolvedValue([]);
+
+    const report = await runMigration();
+
+    expect(report.suppliersSeedSkipped).toBe(0);
+    expect(report.suppliersCreated).toBe(1);
   });
 });
