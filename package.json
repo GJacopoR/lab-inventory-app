@@ -30,6 +30,7 @@
     "e2e:adopt:frontend:confirm": "node scripts/e2e-lifecycle.mjs adopt:frontend:confirm",
     "e2e:stop": "node scripts/e2e-lifecycle.mjs stop",
     "e2e:backend:test": "node scripts/e2e-lifecycle.mjs test:backend",
+    "e2e:db:reset": "node scripts/e2e-lifecycle.mjs db:reset",
     "e2e:backend:migrate": "node scripts/e2e-lifecycle.mjs migrate",
     "e2e:backend:foreground": "node scripts/e2e-lifecycle.mjs backend:foreground",
     "e2e:test": "node scripts/e2e-lifecycle.mjs test",

@@ -52,16 +52,27 @@ class TestStartupChecks:
 @pytest.mark.asyncio
 class TestSchemaRevisionWarning:
     async def test_no_warning_when_db_at_head(self, setup_database):
-        import os
+        """Il DB di test è creato con alembic upgrade head (PR-8): nessun avviso."""
+        from app import database as db_module
+        from app.startup_checks import warn_if_schema_outdated
+
+        assert await warn_if_schema_outdated(db_module.engine) is None
+
+    async def test_warning_when_revision_differs_from_head(self, setup_database):
+        from sqlalchemy import text
 
         from app import database as db_module
         from app.startup_checks import warn_if_schema_outdated
 
-        message = await warn_if_schema_outdated(db_module.engine)
-        if os.environ.get("E2E_TEST_DB"):
-            assert message is None  # DB E2E migrato con Alembic
-        else:
-            assert message and "alembic" in message.lower()  # schema da create_all
+        async with db_module.engine.begin() as conn:
+            current = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+            await conn.execute(text("UPDATE alembic_version SET version_num = '000_vecchia'"))
+        try:
+            message = await warn_if_schema_outdated(db_module.engine)
+            assert message and "000_vecchia" in message
+        finally:
+            async with db_module.engine.begin() as conn:
+                await conn.execute(text("UPDATE alembic_version SET version_num = :v"), {"v": current})
 
     async def test_warning_never_raises_when_db_unreachable(self):
         from sqlalchemy.ext.asyncio import create_async_engine

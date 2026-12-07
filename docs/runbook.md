@@ -5,6 +5,7 @@
 See `README.md` for all commands. Quick reference:
 - `npm run dev` - Development server
 - `npm run quality` - Full verification (typecheck + test + build + verify:pwa)
+- `npm run e2e:backend:test` - Backend pytest on the dedicated `inventory_test` database (see `docs/runbook-m1b.md` §9)
 
 ## Release/Deploy Checklist
 

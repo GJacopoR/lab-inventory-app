@@ -1,7 +1,7 @@
 name: CI
 
-# Verifica minima del frontend (PR-1, audit M1B). Il job backend (pytest con
-# PostgreSQL) arriverà dopo l'isolamento del DB di test (A04).
+# Verifica del frontend (PR-1) e del backend (PR-8, audit A04): pytest su un PostgreSQL
+# usa e getta con database inventory_test, schema creato da alembic upgrade head.
 on:
   pull_request:
     branches: [dev, main]
@@ -51,3 +51,40 @@ jobs:
             echo "Asset .traineddata tracciati" >&2
             exit 1
           fi
+
+  backend:
+    name: backend (pytest su PostgreSQL, schema Alembic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          # Credenziali fittizie di un container effimero della CI, non usate altrove.
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: inventory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d inventory_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # conftest accetta solo il database inventory_test (mai E2E, demo o produzione).
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/inventory_test
+      ENVIRONMENT: test
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Pytest
+        run: python -m pytest -q

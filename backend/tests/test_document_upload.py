@@ -1,12 +1,7 @@
 """Backend-first document file upload tests (M1B-B-SYNC-13).
 
-Idempotent tests that use unique file names per run so they can be re-exuted
-against a shared/persistent E2E database without colliding with leftover data.
-
-Run against the isolated E2E database:
-    E2E_TEST_DB=1 DATABASE_URL="postgresql+asyncpg://postgres:<pw>@127.0.0.1:55433/inventory_e2e" \
-    JWT_SECRET="test-secret-key-for-testing-only-32chars" \
-    pytest tests/test_document_upload.py -v
+Run on the dedicated test database (inventory_test, recreated on every run):
+    npm run e2e:backend:test -- tests/test_document_upload.py -v
 """
 import hashlib
 import io
