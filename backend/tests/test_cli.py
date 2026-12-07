@@ -1,7 +1,7 @@
 """Test per il comando CLI create-user.
 
-Usa il database di test fornito da conftest (testcontainers Postgres o DB E2E
-tramite E2E_TEST_DB=1). I test sono idempotenti: non presuppongono un DB vuoto.
+Usa il database di test fornito da conftest (inventory_test: runner locale o
+testcontainers). Ogni test parte da tabelle vuote.
 """
 
 from unittest.mock import patch

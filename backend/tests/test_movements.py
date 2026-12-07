@@ -18,6 +18,16 @@ def _unique_int() -> int:
     return int(time.time() * 1000) % 1000000
 
 
+async def _document_id(db_session) -> int:
+    """Crea un documento reale e ne restituisce l'id.
+
+    I test usavano id fissi (5, 7, 42, 77, 99) che esistevano solo per caso nel DB E2E
+    condiviso; sul DB di test vuoto (PR-8) il vincolo di chiave esterna li rifiuta.
+    """
+    from .integrity_helpers import _document
+    return (await _document(db_session, "saved")).id
+
+
 async def _login_as_admin(client: AsyncClient) -> None:
     await client.post("/api/v1/auth/login", json=ADMIN_LOGIN)
 
@@ -633,8 +643,9 @@ class TestStock:
         db_session.add(lot)
         await db_session.flush()
 
+        doc_id = await _document_id(db_session)
         db_session.add_all([
-            Movement(product_id=p.id, lot_id=lot.id, document_id=7, type="IN", quantity=10.0),
+            Movement(product_id=p.id, lot_id=lot.id, document_id=doc_id, type="IN", quantity=10.0),
             Movement(product_id=p.id, lot_id=lot.id, document_id=None, type="OUT", quantity=3.0),
         ])
         await db_session.commit()
@@ -654,18 +665,19 @@ class TestStock:
         db_session.add(p)
         await db_session.flush()
 
+        doc_id = await _document_id(db_session)
         response = await client.post(
             "/api/v1/movements",
             json={
                 "product_id": p.id,
-                "document_id": 42,
+                "document_id": doc_id,
                 "type": "IN",
                 "quantity": 5.0,
             },
         )
         assert response.status_code == 201
         data = response.json()
-        assert data["document_id"] == 42
+        assert data["document_id"] == doc_id
 
     async def test_create_movement_document_id_optional(self, client: AsyncClient, admin_user, db_session):
         """POST /movements without document_id accepts null document_id."""
@@ -696,8 +708,9 @@ class TestStock:
         p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
         db_session.add(p)
         await db_session.flush()
+        doc_id = await _document_id(db_session)
         movement = Movement(
-            product_id=p.id, document_id=99, type="IN", quantity=2.0
+            product_id=p.id, document_id=doc_id, type="IN", quantity=2.0
         )
         db_session.add(movement)
         await db_session.commit()
@@ -707,7 +720,7 @@ class TestStock:
         assert response.status_code == 200
         data = response.json()
         assert data["id"] == movement.id
-        assert data["document_id"] == 99
+        assert data["document_id"] == doc_id
 
     async def test_update_movement_document_id(self, client: AsyncClient, admin_user, db_session):
         """PATCH /movements/{id} updates document_id."""
@@ -722,13 +735,14 @@ class TestStock:
         await db_session.commit()
         await db_session.refresh(movement)
 
+        doc_id = await _document_id(db_session)
         response = await client.patch(
             f"/api/v1/movements/{movement.id}",
-            json={"document_id": 77},
+            json={"document_id": doc_id},
         )
         assert response.status_code == 200
         data = response.json()
-        assert data["document_id"] == 77
+        assert data["document_id"] == doc_id
 
     async def test_clear_movement_document_id(self, client: AsyncClient, admin_user, db_session):
         """PATCH /movements/{id} can clear document_id to null."""
@@ -738,7 +752,7 @@ class TestStock:
         p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
         db_session.add(p)
         await db_session.flush()
-        movement = Movement(product_id=p.id, document_id=5, type="IN", quantity=1.0)
+        movement = Movement(product_id=p.id, document_id=await _document_id(db_session), type="IN", quantity=1.0)
         db_session.add(movement)
         await db_session.commit()
         await db_session.refresh(movement)
