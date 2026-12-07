@@ -1,75 +1,88 @@
-import { useEffect, useState, useCallback } from 'react';
-import { AggregatedItem, listAggregatedItems, getItemWithLots, listMovements } from '../repositories/inventoryRepository';
-import { InventoryLot, InventoryMovement } from '../domain/inventoryTypes';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ExpiryFilter,
+  INVENTORY_PAGE_SIZE,
+  InventoryDetailDto,
+  InventoryItemDto,
+  getInventoryDetailFromBackend,
+  listInventoryFromBackend,
+} from '../repositories/inventoryBackendRepository';
+import { apiErrorMessage } from '../util/online';
+
+/** Attesa dopo l'ultima battuta prima di cercare sul backend. */
+const SEARCH_DEBOUNCE_MS = 300;
 
 /**
- * Hook that encapsulates inventory data loading and UI state.
- * - Loads aggregated items (product‑level view).
- * - Provides search & expiry filtering.
- * - Allows fetching detailed lots and movement history on demand.
+ * Stato della pagina Inventario (PR-6, audit D06): sola lettura dal backend.
+ * Ricerca e filtro di scadenza sono applicati lato server; la lista è paginata
+ * (`loadMore` carica la pagina successiva).
  */
 export function useInventory() {
-  const [items, setItems] = useState<AggregatedItem[]>([]);
+  const [items, setItems] = useState<InventoryItemDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [expiryFilter, setExpiryFilter] = useState<'all' | 'expiring' | 'expired'>('all');
-
-  // Refresh aggregated list
-  const loadItems = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await listAggregatedItems();
-      setItems(data);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [expiryFilter, setExpiryFilter] = useState<ExpiryFilter>('all');
+  const [hasMore, setHasMore] = useState(false);
+  // Scarta le risposte di richieste superate da una più recente (ricerca veloce).
+  const requestSeq = useRef(0);
 
   useEffect(() => {
-    loadItems();
-  }, [loadItems]);
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [search]);
 
-  // Helper to fetch lots for a product
+  const loadPage = useCallback(
+    async (skip: number) => {
+      const seq = ++requestSeq.current;
+      setLoading(true);
+      setError(null);
+      try {
+        const page = await listInventoryFromBackend({
+          search: debouncedSearch || undefined,
+          expiry: expiryFilter,
+          skip,
+          limit: INVENTORY_PAGE_SIZE,
+        });
+        if (seq !== requestSeq.current) return;
+        setItems((prev) => (skip === 0 ? page : [...prev, ...page]));
+        setHasMore(page.length === INVENTORY_PAGE_SIZE);
+      } catch (err) {
+        if (seq !== requestSeq.current) return;
+        if (skip === 0) setItems([]);
+        setHasMore(false);
+        setError(apiErrorMessage(err, "Impossibile caricare l'inventario dal server. Riprova."));
+      } finally {
+        if (seq === requestSeq.current) setLoading(false);
+      }
+    },
+    [debouncedSearch, expiryFilter],
+  );
+
+  useEffect(() => {
+    loadPage(0);
+  }, [loadPage]);
+
+  const refresh = useCallback(() => loadPage(0), [loadPage]);
+  const loadMore = useCallback(() => loadPage(items.length), [loadPage, items.length]);
+
   const fetchItemDetails = useCallback(
-    async (itemId: string) => {
-      const { item, lots } = await getItemWithLots(itemId);
-      return { item, lots } as { item: any; lots: InventoryLot[] };
-    },
-    []
+    (productId: number): Promise<InventoryDetailDto> => getInventoryDetailFromBackend(productId),
+    [],
   );
-
-  // Helper to fetch movements for a product or a specific lot
-  const fetchMovements = useCallback(
-    async (itemId: string, lotId?: string) => {
-      const moves = await listMovements(itemId, lotId);
-      return moves as InventoryMovement[];
-    },
-    []
-  );
-
-  // Derived, filtered list based on search & expiry filter
-  const filteredItems = items.filter((it) => {
-    const matchesSearch = it.name.toLowerCase().includes(search.toLowerCase());
-    if (!matchesSearch) return false;
-    if (expiryFilter === 'all') return true;
-    if (!it.earliestExpiry) return false;
-    const now = new Date();
-    const expiry = new Date(it.earliestExpiry);
-    if (expiryFilter === 'expired') return expiry < now;
-    // expiring soon – define as within next 30 days
-    const diff = expiry.getTime() - now.getTime();
-    return diff > 0 && diff <= 30 * 24 * 60 * 60 * 1000;
-  });
 
   return {
-    items: filteredItems,
+    items,
     loading,
+    error,
     search,
     setSearch,
     expiryFilter,
     setExpiryFilter,
-    refresh: loadItems,
+    hasMore,
+    loadMore,
+    refresh,
     fetchItemDetails,
-    fetchMovements,
   };
 }

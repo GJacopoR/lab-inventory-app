@@ -1,5 +1,11 @@
+/**
+ * Local inventory (Dexie `inventoryItems` / `inventoryLots`), kept read-only for Recipes until
+ * PR-12 (14F). Since PR-6 the Inventory page reads the backend (`inventoryBackendRepository`)
+ * and the local lot/item writes are no longer reachable from the UI: only the development seed
+ * writes these tables.
+ */
 import { db } from './db';
-import { InventoryItem, InventoryLot, InventoryMovement, MovementType, UnitOfMeasure, AllergenTag } from '../domain/inventoryTypes';
+import { InventoryItem, InventoryLot, InventoryMovement, UnitOfMeasure, AllergenTag } from '../domain/inventoryTypes';
 import apiClient from '../api/client';
 
 /** Summary of stock movements per document. */
@@ -34,7 +40,10 @@ export interface AggregatedItem {
   lotCount: number;
 }
 
-/** List all inventory items with aggregation (totals, earliest expiry, lot count) */
+/**
+ * Local (Dexie) inventory items with aggregation – still used by Recipes until PR-12 (14F).
+ * The Inventory page no longer uses it: it reads GET /inventory (inventoryBackendRepository).
+ */
 export async function listAggregatedItems(): Promise<AggregatedItem[]> {
   const items = await db.inventoryItems.toArray();
   const lots = await db.inventoryLots.toArray();
@@ -58,16 +67,8 @@ export async function listAggregatedItems(): Promise<AggregatedItem[]> {
   });
 }
 
-/** Get a single item with its lots */
-export async function getItemWithLots(itemId: string): Promise<{ item: InventoryItem; lots: InventoryLot[] }> {
-  const item = await db.inventoryItems.get(itemId);
-  if (!item) throw new Error('Item not found');
-  const lots = await db.inventoryLots.where('itemId').equals(itemId).toArray();
-  return { item, lots };
-}
-
-/** Create a new inventory item */
-export async function createItem(data: { name: string; sku?: string; defaultUnit: string; notes?: string; labelMetadata?: { labelName?: string; allergenTags: AllergenTag[]; mayContain?: AllergenTag[] } }): Promise<InventoryItem> {
+/** Create a local inventory item – used only by the development seed (not exported, PR-6). */
+async function createItem(data: { name: string; sku?: string; defaultUnit: string; notes?: string; labelMetadata?: { labelName?: string; allergenTags: AllergenTag[]; mayContain?: AllergenTag[] } }): Promise<InventoryItem> {
   const now = new Date().toISOString();
   const newItem: InventoryItem = {
     id: genId(),
@@ -83,8 +84,11 @@ export async function createItem(data: { name: string; sku?: string; defaultUnit
   return newItem;
 }
 
-/** Create a new lot for an item – also creates a movement of type create_lot */
-export async function createLot(params: {
+/**
+ * Create a local lot – used only by the development seed (not exported, PR-6).
+ * The Inventory page reads lots from the backend; local lot writes are disabled (audit D06).
+ */
+async function createLot(params: {
   itemId: string;
   lotNumber?: string;
   quantity: number;
@@ -122,102 +126,12 @@ export async function createLot(params: {
   return lot;
 }
 
-/** Update an existing lot – creates a movement of type update_lot with delta */
-export async function updateLot(lotId: string, updates: {
-  quantity?: number;
-  unit?: string;
-  expiryDate?: string | null;
-  supplier?: string;
-  purchaseDocumentRef?: string;
-}): Promise<InventoryLot> {
-  const existing = await db.inventoryLots.get(lotId);
-  if (!existing) throw new Error('Lot not found');
-  const now = new Date().toISOString();
-  const delta = updates.quantity !== undefined ? updates.quantity - existing.quantity : 0;
-  const updatedLot: InventoryLot = {
-    ...existing,
-    ...updates,
-    unit: (updates.unit ?? existing.unit) as UnitOfMeasure,
-    updatedAt: now,
-  };
-  await db.inventoryLots.put(updatedLot);
-  if (delta !== 0) {
-    const movement: InventoryMovement = {
-      id: genId(),
-      itemId: existing.itemId,
-      lotId: lotId,
-      type: 'update_lot',
-      quantityDelta: delta,
-      unit: (updates.unit ?? existing.unit) as UnitOfMeasure,
-      createdAt: now,
-    };
-    await db.inventoryMovements.add(movement);
-  }
-  return updatedLot;
-}
-
-/** Delete a lot – creates a movement of type delete_lot with negative quantity */
-export async function deleteLot(lotId: string): Promise<void> {
-  const existing = await db.inventoryLots.get(lotId);
-  if (!existing) throw new Error('Lot not found');
-  const now = new Date().toISOString();
-  await db.inventoryLots.delete(lotId);
-  const movement: InventoryMovement = {
-    id: genId(),
-    itemId: existing.itemId,
-    lotId,
-    type: 'delete_lot',
-    quantityDelta: -existing.quantity,
-    unit: existing.unit as any,
-    createdAt: now,
-  };
-  await db.inventoryMovements.add(movement);
-}
-
-/** List movements for a given item (optionally filter by lot) */
-export async function listMovements(itemId: string, lotId?: string): Promise<InventoryMovement[]> {
-  let query = db.inventoryMovements.where('itemId').equals(itemId);
-  if (lotId) query = query.and((m) => m.lotId === lotId);
-  return query.toArray();
-}
-
-/** List movements linked to a given document (by documentId). */
-export async function listMovementsByDocument(documentId: string): Promise<InventoryMovement[]> {
-  return db.inventoryMovements.filter((m: InventoryMovement) => m.documentId === documentId).toArray();
-}
-
 /** Get stock summary for a document from the backend API. */
 export async function getStockByDocument(documentId: string): Promise<StockByDocument | null> {
   const response = await apiClient.get<StockByDocument>('/movements/stock-by-document', {
     params: { document_id: documentId },
   });
   return response.data;
-}
-
-/** Create a movement linked to an item/lot and optionally a source document. */
-export async function createMovement(params: {
-  itemId: string;
-  lotId?: string | null;
-  type: MovementType;
-  quantityDelta: number;
-  unit: UnitOfMeasure;
-  reason?: string;
-  documentId?: string | null;
-}): Promise<InventoryMovement> {
-  const now = new Date().toISOString();
-  const movement: InventoryMovement = {
-    id: genId(),
-    itemId: params.itemId,
-    lotId: params.lotId ?? null,
-    type: params.type,
-    quantityDelta: params.quantityDelta,
-    unit: params.unit as UnitOfMeasure,
-    reason: params.reason ?? undefined,
-    createdAt: now,
-    documentId: params.documentId ?? null,
-  };
-  await db.inventoryMovements.add(movement);
-  return movement;
 }
 
 /** Seed demo inventory data – called only if inventory tables are empty */

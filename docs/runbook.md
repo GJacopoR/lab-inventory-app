@@ -18,6 +18,7 @@ See `README.md` for all commands. Quick reference:
 1. Load `/lab-inventory-app/` - should show login
 2. Login and navigate to Dashboard
 3. Create a recipe, prepare it, print label
+3b. Inventario → after creating lots from a document, search the product: it shows the stock from the backend and "Dettagli" lists the lot (read-only, no lot buttons)
 4. Go offline - offline banner should appear
 5. Settings → Export (downloads JSON file)
 6. Settings → Restore (shows confirmation)

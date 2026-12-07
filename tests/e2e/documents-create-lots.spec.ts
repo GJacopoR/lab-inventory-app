@@ -329,6 +329,7 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
     // Abbinamento: per ogni riga quantità, unità, lotto univoco e scadenza noti;
     // se nessun prodotto esistente è stato abbinato, crea un nuovo prodotto.
     const lotNumbers: string[] = [];
+    const createdLots: Array<{ productId: number; lotNumber: string; quantity: number }> = [];
     for (let i = 0; i < count; i++) {
       const row = rows.nth(i);
       const expected = OCR_FIXTURE_PRODUCTS[i];
@@ -375,6 +376,7 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
       const lot = lots.find((l: any) => l.lot_number === lotNumbers[i]);
       expect(lot, `lotto ${lotNumbers[i]} creato sul backend`).toBeDefined();
       expect(lot.quantity).toBe(OCR_FIXTURE_PRODUCTS[i].quantity);
+      createdLots.push({ productId: lot.product_id, lotNumber: lot.lot_number, quantity: lot.quantity });
     }
 
     const stockRes = await apiFetch(`/api/v1/movements/stock-by-document?document_id=${documentId}`, { token });
@@ -387,6 +389,37 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
     expect(entry.movements_count).toBe(OCR_FIXTURE_PRODUCTS.length);
     expect(entry.total_in).toBe(expectedTotal);
     expect(entry.net_quantity).toBe(expectedTotal);
+
+    // PR-6 (audit D06): i lotti creati da create-lots compaiono in /inventory, letto dal backend.
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/inventory');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page.locator('h1:has-text("Inventario")').first()).toBeVisible({ timeout: 10000 });
+    for (let i = 0; i < createdLots.length; i++) {
+      const created = createdLots[i];
+      const searched = page.waitForResponse(
+        (res: any) => res.url().includes('/api/v1/inventory?') && res.url().includes('search='),
+        { timeout: 15000 },
+      );
+      await page.fill('[data-testid="inventory-search"]', OCR_FIXTURE_PRODUCTS[i].name);
+      expect((await searched).status(), 'GET /inventory con ricerca').toBe(200);
+      const row = page.locator(`[data-testid="inventory-row"][data-product-id="${created.productId}"]`);
+      // Più prodotti possono avere lo stesso nome (esecuzioni precedenti): pagina finché compare.
+      for (let pageNo = 0; pageNo < 20 && (await row.count()) === 0; pageNo++) {
+        const more = page.locator('button:has-text("Carica altri")');
+        if ((await more.count()) === 0) break;
+        await more.click();
+        await page.waitForTimeout(300);
+      }
+      await expect(row, `prodotto ${created.productId} in /inventory`).toBeVisible({ timeout: 10000 });
+      await row.locator('button:has-text("Dettagli")').click();
+      // Il dettaglio è nel DOM due volte (scheda mobile nascosta e tabella desktop): solo quello visibile.
+      const lotRow = page.locator('[data-testid="inventory-lot-row"]:visible', { hasText: created.lotNumber });
+      await expect(lotRow, `lotto ${created.lotNumber} nel dettaglio inventario`).toBeVisible({ timeout: 10000 });
+      await expect(lotRow).toContainText(`${created.quantity} kg`);
+      await row.locator('button:has-text("Chiudi")').click();
+    }
   });
 
   test('E2E-OCR-02. reload dopo salvataggio review: la review persiste sul backend', async ({ page }) => {

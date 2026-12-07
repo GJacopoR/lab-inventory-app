@@ -20,12 +20,14 @@ src/
 │   ├── MigrationPage.tsx # Admin-only migration Dexie → PostgreSQL
 │   └── Login.tsx         # Auth entry
 ├── hooks/                # React hooks
+│   ├── useInventory.ts   # Inventory page state: GET /inventory (read-only, server-side search/filter/paging)
 │   └── useRecipes.ts
 ├── repositories/         # Data access layer
 │   ├── db.ts             # Dexie schema and singleton
 │   ├── backupRepository.ts # Export/restore functions
 │   ├── documentRepository.ts
-│   ├── inventoryRepository.ts
+│   ├── inventoryRepository.ts        # Local Dexie inventory, read-only for Recipes until PR-12 (dev seed only writes it)
+│   ├── inventoryBackendRepository.ts # Inventory page: GET /inventory, GET /inventory/{product_id} (read-only, no cache)
 │   ├── productRepository.ts      # Product: backend-first (PostgreSQL source, IndexedDB cache)
 │   ├── recipeRepository.ts
 │   ├── supplierRepository.ts     # Supplier: backend-first (PostgreSQL source, IndexedDB cache)
@@ -187,6 +189,29 @@ Client UI  →  Repository (lotRepository)
 Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic migration: `004_lots`.
 
 **Stock integrity (PR-4).** The derived stock is the movement ledger (IN − OUT per product/lot, `GET /movements/stock`); `Lot.quantity` is not part of it. Outbound movements beyond the stock of the same (product, lot) row, and PATCH/DELETE that would make a row negative, are rejected with 409 `insufficient_stock`, serialized with row locks (`SELECT ... FOR UPDATE`). Full rules and error format: `docs/documents-api-contract.md` §7.
+
+## Inventory: read-only from the backend (PR-6, audit D06)
+
+The Inventory page (`/inventory`) shows the stock of the PostgreSQL movement ledger, the same derivation as `GET /movements/stock` (IN − OUT per product and lot, rounded to 6 decimals). It no longer reads or writes the local Dexie `inventoryItems` / `inventoryLots` tables.
+
+```
+Inventory page → useInventory → inventoryBackendRepository
+                  ├─ GET /api/v1/inventory?search=&expiry=&skip=&limit=   (list, 50 per page, "Carica altri")
+                  └─ GET /api/v1/inventory/{product_id}                    (lots of one product, on "Dettagli")
+```
+
+| Endpoint | Returns | Auth |
+|----------|---------|------|
+| `GET /api/v1/inventory` | Products with positive stock, ordered by name and id: `product_id`, `name`, `sku`, `unit`, `total_quantity`, `unlotted_quantity`, `lot_count`, `earliest_expiry`. Filters: `search` (name or SKU, case-insensitive), `expiry` = `all` / `expiring` (earliest expiry within 30 days) / `expired`; paging `skip`, `limit` ≤ 100 | `canRead` |
+| `GET /api/v1/inventory/{product_id}` | Product, `total_quantity`, `unlotted_quantity` and `lots` with non-zero stock (`lot_id`, `lot_number`, `quantity`, `expiry_date`, `supplier_id`, `supplier_name`), ordered by expiry (no expiry last). 404 if the product does not exist | `canRead` |
+
+Rules:
+
+- Aggregation, search, expiry filter and paging run on the server (`backend/app/api/v1/inventory.py`): the page never downloads the whole catalog or ledger (see audit D31).
+- `lot_count` and `earliest_expiry` count only lots with positive stock; products whose stock is zero are not listed.
+- `Lot.quantity` is **not** stock: a lot created via `POST /lots` without movements does not appear (column still disconnected, audit D08 → PR-9).
+- The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>`. The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
+- Recipes and Labels still use the local Dexie inventory (`listAggregatedItems`) until PR-12 (14F); only the development seed writes those tables.
 
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 

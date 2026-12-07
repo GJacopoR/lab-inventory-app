@@ -409,7 +409,7 @@ npm run test:e2e:auth
 ### Procedura per Riga
 1. Apri `https://lab.azienda.it/`
 2. Login con credenziali ruolo
-3. Naviga Inventory → verifica "+ Lotto" visibile (admin/operatore) / nascosto (lettura)
+3. Naviga Inventario → verifica che mostri la giacenza dal server e nessun pulsante "+ Lotto" / "Modifica" / "Elimina" per nessun ruolo (sola lettura da PR-6); "Dettagli" mostra i lotti con giacenza
 4. Attendi 20 min → verifica ancora loggato (refresh automatico)
 5. Click "Esci" → verifica redirect a login
 6. Login admin → Settings → "Esci da tutti i dispositivi" → conferma → verifica logout su **tutti** i device aperti
@@ -425,7 +425,7 @@ npm run test:e2e:auth
 |--------|-------------|----------------------------|
 | **Nessun OCR** | `/api/v1/ocr/extract` non esiste | M1B-B: deploy OCR service |
 | **Nessun upload documenti** | Documents page usa IndexedDB locale | M1B-B: API documents + storage |
-| **Nessuna API inventario** | CRUD lotti/movimenti solo locale | M1B-B: API inventory |
+| **Nessuna API inventario** | CRUD lotti/movimenti solo locale | Superato: lotti e movimenti su PostgreSQL; Inventario in sola lettura via `GET /api/v1/inventory` (PR-6) |
 | **Nessuna API ricette** | Preparazioni/etichette solo locali | M1B-B: API recipes |
 | **Nessuna API etichette** | Stampa da IndexedDB | M1B-B: API labels |
 | **Nessuna migrazione IndexedDB→PG** | Dati locali non sincronizzati | M1B-B: script migrazione |

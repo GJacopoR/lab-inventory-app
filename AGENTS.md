@@ -95,12 +95,11 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 - **Route protection** (`ProtectedRoute.tsx`): `/settings` blocked for non-admin roles
 - **Navigation filtering** (`AuthenticatedShell.tsx`): Settings link hidden for non-admin
-- **UI action visibility** (`InventoryTable.tsx`, `Recipes.tsx`, `RecipeDetail.tsx`, `Documents.tsx`): Create/Edit/Delete buttons hidden based on `canCreate`/`canEdit`/`canDelete`
-- **Runtime guards**: All handler functions check capabilities before executing mutations (e.g., `handleAddLot`, `handleEditLot`, `handleDeleteLot`, `handleUploadDocument`); the backend enforces the same capabilities on every endpoint
+- **UI action visibility** (`Recipes.tsx`, `RecipeDetail.tsx`, `Documents.tsx`, `Movements.tsx`): Create/Edit/Delete buttons hidden based on `canCreate`/`canEdit`/`canDelete`. `InventoryTable.tsx` is read-only for every role since PR-6 (no lot actions)
+- **Runtime guards**: All handler functions check capabilities before executing mutations (e.g., `handleUploadDocument`); the backend enforces the same capabilities on every endpoint
 
 **Key enforcement points**:
-- `+ Lotto` button: `canCreate` required
-- `Modifica`/`Elimina` lot buttons: `canEdit`/`canDelete` required
+- Inventory (`/inventory`): read-only for every role (`GET /inventory` requires `canRead`); no `+ Lotto`, `Modifica`, `Elimina` since PR-6
 - Documents "Carica documento" (upload → OCR → review → crea lotti, `DocumentReviewPanel`): `canCreate` required (invisible for lettura)
 - Recipes create button: `canCreate` required
 - Recipe preparation form: `canCreate` required
@@ -108,7 +107,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 ## Critical Invariants
 
-1. **PostgreSQL (backend FastAPI) is the only source of truth** for the MVP (audit decision Q2, 2026-12-05). IndexedDB/Dexie is a read-only cache for backend entities, kept in the `cache_*` tables: backend repositories write only there, never with `clear()`, and never touch the legacy local tables (`suppliers`, `products`, `lots`, `movements`, `documents`), which feed the migration page and the backup (PR-5, `docs/decisions/006-dexie-backend-cache.md`). Inventory, Recipes and Labels still read/write Dexie until the 14E/14F migration (see `docs/audit/product-audit.md`). The old invariant "All data lives in IndexedDB" is obsolete.
+1. **PostgreSQL (backend FastAPI) is the only source of truth** for the MVP (audit decision Q2, 2026-12-05). IndexedDB/Dexie is a read-only cache for backend entities, kept in the `cache_*` tables: backend repositories write only there, never with `clear()`, and never touch the legacy local tables (`suppliers`, `products`, `lots`, `movements`, `documents`), which feed the migration page and the backup (PR-5, `docs/decisions/006-dexie-backend-cache.md`). Since PR-6 the Inventory page reads the backend only (`GET /inventory`, read-only); Recipes and Labels still read/write Dexie until the 14F migration (PR-12, see `docs/audit/product-audit.md`). The old invariant "All data lives in IndexedDB" is obsolete.
 2. `LabelPreviewModal` is the **single source of truth** for label preview/print - uses `print-none` and `print-label` CSS classes
 3. Service worker registration is **inline in index.html** (not auto-injected) - detects `/lab-inventory-app/` path at runtime
 4. Manifest uses **relative paths** (`.`) for GitHub Pages compatibility
