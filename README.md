@@ -31,7 +31,9 @@ npm run dev          # Start dev server at http://localhost:5173
 | `npm run e2e:stop` | Stop only tracked E2E processes |
 | `npm run e2e:backend:foreground` | Diagnostic E2E backend in foreground on 8011 (same env/DB as 8010, output on the terminal, not tracked; stop with Ctrl+C). Point spec API calls at it with `E2E_BACKEND_URL=http://localhost:8011` |
 | `npm run e2e:test` | Start stack, verify health, run the full `chromium-e2e` project with `playwright.e2e.config.ts` (stack stays up) |
-| `npm run e2e:verify` | Full check: tsc, vitest, build, verify:pwa, script tests, stack up, pytest, Playwright `chromium-e2e`; prints a step/result/duration table, exit code 0/1 |
+| `npm run e2e:backend:test [-- <pytest args>]` | Backend pytest on the dedicated `inventory_test` database (same PostgreSQL 55433), recreated empty on every run; schema via `alembic upgrade head`, tables truncated before each test. Does not need the backend running and never touches `inventory_e2e`. Without `DATABASE_URL`, `cd backend && pytest` uses testcontainers (Docker) |
+| `npm run e2e:db:reset -- --yes-reset-e2e` | Drops and recreates `inventory_e2e`, runs Alembic and the seed (E2E admin user only). Refuses without the flag, on any other database name or port, or while the stack is running. Destructive: run it only on purpose |
+| `npm run e2e:verify` | Full check: tsc, vitest, build, verify:pwa, script tests, stack up, pytest (`inventory_test`), Playwright `chromium-e2e`; prints a step/result/duration table, exit code 0/1 |
 | `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Last N lines (default 100) of the stack logs with secrets redacted (passwords, tokens, JWT, cookies, URL credentials) |
 | `npm run e2e:soak -- --minutes 30` | Frontend stability check: periodic HMR updates on 5174 (only touches the mtime of `src/index.css`) |
 | `npm run check:secrets-tracked` | List names/count of git-tracked `.env*` files without reading them; exit 1 if a non-`.example` one is tracked |

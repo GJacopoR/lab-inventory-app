@@ -348,17 +348,25 @@ certbot certificates
 
 | Suite | Comando | Cosa Copre | Cosa NON Copre |
 |-------|---------|------------|----------------|
-| **Backend Unit** | `cd backend && pytest -v` | Auth flow (26 test), health/ready, token rotation, reuse detection, capabilities | API applicative, OCR, migrazione dati |
+| **Backend** | `npm run e2e:backend:test` (DB `inventory_test` sul PostgreSQL E2E) oppure `cd backend && pytest -v` (testcontainers, serve Docker); in CI job `backend` | Auth, API applicative (prodotti, fornitori, lotti, movimenti, documenti, OCR simulato, inventario), integrità, avvio | OCR reale (coperto dall'E2E) |
 | **Frontend Typecheck** | `npx tsc --noEmit` | Tipi TypeScript, import, props | Runtime behavior |
 | **Frontend Quality** | `npm run quality` | Typecheck + unit tests (vitest) + build + PWA verify (9) | E2E, visual regression |
 | **Frontend Build** | `npm run build` | Produzione bundle, PWA manifest, SW | Runtime su device reali |
 | **E2E Auth** | `npm run test:e2e:auth` | **23 scenari**: login 3 ruoli, refresh, logout, logout-all, offline, protected routes, role-nav, error handling | API applicative, OCR, dati reali |
 | **E2E stack (documenti incl. OCR reale)** | `npm run e2e:test` (o `npm run e2e:verify`) | Progetto `chromium-e2e`: auth/catalogo, lotti, movimenti, giacenza, upload → OCR → review → create-lots | Flusso OCR legacy in-browser (rimosso in PR-7, audit D07) |
 
+### Database dei test backend (PR-8, audit A04)
+- pytest accetta **solo** un database chiamato `inventory_test` (guardia in `backend/tests/conftest.py`): mai `inventory_e2e`, demo o produzione.
+- Lo schema si crea con `alembic upgrade head` una volta per sessione; prima di ogni test le tabelle applicative vengono svuotate (`TRUNCATE ... RESTART IDENTITY`), quindi ogni test parte da un DB vuoto e due esecuzioni consecutive danno lo stesso esito.
+- In CI il job `backend` usa un PostgreSQL di servizio con database `inventory_test`.
+
+### Reset del DB E2E (audit A08)
+`npm run e2e:db:reset -- --yes-reset-e2e` cancella e ricrea `inventory_e2e`, applica le migrazioni e crea solo l'utente admin E2E di `.env.e2e`. Rifiuta senza il flag, su un database diverso da `inventory_e2e`, su una porta diversa da 55433 e con lo stack acceso (prima `npm run e2e:stop`). Dopo il reset: `npm run e2e:start`. L'agente non lo esegue.
+
 ### Esecuzione Completa CI
 ```bash
 # Backend
-cd backend && pytest -v
+npm run e2e:backend:test   # oppure: cd backend && pytest -v (testcontainers)
 
 # Frontend
 cd ..
@@ -522,8 +530,7 @@ Utente creato con successo.
 ### Test
 
 ```bash
-cd backend
-.venv/bin/pytest -q tests/test_cli.py
+npm run e2e:backend:test -- tests/test_cli.py
 ```
 
 ---

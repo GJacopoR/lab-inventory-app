@@ -51,6 +51,7 @@ Può:
 - leggere i log dello stack **solo** con `npm run e2e:logs -- <backend|frontend|ocr> [-n N]` (output redatto). I file grezzi in `tmp/e2e-logs/` non si leggono direttamente; `.e2e/` e `.env*` restano off-limits.
 
 Non può:
+- eseguire `npm run e2e:db:reset` (cancella e ricrea `inventory_e2e`): lo lancia solo l'utente; il DB E2E non si cancella mai su iniziativa dell'agente;
 - usare pkill o kill generici da shell;
 - toccare servizi demo, produzione o processi non tracciati;
 - modificare credenziali reali;
@@ -69,7 +70,9 @@ Non può:
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
 | `npm run e2e:test` | Avvia stack, verifica salute, esegue l'intero progetto `chromium-e2e` (9 spec) con `playwright.e2e.config.ts` |
-| `npm run e2e:verify` | Verifica completa: tsc, vitest, build, verify:pwa, test script, stack (`e2e:up`), pytest, Playwright `chromium-e2e`. Tabella finale passo/esito/durata; exit 0 solo se tutto passa. Output dei passi in `tmp/e2e-logs/verify-<passo>.txt` (redatto) |
+| `npm run e2e:backend:test [-- <pytest args>]` | pytest sul database dedicato `inventory_test` (stesso PostgreSQL 55433), ricreato vuoto a ogni esecuzione; schema via `alembic upgrade head`, tabelle svuotate prima di ogni test. Non serve il backend avviato e `inventory_e2e` non viene toccato. Senza `DATABASE_URL` `cd backend && pytest` usa testcontainers |
+| `npm run e2e:db:reset -- --yes-reset-e2e` | **Solo l'utente.** Cancella e ricrea `inventory_e2e`, applica Alembic e il seed (solo l'admin E2E). Rifiuta senza il flag, se nome/porta non sono `inventory_e2e`/55433 o se lo stack è acceso |
+| `npm run e2e:verify` | Verifica completa: tsc, vitest, build, verify:pwa, test script, stack (`e2e:up`), pytest (`inventory_test`), Playwright `chromium-e2e`. Tabella finale passo/esito/durata; exit 0 solo se tutto passa. Output dei passi in `tmp/e2e-logs/verify-<passo>.txt` (redatto) |
 | `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Ultime N righe (default 100) dei log, con redazione di password, token, JWT, cookie e credenziali negli URL. Unico canale di lettura dei log per l'agente |
 | `npm run e2e:soak -- --minutes 30` | Prova di stabilità del frontend 5174 con aggiornamenti HMR periodici (tocca solo la data di `src/index.css`) |
 | `npm run check:secrets-tracked` | Elenca nomi e conteggio dei file `.env*` tracciati da git, senza leggerli; exit 1 se ne trova uno non `.example` |
