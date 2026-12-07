@@ -30,6 +30,9 @@
  *                   tabella finale passo/esito/durata, exit code 0/1
  *   e2e:backend:test  pytest su inventory_test (stesso PostgreSQL 55433, DB ricreato a ogni
  *                   esecuzione); non serve il backend avviato e inventory_e2e non viene toccato
+ *   e2e:db:reset    ricrea inventory_e2e, applica Alembic e il seed (utente admin E2E).
+ *                   Rifiuta senza --yes-reset-e2e, se nome/porta non sono quelli E2E o se lo
+ *                   stack è acceso. Lo lancia solo l'utente: l'agente non lo esegue
  *
  * Log dei figli: stdout/stderr di backend e frontend vanno direttamente su file
  * (tmp/e2e-logs/{backend,frontend}.txt, in append con marcatore di avvio, azzerati oltre 5 MB) tramite fd; i figli
@@ -42,7 +45,7 @@ import fs from 'fs';
 import path from 'path';
 import http from 'http';
 import { createRedactor, secretsFromEnv, tailLines } from './lib/redact.mjs';
-import { assertTestDbName, recreateDbCommands, TEST_DB_NAME } from './lib/dbGuards.mjs';
+import { assertResetTarget, assertTestDbName, recreateDbCommands, TEST_DB_NAME } from './lib/dbGuards.mjs';
 
 const ROOT = process.cwd();
 const BACKEND_DIR = path.join(ROOT, 'backend');
@@ -1046,6 +1049,88 @@ function cmdTestBackend(env, testArgs = []) {
 }
 
 /**
+ * Ricrea il DB E2E inventory_e2e da zero (PR-8, audit A08): dropdb + createdb, migrazioni
+ * Alembic e seed deterministico (solo l'utente admin E2E di .env.e2e; i dati di prova li
+ * crea ogni spec). Distruttivo: tutti i dati E2E vanno persi.
+ * Guardie, in quest'ordine: conferma --yes-reset-e2e, database inventory_e2e, porta 55433,
+ * stack fermo (nessun backend/frontend tracciato vivo, porta 8010 libera).
+ */
+function cmdDbReset(env, args = []) {
+  return async () => {
+    setupSignalHandlers();
+    let target;
+    try {
+      target = assertResetTarget({
+        args,
+        dbName: env?.E2E_DB_NAME || 'inventory_e2e',
+        dbPort: env?.E2E_DB_PORT || E2E_DB_PORT,
+      });
+    } catch (err) {
+      die(err.message);
+    }
+    if (!env) die('.env.e2e non trovato. Esegui prima: npm run e2e:env:up');
+    const dbHost = env.E2E_DB_HOST || '127.0.0.1';
+    const dbUser = env.E2E_DB_USER || 'postgres';
+    const dbPassword = env.E2E_DB_PASSWORD;
+    const jwtSecret = env.E2E_JWT_SECRET;
+    const adminEmail = env.E2E_ADMIN_EMAIL;
+    const adminPassword = env.E2E_ADMIN_PASSWORD;
+    if (!dbPassword || !jwtSecret || !adminEmail || !adminPassword) {
+      die('.env.e2e manca E2E_DB_PASSWORD, E2E_JWT_SECRET, E2E_ADMIN_EMAIL o E2E_ADMIN_PASSWORD.');
+    }
+
+    const state = readState();
+    for (const key of ['backend', 'frontend']) {
+      if (state[key]?.pid && isProcessAlive(state[key].pid)) {
+        die(`Stack E2E acceso (${key} PID ${state[key].pid}): ferma prima con npm run e2e:stop.`);
+      }
+    }
+    const onBackendPort = findProcessOnPort(E2E_BACKEND_PORT);
+    if (onBackendPort) {
+      die(`Porta ${E2E_BACKEND_PORT} occupata (${onBackendPort.command} PID ${onBackendPort.pid}): il backend E2E tiene connessioni aperte sul DB. Fermalo prima del reset.`);
+    }
+
+    await ensurePostgres();
+    log(`Reset di ${target.dbName} sulla porta ${target.dbPort}: cancello e ricreo il database...`);
+    recreateDatabase(dbUser, target.dbName);
+
+    const databaseUrl = `postgresql+asyncpg://${dbUser}:${dbPassword}@${dbHost}:${target.dbPort}/${target.dbName}`;
+    const childEnv = { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, ENVIRONMENT: 'test' };
+    log('Migrazioni Alembic...');
+    try {
+      execSync(`cd ${BACKEND_DIR} && .venv/bin/alembic upgrade head`, { env: childEnv, stdio: 'inherit' });
+    } catch (err) {
+      die(`Migrazioni Alembic fallite: ${err.message}`);
+    }
+
+    // Seed deterministico: solo l'utente admin E2E. Credenziali via variabili d'ambiente
+    // del processo figlio, mai nella riga di comando né su file.
+    log(`Seed: utente admin E2E ${adminEmail}...`);
+    const seed = [
+      'import asyncio, os',
+      'from app.database import AsyncSessionLocal',
+      'from app.models import User, RoleEnum',
+      'from app.auth.security import hash_password',
+      'async def main():',
+      '    async with AsyncSessionLocal() as db:',
+      '        email = os.environ["E2E_SEED_EMAIL"]',
+      '        db.add(User(username=email, email=email, password_hash=hash_password(os.environ["E2E_SEED_PASSWORD"]), role=RoleEnum.ADMIN, is_active=True))',
+      '        await db.commit()',
+      'asyncio.run(main())',
+    ].join('\n');
+    const r = spawnSync(path.join(BACKEND_DIR, '.venv', 'bin', 'python'), ['-c', seed], {
+      cwd: BACKEND_DIR,
+      env: { ...childEnv, E2E_SEED_EMAIL: adminEmail, E2E_SEED_PASSWORD: adminPassword },
+      encoding: 'utf8',
+    });
+    if (r.status !== 0) die(`Seed fallito (codice ${r.status}). Diagnosi: rieseguire dopo e2e:env:up.`);
+
+    log(`=== ${target.dbName} ricreato: schema alla head Alembic, utente admin E2E presente. Avvia lo stack con npm run e2e:start ===`);
+    process.exit(0);
+  };
+}
+
+/**
  * Applica le migrazioni Alembic al solo DB E2E (PostgreSQL 55433, database inventory_e2e).
  * Guardia obbligatoria: rifiuta se la porta DB non è 55433 o il nome DB non è inventory_e2e.
  * Riusa la costruzione di DATABASE_URL/JWT_SECRET del lifecycle.
@@ -1255,6 +1340,9 @@ switch (command) {
   case 'test:backend':
     cmdTestBackend(env, process.argv.slice(3))().catch((err) => die(err.message || String(err)));
     break;
+  case 'db:reset':
+    cmdDbReset(env, process.argv.slice(3))().catch((err) => die(err.message || String(err)));
+    break;
   case 'migrate':
     cmdMigrateBackend(env)().catch((err) => die(err.message || String(err)));
     break;
@@ -1271,6 +1359,6 @@ switch (command) {
     cmdVerify()().catch((err) => die(err.message || String(err)));
     break;
   default:
-    console.log('Uso: node scripts/e2e-lifecycle.mjs <up|start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]|backend:foreground|logs <backend|frontend|ocr> [-n N]|verify>');
+    console.log('Uso: node scripts/e2e-lifecycle.mjs <up|start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]|db:reset --yes-reset-e2e|backend:foreground|logs <backend|frontend|ocr> [-n N]|verify>');
     process.exit(1);
 }
