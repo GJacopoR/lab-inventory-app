@@ -21,7 +21,7 @@ npm run dev          # Start dev server at http://localhost:5173
 
 | Command | Description |
 |---------|-------------|
-| `npm run test:e2e:e2e` | Full `chromium-e2e` project (8 specs; includes the documents upload → OCR → review → create-lots flow against the real OCR service) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
+| `npm run test:e2e:e2e` | Full `chromium-e2e` project (9 specs; includes the documents upload → OCR → review → create-lots flow against the real OCR service) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
 | `npm run e2e:up` | Cold, idempotent bootstrap: checks Docker (stops with a clear message if it is not running, never launches Docker Desktop), runs `e2e:env:up` if needed, starts E2E PostgreSQL, OCR container, migrations, backend and frontend |
 | `npm run e2e:start` | Start isolated E2E stack (PostgreSQL 55433 + OCR 8008 + Backend 8010 + Frontend 5174); child output goes to `tmp/e2e-logs/*.txt` |
 | `npm run e2e:status` | Show E2E stack status and health checks (backend, frontend, PostgreSQL, OCR, Docker) |

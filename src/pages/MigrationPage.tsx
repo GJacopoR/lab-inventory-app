@@ -107,6 +107,8 @@ const MigrationPage: React.FC = () => {
                   <StatTile label="Prodotti esaminati" value={lastReport.productsExamined} />
                   <StatTile label="Prodotti creati" value={lastReport.productsCreated} className="text-green-700 dark:text-green-400" />
                   <StatTile label="Prodotti già presenti" value={lastReport.productsAlreadyPresent} className="text-blue-700 dark:text-blue-400" />
+                  <StatTile label="Fornitori demo ignorati" value={lastReport.suppliersSeedSkipped ?? 0} />
+                  <StatTile label="Prodotti demo ignorati" value={lastReport.productsSeedSkipped ?? 0} />
                   <StatTile label="Conflitti" value={lastReport.conflicts.length} className="text-amber-700 dark:text-amber-400" />
                   <StatTile label="Errori" value={lastReport.errors.length} className="text-red-700 dark:text-red-400" />
                 </div>

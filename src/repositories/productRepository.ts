@@ -1,10 +1,13 @@
 /**
  * Repository for Product entity.
- * Backend-first: PostgreSQL is source of truth, IndexedDB is read-through cache.
+ * Backend-first: PostgreSQL is source of truth, IndexedDB is a read-only cache.
  * All write operations go through the REST API and update the local cache only on success.
+ * The cache lives in the Dexie table `cache_products` (upsert, never `clear()`, audit D05);
+ * the legacy local table `products` is never touched by this repository.
  */
 import apiClient from '../api/client';
 import { db } from './db';
+import { fetchAllPages, replaceCacheSnapshot, upsertCache } from './cacheSync';
 import type { ProductDto, ProductListItem, ProductFilter } from '../models';
 
 const API_BASE = '/products';
@@ -23,7 +26,7 @@ function mapProduct(data: any): ProductDto {
 }
 
 /** Map backend ProductListItem to frontend ProductListItem. */
-function mapProductListItem(data: any): ProductListItem {
+export function mapProductListItem(data: any): ProductListItem {
   return {
     id: data.id,
     name: data.name,
@@ -33,44 +36,50 @@ function mapProductListItem(data: any): ProductListItem {
   };
 }
 
-/** Sync a single product from backend into IndexedDB cache. */
-async function cacheProduct(product: ProductListItem): Promise<void> {
-  await db.products.put({
-    id: String(product.id),
+/** Cache row = backend list shape (id, name, sku, defaultUnit, defaultSupplierId). */
+function toCacheRow(product: ProductListItem): ProductListItem {
+  return {
+    id: product.id,
     name: product.name,
-    unit: product.defaultUnit,
-    defaultSupplierId: product.defaultSupplierId?.toString() ?? undefined,
-  });
+    sku: product.sku,
+    defaultUnit: product.defaultUnit,
+    defaultSupplierId: product.defaultSupplierId,
+  };
 }
 
-/** Sync multiple products from backend into IndexedDB cache. */
-async function cacheProducts(products: ProductListItem[]): Promise<void> {
-  await db.transaction('rw', db.products, async () => {
-    await db.products.clear();
-    await db.products.bulkAdd(
-      products.map((p) => ({
-        id: String(p.id),
-        name: p.name,
-        unit: p.defaultUnit,
-        defaultSupplierId: p.defaultSupplierId?.toString() ?? undefined,
-      }))
-    );
-  });
+/** Upsert a single product into the cache. */
+async function cacheProduct(product: ProductListItem): Promise<void> {
+  await upsertCache(db.cache_products, [toCacheRow(product)]);
 }
 
-/** List products from backend and refresh the local cache. */
+/**
+ * List products from backend and refresh the local cache (never `clear()`).
+ * - default: one request with the given filters/`skip`/`limit` (backend default 50), cache upsert only;
+ * - `fetchAll`: every page (`limit` 100, the backend maximum); without other filters the
+ *   cache is aligned to the full backend list, with filters it is upserted only.
+ */
 export async function listProductsFromBackend(
-  filter?: ProductFilter
+  filter?: ProductFilter & { fetchAll?: boolean }
 ): Promise<ProductListItem[]> {
   const params: Record<string, string | number> = {};
   if (filter?.search) params.search = filter.search;
   if (filter?.supplierId !== undefined) params.supplier_id = filter.supplierId;
-  if (filter?.skip !== undefined) params.skip = filter.skip;
-  if (filter?.limit !== undefined) params.limit = filter.limit;
 
-  const response = await apiClient.get<ProductListItem[]>(API_BASE, { params });
-  const items = response.data.map(mapProductListItem);
-  await cacheProducts(items);
+  if (!filter?.fetchAll) {
+    if (filter?.skip !== undefined) params.skip = filter.skip;
+    if (filter?.limit !== undefined) params.limit = filter.limit;
+    const response = await apiClient.get<ProductListItem[]>(API_BASE, { params });
+    const items = response.data.map(mapProductListItem);
+    await upsertCache(db.cache_products, items.map(toCacheRow));
+    return items;
+  }
+
+  const items = (await fetchAllPages<unknown>(API_BASE, params)).map(mapProductListItem);
+  if (Object.keys(params).length === 0) {
+    await replaceCacheSnapshot(db.cache_products, items.map(toCacheRow));
+  } else {
+    await upsertCache(db.cache_products, items.map(toCacheRow));
+  }
   return items;
 }
 
@@ -119,32 +128,17 @@ export async function updateProductBackend(
 /** Delete a product via backend, then remove from local cache. */
 export async function deleteProductBackend(id: number): Promise<void> {
   await apiClient.delete(`${API_BASE}/${id}`);
-  await db.products.delete(String(id));
+  await db.cache_products.delete(id);
 }
 
-/** Read products from IndexedDB cache (read-only, no backend call). */
+/** Read products from the IndexedDB cache (read-only, no backend call). */
 export async function listProductsFromCache(): Promise<ProductListItem[]> {
-  const rows = await db.products.toArray();
-  return rows.map((r) => ({
-    id: Number(r.id),
-    name: r.name,
-    defaultUnit: r.unit,
-    defaultSupplierId: r.defaultSupplierId ? Number(r.defaultSupplierId) : undefined,
-  }));
+  return db.cache_products.orderBy('id').toArray();
 }
 
-/** Read a single product from IndexedDB cache. */
+/** Read a single product from the IndexedDB cache. */
 export async function getProductFromCache(id: number): Promise<ProductDto | undefined> {
-  const row = await db.products.get(String(id));
+  const row = await db.cache_products.get(id);
   if (!row) return undefined;
-  return {
-    id: Number(row.id),
-    name: row.name,
-    defaultUnit: rUnit(row),
-    defaultSupplierId: row.defaultSupplierId ? Number(row.defaultSupplierId) : undefined,
-  };
-}
-
-function rUnit(row: { unit?: string | null }): string {
-  return row.unit ?? 'unit';
+  return { ...row };
 }

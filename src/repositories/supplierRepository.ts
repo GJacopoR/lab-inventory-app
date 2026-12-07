@@ -1,10 +1,13 @@
 /**
  * Repository for Supplier entity.
- * Backend-first: PostgreSQL is source of truth, IndexedDB is read-through cache.
+ * Backend-first: PostgreSQL is source of truth, IndexedDB is a read-only cache.
  * All write operations go through the REST API and update the local cache only on success.
+ * The cache lives in the Dexie table `cache_suppliers` (upsert, never `clear()`, audit D05);
+ * the legacy local table `suppliers` is never touched by this repository.
  */
 import apiClient from '../api/client';
 import { db } from './db';
+import { fetchAllPages, replaceCacheSnapshot, upsertCache } from './cacheSync';
 import type { SupplierDto, SupplierListItem } from '../models';
 
 const API_BASE = '/suppliers';
@@ -21,7 +24,7 @@ function mapSupplier(data: any): SupplierDto {
 }
 
 /** Map backend SupplierListItem to frontend SupplierListItem. */
-function mapSupplierListItem(data: any): SupplierListItem {
+export function mapSupplierListItem(data: any): SupplierListItem {
   return {
     id: data.id,
     name: data.name,
@@ -29,34 +32,33 @@ function mapSupplierListItem(data: any): SupplierListItem {
   };
 }
 
-/** Sync a single supplier from backend into IndexedDB cache. */
+/** Cache row = backend list shape. */
+function toCacheRow(supplier: SupplierListItem): SupplierListItem {
+  return { id: supplier.id, name: supplier.name, contact: supplier.contact };
+}
+
+/** Upsert a single supplier into the cache. */
 async function cacheSupplier(supplier: SupplierListItem): Promise<void> {
-  await db.suppliers.put({
-    id: String(supplier.id),
-    name: supplier.name,
-    contact: supplier.contact ?? undefined,
-  });
+  await upsertCache(db.cache_suppliers, [toCacheRow(supplier)]);
 }
 
-/** Sync multiple suppliers from backend into IndexedDB cache. */
-async function cacheSuppliers(suppliers: SupplierListItem[]): Promise<void> {
-  await db.transaction('rw', db.suppliers, async () => {
-    await db.suppliers.clear();
-    await db.suppliers.bulkAdd(
-      suppliers.map((s) => ({
-        id: String(s.id),
-        name: s.name,
-        contact: s.contact ?? undefined,
-      }))
-    );
-  });
-}
-
-/** List suppliers from backend and refresh the local cache. */
-export async function listSuppliersFromBackend(): Promise<SupplierListItem[]> {
-  const response = await apiClient.get<SupplierListItem[]>(API_BASE);
-  const items = response.data.map(mapSupplierListItem);
-  await cacheSuppliers(items);
+/**
+ * List suppliers from backend and refresh the local cache (never `clear()`).
+ * - default: one request (backend default 50), cache upsert only;
+ * - `fetchAll`: every page (`limit` 100, the backend maximum) and the cache is aligned
+ *   to the full backend list.
+ */
+export async function listSuppliersFromBackend(
+  filter?: { fetchAll?: boolean }
+): Promise<SupplierListItem[]> {
+  if (!filter?.fetchAll) {
+    const response = await apiClient.get<SupplierListItem[]>(API_BASE);
+    const items = response.data.map(mapSupplierListItem);
+    await upsertCache(db.cache_suppliers, items.map(toCacheRow));
+    return items;
+  }
+  const items = (await fetchAllPages<unknown>(API_BASE)).map(mapSupplierListItem);
+  await replaceCacheSnapshot(db.cache_suppliers, items.map(toCacheRow));
   return items;
 }
 
@@ -93,26 +95,17 @@ export async function updateSupplierBackend(
 /** Delete a supplier via backend, then remove from local cache. */
 export async function deleteSupplierBackend(id: number): Promise<void> {
   await apiClient.delete(`${API_BASE}/${id}`);
-  await db.suppliers.delete(String(id));
+  await db.cache_suppliers.delete(id);
 }
 
-/** Read suppliers from IndexedDB cache (read-only, no backend call). */
+/** Read suppliers from the IndexedDB cache (read-only, no backend call). */
 export async function listSuppliersFromCache(): Promise<SupplierListItem[]> {
-  const rows = await db.suppliers.toArray();
-  return rows.map((r) => ({
-    id: Number(r.id),
-    name: r.name,
-    contact: r.contact ?? undefined,
-  }));
+  return db.cache_suppliers.orderBy('id').toArray();
 }
 
-/** Read a single supplier from IndexedDB cache. */
+/** Read a single supplier from the IndexedDB cache. */
 export async function getSupplierFromCache(id: number): Promise<SupplierDto | undefined> {
-  const row = await db.suppliers.get(String(id));
+  const row = await db.cache_suppliers.get(id);
   if (!row) return undefined;
-  return {
-    id: Number(row.id),
-    name: row.name,
-    contact: row.contact ?? undefined,
-  };
+  return { ...row };
 }

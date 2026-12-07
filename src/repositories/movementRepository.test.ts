@@ -22,22 +22,14 @@ vi.mock('../api/client', () => ({
     delete: vi.fn(),
   },
 }));
-vi.mock('./db', () => ({
-  db: {
-    movements: {
-      toArray: vi.fn(),
-      get: vi.fn(),
-      put: vi.fn(),
-      delete: vi.fn(),
-      clear: vi.fn(),
-      bulkAdd: vi.fn(),
-    },
-    transaction: vi.fn(),
-  },
-}));
+vi.mock('./db', async () => {
+  const { createFakeDb } = await import('../test/fakeDexie');
+  return { db: createFakeDb(['cache_movements', 'movements']) };
+});
 
 import apiClient from '../api/client';
 import { db } from './db';
+import { resetFakeDb, type FakeDb, type FakeTable } from '../test/fakeDexie';
 import {
   listMovementsFromBackend,
   getMovementFromBackend,
@@ -52,12 +44,9 @@ const mockGet = vi.mocked(apiClient.get);
 const mockPost = vi.mocked(apiClient.post);
 const mockPatch = vi.mocked(apiClient.patch);
 const mockDelete = vi.mocked(apiClient.delete);
-const mockMovementsToArray = vi.mocked(db.movements.toArray);
-const mockMovementsGet = vi.mocked(db.movements.get);
-const mockMovementsPut = vi.mocked(db.movements.put);
-const mockMovementsDelete = vi.mocked(db.movements.delete);
-const mockMovementsBulkAdd = vi.mocked(db.movements.bulkAdd);
-const mockTransaction = vi.mocked(db.transaction);
+const fakeDb = db as unknown as FakeDb;
+const cache = fakeDb.cache_movements as FakeTable;
+const legacy = fakeDb.movements as FakeTable;
 
 const movement1 = {
   id: 1,
@@ -85,10 +74,7 @@ const movement2 = {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorageMock.clear();
-  (mockTransaction as any).mockImplementation(async (..._args: any[]) => {
-    const fn = _args[_args.length - 1];
-    if (typeof fn === 'function') await fn();
-  });
+  resetFakeDb(fakeDb);
 });
 
 afterEach(() => {
@@ -98,14 +84,13 @@ afterEach(() => {
 describe('movementRepository backend', () => {
   it('listMovementsFromBackend fetches and caches movements', async () => {
     mockGet.mockResolvedValue({ data: [movement1, movement2] } as any);
-    mockMovementsToArray.mockResolvedValue([]);
 
     const items = await listMovementsFromBackend();
 
     expect(mockGet).toHaveBeenCalledWith('/movements', { params: {} });
     expect(items).toHaveLength(2);
     expect(items[0].type).toBe('IN');
-    expect(mockMovementsBulkAdd).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('getMovementFromBackend fetches single movement and caches it', async () => {
@@ -115,7 +100,7 @@ describe('movementRepository backend', () => {
 
     expect(mockGet).toHaveBeenCalledWith('/movements/1');
     expect(movement.id).toBe(1);
-    expect(mockMovementsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('createMovementBackend writes through API then cache', async () => {
@@ -138,7 +123,7 @@ describe('movementRepository backend', () => {
       note: undefined,
     });
     expect(movement.id).toBe(99);
-    expect(mockMovementsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('createMovementBackend does not touch Dexie on API error', async () => {
@@ -150,7 +135,7 @@ describe('movementRepository backend', () => {
     mockPost.mockRejectedValue(new Error('API down') as any);
 
     await expect(createMovementBackend(input)).rejects.toThrow('API down');
-    expect(mockMovementsPut).not.toHaveBeenCalled();
+    expect(cache.bulkPut).not.toHaveBeenCalled();
   });
 
   it('updateMovementBackend writes through API then cache', async () => {
@@ -167,7 +152,7 @@ describe('movementRepository backend', () => {
       note: undefined,
     });
     expect(movement.quantity).toBe(7);
-    expect(mockMovementsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('deleteMovementBackend deletes via API then cache', async () => {
@@ -176,12 +161,11 @@ describe('movementRepository backend', () => {
     await deleteMovementBackend(1);
 
     expect(mockDelete).toHaveBeenCalledWith('/movements/1');
-    expect(mockMovementsDelete).toHaveBeenCalledWith('1');
+    expect(cache.delete).toHaveBeenCalledWith(1);
   });
 
   it('listMovementsFromBackend forwards search and filters', async () => {
     mockGet.mockResolvedValue({ data: [] } as any);
-    mockMovementsToArray.mockResolvedValue([]);
 
     await listMovementsFromBackend({
       search: 'IN',
@@ -199,54 +183,102 @@ describe('movementRepository backend', () => {
 });
 
 describe('movementRepository cache', () => {
-  it('listMovementsFromCache maps Dexie rows', async () => {
-    mockMovementsToArray.mockResolvedValue([
-      {
-        id: '1',
-        productId: '10',
-        supplierId: '1',
-        lotId: '5',
-        type: 'IN',
-        quantity: 10.5,
-        note: 'Entrata merce',
-        createdAt: '2026-01-01',
-      },
-    ] as any);
+  it('listMovementsFromCache reads the cache_movements table, not the legacy one', async () => {
+    cache.seed([{ id: 1, product_id: 10, supplier_id: 1, lot_id: 5, type: 'IN', quantity: 10.5, note: 'Entrata merce' }]);
+    legacy.seed([{ id: 'legacy-uuid-1', lotId: 'l-uuid', type: 'IN', quantity: 3, timestamp: '2025-01-01' }]);
 
     const items = await listMovementsFromCache();
 
     expect(items).toHaveLength(1);
     expect(items[0].id).toBe(1);
-    expect(items[0].product_id).toBe(10);
-    expect(items[0].supplier_id).toBe(1);
-    expect(items[0].lot_id).toBe(5);
     expect(items[0].type).toBe('IN');
   });
 
   it('getMovementFromCache returns undefined when missing', async () => {
-    mockMovementsGet.mockResolvedValue(undefined);
-
-    const movement = await getMovementFromCache(999);
-
-    expect(movement).toBeUndefined();
+    expect(await getMovementFromCache(999)).toBeUndefined();
   });
 
-  it('getMovementFromCache maps Dexie row', async () => {
-    mockMovementsGet.mockResolvedValue({
-      id: '1',
-      productId: '10',
-      supplierId: '1',
-      lotId: '5',
-      type: 'IN',
-      quantity: 10.5,
-      note: 'Entrata merce',
-      createdAt: '2026-01-01',
-    } as any);
+  it('getMovementFromCache returns the cached row', async () => {
+    cache.seed([{ id: 1, product_id: 10, supplier_id: 1, lot_id: 5, type: 'IN', quantity: 10.5, note: 'Entrata merce' }]);
 
-    const movement = await getMovementFromCache(1);
+    const row = await getMovementFromCache(1);
 
-    expect(movement).toBeDefined();
-    expect(movement!.id).toBe(1);
-    expect(movement!.type).toBe('IN');
+    expect(row).toBeDefined();
+    expect(row!.id).toBe(1);
+    expect(row!.type).toBe('IN');
+  });
+});
+
+describe('movementRepository cache safety (audit D05)', () => {
+  const backendRow = (id: number) => ({ id: id, product_id: 10, supplier_id: null, lot_id: null, type: 'IN', quantity: 1, note: null });
+
+  it('a full list (fetchAll) never touches the legacy movements table and never calls clear()', async () => {
+    legacy.seed([{ id: 'legacy-uuid-1', lotId: 'l-uuid', type: 'IN', quantity: 3, timestamp: '2025-01-01' }]);
+    mockGet.mockResolvedValue({ data: [{ id: 1, product_id: 10, supplier_id: null, lot_id: null, type: 'IN', quantity: 1, note: null }, { id: 2, product_id: 10, supplier_id: null, lot_id: null, type: 'IN', quantity: 1, note: null }] } as any);
+
+    await listMovementsFromBackend({ fetchAll: true });
+
+    expect(legacy.rows.size).toBe(1);
+    expect(legacy.rows.get('legacy-uuid-1')).toBeDefined();
+    expect(legacy.clear).not.toHaveBeenCalled();
+    expect(legacy.bulkAdd).not.toHaveBeenCalled();
+    expect(legacy.put).not.toHaveBeenCalled();
+    expect(cache.clear).not.toHaveBeenCalled();
+    expect(cache.rows.size).toBe(2);
+  });
+
+  it('fetchAll reads every page (limit 100) so the cache equals the backend total', async () => {
+    const all = Array.from({ length: 230 }, (_, i) => backendRow(i + 1));
+    mockGet.mockImplementation(async (_url: string, cfg?: any) => {
+      const { skip, limit } = cfg.params;
+      return { data: all.slice(skip, skip + limit) } as any;
+    });
+
+    const items = await listMovementsFromBackend({ fetchAll: true });
+
+    expect(items).toHaveLength(230);
+    expect(mockGet).toHaveBeenCalledTimes(3);
+    expect(mockGet.mock.calls.map((c: any[]) => c[1].params.skip)).toEqual([0, 100, 200]);
+    expect(cache.rows.size).toBe(230);
+  });
+
+  it('fetchAll without filters removes cached rows deleted in the backend and keeps the others', async () => {
+    cache.seed([backendRow(1), backendRow(2), backendRow(3)]);
+    mockGet.mockResolvedValue({ data: [backendRow(1), backendRow(3), backendRow(4)] } as any);
+
+    await listMovementsFromBackend({ fetchAll: true });
+
+    expect([...cache.rows.keys()].sort()).toEqual([1, 3, 4]);
+  });
+
+  it('fetchAll with a filter only upserts: rows outside the filter stay in the cache', async () => {
+    cache.seed([backendRow(1), backendRow(2)]);
+    mockGet.mockResolvedValue({ data: [backendRow(2), backendRow(5)] } as any);
+
+    await listMovementsFromBackend({ product_id: 10, fetchAll: true });
+
+    expect([...cache.rows.keys()].sort()).toEqual([1, 2, 5]);
+    expect(cache.bulkDelete).not.toHaveBeenCalled();
+  });
+
+  it('the default call is one request and only upserts (no full-ledger download)', async () => {
+    cache.seed([backendRow(1), backendRow(2)]);
+    mockGet.mockResolvedValue({ data: [backendRow(2), backendRow(3)] } as any);
+
+    await listMovementsFromBackend();
+
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect([...cache.rows.keys()].sort()).toEqual([1, 2, 3]);
+    expect(cache.bulkDelete).not.toHaveBeenCalled();
+  });
+
+  it('a single explicit page only upserts', async () => {
+    cache.seed([backendRow(1), backendRow(2)]);
+    mockGet.mockResolvedValue({ data: [backendRow(2)] } as any);
+
+    await listMovementsFromBackend({ skip: 0, limit: 1 });
+
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect([...cache.rows.keys()].sort()).toEqual([1, 2]);
   });
 });

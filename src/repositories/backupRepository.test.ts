@@ -5,7 +5,6 @@ describe('backup validation', () => {
   const makeValidBackup = (overrides: Partial<AppBackup> = {}): AppBackup => ({
     version: '1.0',
     exportedAt: '2024-01-01T00:00:00.000Z',
-    users: [],
     suppliers: [],
     products: [],
     inventoryItems: [],
@@ -26,9 +25,14 @@ describe('backup validation', () => {
 
   it('accepts valid backup with populated data', () => {
     const validBackup = makeValidBackup({
-      users: [{ id: 'u1', username: 'test', passwordHash: 'hash123', role: 'admin' }],
+      suppliers: [{ id: 's1', name: 'Fornitore', contact: 'tel' }],
     });
     expect(validateBackup(validBackup)).toBe(true);
+  });
+
+  it('accepts a pre-v2 backup that still has the legacy users array (ignored on restore)', () => {
+    const legacyBackup = makeValidBackup({ users: [{ id: 'u1' }] });
+    expect(validateBackup(legacyBackup)).toBe(true);
   });
 
   it('rejects missing version', () => {
@@ -62,6 +66,11 @@ describe('backup validation', () => {
   });
 
   it('rejects non-array entity values', () => {
+    const badBackup = makeValidBackup({ documents: 'not-an-array' } as unknown as AppBackup);
+    expect(validateBackup(badBackup)).toBe(false);
+  });
+
+  it('rejects a legacy users key that is not an array', () => {
     const badBackup = makeValidBackup({ users: 'not-an-array' } as unknown as AppBackup);
     expect(validateBackup(badBackup)).toBe(false);
   });

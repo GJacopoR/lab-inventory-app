@@ -22,6 +22,7 @@ export default defineConfig({
     'documents-backend.spec.ts',
     'documents-upload.spec.ts',
     'documents-create-lots.spec.ts',
+    'dexie-cache.spec.ts',
   ],
   // Le spec condividono il DB E2E: esecuzione seriale.
   fullyParallel: false,

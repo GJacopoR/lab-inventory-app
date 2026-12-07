@@ -22,22 +22,14 @@ vi.mock('../api/client', () => ({
     delete: vi.fn(),
   },
 }));
-vi.mock('./db', () => ({
-  db: {
-    lots: {
-      toArray: vi.fn(),
-      get: vi.fn(),
-      put: vi.fn(),
-      delete: vi.fn(),
-      clear: vi.fn(),
-      bulkAdd: vi.fn(),
-    },
-    transaction: vi.fn(),
-  },
-}));
+vi.mock('./db', async () => {
+  const { createFakeDb } = await import('../test/fakeDexie');
+  return { db: createFakeDb(['cache_lots', 'lots']) };
+});
 
 import apiClient from '../api/client';
 import { db } from './db';
+import { resetFakeDb, type FakeDb, type FakeTable } from '../test/fakeDexie';
 import {
   listLotsFromBackend,
   getLotFromBackend,
@@ -52,12 +44,9 @@ const mockGet = vi.mocked(apiClient.get);
 const mockPost = vi.mocked(apiClient.post);
 const mockPatch = vi.mocked(apiClient.patch);
 const mockDelete = vi.mocked(apiClient.delete);
-const mockLotsToArray = vi.mocked(db.lots.toArray);
-const mockLotsGet = vi.mocked(db.lots.get);
-const mockLotsPut = vi.mocked(db.lots.put);
-const mockLotsDelete = vi.mocked(db.lots.delete);
-const mockLotsBulkAdd = vi.mocked(db.lots.bulkAdd);
-const mockTransaction = vi.mocked(db.transaction);
+const fakeDb = db as unknown as FakeDb;
+const cache = fakeDb.cache_lots as FakeTable;
+const legacy = fakeDb.lots as FakeTable;
 
 const lot1 = { id: 1, product_id: 10, supplier_id: 1, quantity: 10.5, lot_number: 'LOT-001', expiry_date: '2026-12-31T00:00:00Z', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' };
 const lot2 = { id: 2, product_id: 11, supplier_id: null, quantity: 0, lot_number: 'LOT-002', expiry_date: null, created_at: '2026-01-02T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' };
@@ -65,10 +54,7 @@ const lot2 = { id: 2, product_id: 11, supplier_id: null, quantity: 0, lot_number
 beforeEach(() => {
   vi.clearAllMocks();
   localStorageMock.clear();
-  (mockTransaction as any).mockImplementation(async (..._args: any[]) => {
-    const fn = _args[_args.length - 1];
-    if (typeof fn === 'function') await fn();
-  });
+  resetFakeDb(fakeDb);
 });
 
 afterEach(() => {
@@ -78,14 +64,13 @@ afterEach(() => {
 describe('lotRepository backend', () => {
   it('listLotsFromBackend fetches and caches lots', async () => {
     mockGet.mockResolvedValue({ data: [lot1, lot2] } as any);
-    mockLotsToArray.mockResolvedValue([]);
 
     const items = await listLotsFromBackend();
 
     expect(mockGet).toHaveBeenCalledWith('/lots', { params: {} });
     expect(items).toHaveLength(2);
     expect(items[0].lot_number).toBe('LOT-001');
-    expect(mockLotsBulkAdd).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('getLotFromBackend fetches single lot and caches it', async () => {
@@ -95,7 +80,7 @@ describe('lotRepository backend', () => {
 
     expect(mockGet).toHaveBeenCalledWith('/lots/1');
     expect(lot.id).toBe(1);
-    expect(mockLotsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('createLotBackend writes through API then cache', async () => {
@@ -112,7 +97,7 @@ describe('lotRepository backend', () => {
       lot_number: 'LOT-NEW',
     });
     expect(lot.id).toBe(99);
-    expect(mockLotsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('createLotBackend does not touch Dexie on API error', async () => {
@@ -120,7 +105,7 @@ describe('lotRepository backend', () => {
     mockPost.mockRejectedValue(new Error('API down') as any);
 
     await expect(createLotBackend(input)).rejects.toThrow('API down');
-    expect(mockLotsPut).not.toHaveBeenCalled();
+    expect(cache.bulkPut).not.toHaveBeenCalled();
   });
 
   it('updateLotBackend writes through API then cache', async () => {
@@ -130,7 +115,7 @@ describe('lotRepository backend', () => {
 
     expect(mockPatch).toHaveBeenCalledWith('/lots/1', { product_id: undefined, supplier_id: undefined, quantity: 7, expiry_date: undefined, lot_number: undefined });
     expect(lot.quantity).toBe(7);
-    expect(mockLotsPut).toHaveBeenCalled();
+    expect(cache.bulkPut).toHaveBeenCalled();
   });
 
   it('deleteLotBackend deletes via API then cache', async () => {
@@ -139,12 +124,11 @@ describe('lotRepository backend', () => {
     await deleteLotBackend(1);
 
     expect(mockDelete).toHaveBeenCalledWith('/lots/1');
-    expect(mockLotsDelete).toHaveBeenCalledWith('1');
+    expect(cache.delete).toHaveBeenCalledWith(1);
   });
 
   it('listLotsFromBackend forwards search and filters', async () => {
     mockGet.mockResolvedValue({ data: [] } as any);
-    mockLotsToArray.mockResolvedValue([]);
 
     await listLotsFromBackend({ search: 'LOT', product_id: 10, supplier_id: 1, skip: 0, limit: 10 });
 
@@ -155,38 +139,102 @@ describe('lotRepository backend', () => {
 });
 
 describe('lotRepository cache', () => {
-  it('listLotsFromCache maps Dexie rows', async () => {
-    mockLotsToArray.mockResolvedValue([
-      { id: '1', productId: '10', supplierId: '1', quantity: 10.5, expiryDate: '2026-12-31', lotNumber: 'LOT-001', createdAt: '2026-01-01' },
-    ] as any);
+  it('listLotsFromCache reads the cache_lots table, not the legacy one', async () => {
+    cache.seed([{ id: 1, product_id: 10, supplier_id: 1, quantity: 10.5, expiry_date: '2026-12-31', lot_number: 'LOT-001' }]);
+    legacy.seed([{ id: 'legacy-uuid-1', productId: 'p-uuid', quantity: 3, expiryDate: '2027-01-01', lotNumber: 'OLD-1', createdAt: '2025-01-01' }]);
 
     const items = await listLotsFromCache();
 
     expect(items).toHaveLength(1);
     expect(items[0].id).toBe(1);
-    expect(items[0].product_id).toBe(10);
-    expect(items[0].supplier_id).toBe(1);
     expect(items[0].lot_number).toBe('LOT-001');
   });
 
   it('getLotFromCache returns undefined when missing', async () => {
-    mockLotsGet.mockResolvedValue(undefined);
-
-    const lot = await getLotFromCache(999);
-
-    expect(lot).toBeUndefined();
+    expect(await getLotFromCache(999)).toBeUndefined();
   });
 
-  it('getLotFromCache maps Dexie row', async () => {
-    mockLotsGet.mockResolvedValue({
-      id: '1', productId: '10', supplierId: '1', quantity: 10.5, expiryDate: '2026-12-31', lotNumber: 'LOT-001', createdAt: '2026-01-01',
-    } as any);
+  it('getLotFromCache returns the cached row', async () => {
+    cache.seed([{ id: 1, product_id: 10, supplier_id: 1, quantity: 10.5, expiry_date: '2026-12-31', lot_number: 'LOT-001' }]);
 
-    const lot = await getLotFromCache(1);
+    const row = await getLotFromCache(1);
 
-    expect(lot).toBeDefined();
-    expect(lot!.id).toBe(1);
-    expect(lot!.product_id).toBe(10);
-    expect(lot!.lot_number).toBe('LOT-001');
+    expect(row).toBeDefined();
+    expect(row!.id).toBe(1);
+    expect(row!.lot_number).toBe('LOT-001');
+  });
+});
+
+describe('lotRepository cache safety (audit D05)', () => {
+  const backendRow = (id: number) => ({ id: id, product_id: 10, supplier_id: null, quantity: 1, expiry_date: null, lot_number: `L-${id}` });
+
+  it('a full list (fetchAll) never touches the legacy lots table and never calls clear()', async () => {
+    legacy.seed([{ id: 'legacy-uuid-1', productId: 'p-uuid', quantity: 3, expiryDate: '2027-01-01', lotNumber: 'OLD-1', createdAt: '2025-01-01' }]);
+    mockGet.mockResolvedValue({ data: [{ id: 1, product_id: 10, supplier_id: null, quantity: 1, expiry_date: null, lot_number: 'L-1' }, { id: 2, product_id: 10, supplier_id: null, quantity: 1, expiry_date: null, lot_number: 'L-2' }] } as any);
+
+    await listLotsFromBackend({ fetchAll: true });
+
+    expect(legacy.rows.size).toBe(1);
+    expect(legacy.rows.get('legacy-uuid-1')).toBeDefined();
+    expect(legacy.clear).not.toHaveBeenCalled();
+    expect(legacy.bulkAdd).not.toHaveBeenCalled();
+    expect(legacy.put).not.toHaveBeenCalled();
+    expect(cache.clear).not.toHaveBeenCalled();
+    expect(cache.rows.size).toBe(2);
+  });
+
+  it('fetchAll reads every page (limit 100) so the cache equals the backend total', async () => {
+    const all = Array.from({ length: 230 }, (_, i) => backendRow(i + 1));
+    mockGet.mockImplementation(async (_url: string, cfg?: any) => {
+      const { skip, limit } = cfg.params;
+      return { data: all.slice(skip, skip + limit) } as any;
+    });
+
+    const items = await listLotsFromBackend({ fetchAll: true });
+
+    expect(items).toHaveLength(230);
+    expect(mockGet).toHaveBeenCalledTimes(3);
+    expect(mockGet.mock.calls.map((c: any[]) => c[1].params.skip)).toEqual([0, 100, 200]);
+    expect(cache.rows.size).toBe(230);
+  });
+
+  it('fetchAll without filters removes cached rows deleted in the backend and keeps the others', async () => {
+    cache.seed([backendRow(1), backendRow(2), backendRow(3)]);
+    mockGet.mockResolvedValue({ data: [backendRow(1), backendRow(3), backendRow(4)] } as any);
+
+    await listLotsFromBackend({ fetchAll: true });
+
+    expect([...cache.rows.keys()].sort()).toEqual([1, 3, 4]);
+  });
+
+  it('fetchAll with a filter only upserts: rows outside the filter stay in the cache', async () => {
+    cache.seed([backendRow(1), backendRow(2)]);
+    mockGet.mockResolvedValue({ data: [backendRow(2), backendRow(5)] } as any);
+
+    await listLotsFromBackend({ product_id: 10, fetchAll: true });
+
+    expect([...cache.rows.keys()].sort()).toEqual([1, 2, 5]);
+    expect(cache.bulkDelete).not.toHaveBeenCalled();
+  });
+
+  it('the default call is one request and only upserts (no full-ledger download)', async () => {
+    cache.seed([backendRow(1), backendRow(2)]);
+    mockGet.mockResolvedValue({ data: [backendRow(2), backendRow(3)] } as any);
+
+    await listLotsFromBackend();
+
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect([...cache.rows.keys()].sort()).toEqual([1, 2, 3]);
+    expect(cache.bulkDelete).not.toHaveBeenCalled();
+  });
+
+  it('a single explicit page only upserts', async () => {
+    cache.seed([backendRow(1), backendRow(2)]);
+    mockGet.mockResolvedValue({ data: [backendRow(2)] } as any);
+
+    await listLotsFromBackend({ skip: 0, limit: 1 });
+
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect([...cache.rows.keys()].sort()).toEqual([1, 2]);
   });
 });
