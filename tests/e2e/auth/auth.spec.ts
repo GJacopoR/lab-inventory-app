@@ -130,7 +130,7 @@ async function expectCreateButtonsVisible(page: Page, shouldBeVisible: boolean, 
 
   switch (pageName) {
     case 'inventory':
-      // Inventory has multiple "+ Lotto" buttons (one per row), wait for at least one to be visible
+      // Since PR-6 Inventory is read-only: "+ Lotto" must never be rendered, for any role.
       createButton = page.locator('button:has-text("+ Lotto")').first();
       break;
     case 'recipes':
@@ -208,12 +208,14 @@ test.describe('Auth Flow - Login, Me, Refresh', () => {
     // Inventory page uses h1 for "Inventario"
     await expect(page.locator('h1:has-text("Inventario")').first()).toBeVisible({ timeout: 10000 });
 
-    // Wait for inventory table data to load (buttons appear when data is loaded)
-    // Wait for at least one "+ Lotto" button to be attached in DOM
-    await page.waitForSelector('button:has-text("+ Lotto")', { state: 'attached', timeout: 15000 });
+    // Since PR-6 Inventory is read-only for every role (stock from the backend): no lot actions.
+    await expectCreateButtonsVisible(page, false, 'inventory');
 
-    // Should see create button (visible)
-    await expectCreateButtonsVisible(page, true, 'inventory');
+    // canCreate is checked on Recipes instead.
+    await page.click('a[href="/recipes"], nav a:has-text("Ricette")');
+    await page.waitForURL(/.*\/recipes/);
+    await expect(page.locator('h1:has-text("Ricette")').first()).toBeVisible({ timeout: 10000 });
+    await expectCreateButtonsVisible(page, true, 'recipes');
 
     // Should NOT see delete buttons
     await expect(page.locator('button:has-text("Elimina")').first()).not.toBeVisible({ timeout: 5000 });

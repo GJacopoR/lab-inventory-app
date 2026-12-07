@@ -28,6 +28,7 @@ import { listProductsFromBackend, getProductFromBackend } from '../repositories/
 import { listDocumentsFromBackend, getDocumentFromBackend } from '../repositories/documentRepository';
 import { getOcrResult, getReview } from '../repositories/documentOcrRepository';
 import { getStockByDocument } from '../repositories/inventoryRepository';
+import { listInventoryFromBackend, getInventoryDetailFromBackend } from '../repositories/inventoryBackendRepository';
 import { runMigration } from '../repositories/migrationRepository';
 
 const ENTITY = {
@@ -73,6 +74,8 @@ async function exerciseAllRepositories() {
   await getOcrResult(1).catch(() => undefined);
   await getReview(1).catch(() => undefined);
   await getStockByDocument('7');
+  await listInventoryFromBackend({ search: 'x' });
+  await getInventoryDetailFromBackend(1);
   await runMigration();
 }
 
@@ -121,6 +124,8 @@ describe.each([
       `GET ${base}/documents/1/ocr/result`,
       `GET ${base}/documents/1/review`,
       `GET ${base}/movements/stock-by-document?document_id=7`,
+      `GET ${base}/inventory?search=x&skip=0&limit=50`,
+      `GET ${base}/inventory/1`,
     ];
     for (const e of expected) expect(captured, e).toContain(e);
     // La migrazione legge fornitori e prodotti dal backend.
