@@ -1,6 +1,8 @@
 # Ricette, preparazioni ed etichette su PostgreSQL — progettazione (PR-12, fase 0)
 
-Stato: **proposta da approvare** (2026-12-09). Nessun codice cambia in questa fase.
+Stato: **approvata dall'utente il 2026-12-09: opzione A con tutti i default di §7** (Q-R1…Q-R9).
+Nessun codice cambia in questa fase; l'implementazione segue il piano di §6 (PR-12a, PR-12b, PR-12c),
+una PR alla volta. La PR-12d (consumo FEFO) non è nel piano finché non viene decisa a parte (Q-R1).
 Riferimenti: audit [`docs/audit/product-audit.md`](../audit/product-audit.md), voce D06 (resto)
 e roadmap PR-12 (14F); decisione Q2 (PostgreSQL unica fonte di verità, Dexie cache in sola lettura).
 
@@ -153,7 +155,9 @@ Totale A: **3 PR, 5,5-6,5 giorni**; con B **4 PR, circa 8 giorni**.
 
 ---
 
-## 7. Decisioni richieste (default proposti)
+## 7. Decisioni (default proposti, approvati)
+
+Decisione dell'utente (2026-12-09): **si adottano tutti i default della colonna "Default proposto"**.
 
 | # | Domanda | Default proposto | Impatto se diverso |
 |---|---|---|---|
