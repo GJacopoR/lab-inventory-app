@@ -1,7 +1,7 @@
 # Rilascio in LAN — progettazione (PR-10, fase 0)
 
 Stato: **approvata dall'utente il 2026-12-08: opzione A (Docker Compose) con tutti i default di §5**.
-Nessun codice di rilascio in questa fase; l'implementazione segue il piano di §6, una PR alla volta. Riferimenti
+L'implementazione segue il piano di §6, una PR alla volta: PR-10a (prerequisiti applicativi) è unita; PR-10b (Compose, immagini, `lan-install.sh`) è descritta nella guida operativa [`lan-install.md`](lan-install.md). Riferimenti
 del debito: audit `docs/audit/product-audit.md`, voci D16-D19, D23, D24, D26 e decisioni Q5-Q8, Q10.
 
 Obiettivo: far girare l'app (frontend PWA, backend FastAPI, PostgreSQL, servizio OCR) su un
@@ -188,9 +188,10 @@ Decisione dell'utente (2026-12-08): **si adottano tutti i default della colonna 
 
 ## 6. Piano di implementazione (opzione A)
 
-I file nominati qui sotto (`compose.yaml`, i Dockerfile, `scripts/lan-install.sh`,
-`scripts/lan-update.sh`, `scripts/lan-rollback.sh`, `scripts/lan-restore.sh`,
-`scripts/lan-status.sh`) sono **proposte**: non esistono ancora e nascono nelle PR indicate.
+I file nominati qui sotto nascono nelle PR indicate. PR-10b li ha messi sotto `deploy/lan/`
+(`compose.yaml`, `backend.Dockerfile`, `web.Dockerfile`, configurazione nginx) e in `scripts/`
+(`lan-install.sh`, il wrapper `lan-compose.sh`, lo smoke test `lan-smoke.mjs`); `scripts/lan-update.sh`,
+`scripts/lan-rollback.sh`, `scripts/lan-restore.sh` e `scripts/lan-status.sh` restano proposte.
 
 | PR | Contenuto | Verifica | Stima |
 |---|---|---|---|
@@ -202,6 +203,30 @@ I file nominati qui sotto (`compose.yaml`, i Dockerfile, `scripts/lan-install.sh
 Totale: **4 PR, 6-7 giorni**. L'installer M1B-A (`install-m1b.sh`) e la unit systemd restano
 come riferimento finché A non è provata sul server reale, poi vanno marcati come obsoleti.
 Il lavoro nel repo OCR (Q-L11, D20-D22) è separato (OCR-1).
+
+### 6.1 Esito di PR-10b (prova su questa macchina, 2026-12-08)
+
+Progetto `inventory-lan-test`, porte 8443/8088 solo su `127.0.0.1`, cartella di stato fuori dal
+repository, certificato autofirmato; nessuna porta o container di demo ed E2E usato.
+
+- `lan-install.sh` da zero e rieseguito due volte: impostazioni, segreti (600) e certificati
+  riusati, mai rigenerati; `/ready` 200 attraverso nginx; solo `web` pubblica porte.
+- `nginx -t` nel container `web`: configurazione valida (primo test reale della configurazione
+  nginx di PR-10a e PR-10b).
+- `lan-smoke.mjs` con la fixture OCR della E2E: 15/15 (health, ready, cache di `index.html` e
+  `sw.js`, deep link, redirect HTTP → HTTPS, cookie `Secure`/`HttpOnly`, upload da 20 MB,
+  OCR sulla rete interna, review, create-lots, inventario, logout).
+- UI con Chromium (Playwright) attraverso nginx: login, inventario, reload sul deep link.
+- `down` e `up`: volumi conservati, stessi conteggi di lotti, documenti e upload, schema alla 012.
+- `lan-compose.sh down -v` e `--volumes` rifiutati.
+- Trovati e corretti durante la prova: `TRUSTED_HOSTS`/`CORS_ORIGINS` vanno passati come array
+  JSON; il primo avvio dell'OCR scarica i modelli e supera l'healthcheck dell'immagine
+  (start_period portato a 600 s, l'installazione non aspetta l'OCR). Difetto del servizio OCR
+  (da OCR-1): se il download dei modelli si interrompe, l'OCR non riparte finché non si svuota il
+  volume `ocr-models` (lan-install.md §7).
+- Non provati qui: avvio automatico al boot e riavvio del demone Docker (richiedono il server
+  Linux; il riavvio di Docker Desktop fermerebbe anche lo stack E2E), certificato Let's Encrypt
+  reale, PWA installabile (richiede un certificato fidato).
 
 ---
 

@@ -91,6 +91,8 @@ GITHUB_PAGES=true npm run build  # Build with /lab-inventory-app/ base path
 npm run deploy     # Deploy to GitHub Pages (gh-pages branch) — DISABLED, see below
 ```
 
+**LAN release (Docker Compose, PR-10b)**: `scripts/lan-install.sh --server-name <name>` builds the `backend` and `web` images (`deploy/lan/`), generates the secrets, starts PostgreSQL, migrations, backend, nginx and OCR, and checks `/ready`; day-to-day operations go through `scripts/lan-compose.sh` (refuses `down -v`), and `scripts/lan-smoke.mjs` runs a smoke test through nginx. Operator guide: [`docs/release/lan-install.md`](docs/release/lan-install.md). Backup/restore (PR-10c) and update/rollback (PR-10d) are not there yet.
+
 > **GitHub Pages deploy is disabled** (audit decision Q9, 2026-12-05): the app needs the FastAPI backend, so the static Pages build cannot log in. `.github/workflows/deploy.yml` only runs on manual dispatch. CI (`.github/workflows/ci.yml`) runs typecheck, vitest, build and verify:pwa on PRs and pushes to `dev`/`main`.
 
 ## Features

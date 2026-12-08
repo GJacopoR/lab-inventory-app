@@ -81,6 +81,14 @@ Non può:
 | `npm run e2e:backend:foreground` | Backend diagnostico in primo piano su 8011 (stesso ambiente e DB del backend 8010, output sul terminale, nessun file, non tracciato). Lo spec `documents-create-lots` lo usa con `E2E_BACKEND_URL=http://localhost:8011` |
 | `npm run test:e2e:e2e` | Esegue Playwright `chromium-e2e` (`playwright.e2e.config.ts`) contro lo stack già avviato |
 
+### Stack LAN di prova (PR-10b)
+
+Il rilascio in LAN (Docker Compose, `deploy/lan/`, guida `docs/release/lan-install.md`) si prova su questa macchina solo come progetto separato:
+- `scripts/lan-install.sh --server-name localhost --state-dir <cartella fuori dal repo> --project inventory-lan-test --https-port 8443 --http-port 8088 --bind 127.0.0.1 --self-signed --ocr-memory 3500m --no-admin`;
+- ogni altra operazione con `scripts/lan-compose.sh --state-dir <cartella> …`, che rifiuta `down -v`/`--volumes`/`--rmi`; i log si leggono con `logs` filtrando credenziali e segreti;
+- la cartella di stato (`lan.conf`, `secrets/`, `certs/`) contiene segreti: `secrets/` e le chiavi non si leggono mai;
+- il progetto di prova non usa porte né container di demo ed E2E; i suoi volumi `inventory-lan-test_*` si rimuovono solo se creati dall'agente nella stessa sessione, mai quelli di un'installazione reale.
+
 ## Mobile vs Desktop Behavior
 
 **Mobile navigation** (`AuthenticatedShell.tsx`):
@@ -176,6 +184,7 @@ Sensitive areas include:
 - `src/components/ui/LabelPreviewModal.tsx`
 - `src/components/ui/Modal.tsx`
 - `src/components/ui/AuthenticatedShell.tsx`
+- LAN release packaging: `deploy/lan/` (Compose, Dockerfile, nginx) and `scripts/lan-install.sh`, `scripts/lan-compose.sh` (prove with the test project and `scripts/lan-smoke.mjs`, update `docs/release/lan-install.md`)
 - OCR document flow: `src/components/ui/DocumentReviewPanel.tsx`, `src/hooks/useBackendDocumentReview.ts`, `src/repositories/documentOcrRepository.ts` and the backend proxy `backend/app/api/v1/documents.py` (OCR runs only in the external `invapp-ocr-service`; the in-browser Tesseract pipeline was removed, audit D07 — `src/api/legacyOcrGuard.test.ts` and CI block its return)
 
 Every completion report must include:
