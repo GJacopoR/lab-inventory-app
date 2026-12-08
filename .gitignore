@@ -69,6 +69,7 @@ test-results/
 backend/.env
 backend/.env.db
 backend/.venv/
+backend/.venv-e2e/
 backend/**/__pycache__/
 backend/.pytest_cache/
 

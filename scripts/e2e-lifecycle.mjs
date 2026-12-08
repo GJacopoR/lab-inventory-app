@@ -49,6 +49,12 @@ import { assertResetTarget, assertTestDbName, recreateDbCommands, TEST_DB_NAME }
 
 const ROOT = process.cwd();
 const BACKEND_DIR = path.join(ROOT, 'backend');
+// Venv del backend per lo stack E2E (PR-11): backend/.venv-e2e (Python 3.12, dipendenze del
+// lockfile, creato con npm run e2e:venv) se esiste; altrimenti backend/.venv, quello della demo.
+// E2E_BACKEND_VENV=.venv forza il venv della demo (es. per provare la compatibilità con Python 3.9).
+const VENV_NAME = ['.venv', '.venv-e2e'].includes(process.env.E2E_BACKEND_VENV)
+  ? process.env.E2E_BACKEND_VENV
+  : fs.existsSync(path.join(BACKEND_DIR, '.venv-e2e', 'bin', 'python')) ? '.venv-e2e' : '.venv';
 const STATE_DIR = path.join(ROOT, '.e2e');
 const STATE_PATH = path.join(STATE_DIR, 'state.json');
 const ENV_PATH = path.join(ROOT, '.env.e2e');
@@ -334,7 +340,7 @@ async function ensureMigrations(env) {
   log('Esecuzione migrazioni Alembic...');
   try {
     execSync(
-      `cd ${BACKEND_DIR} && .venv/bin/alembic upgrade head`,
+      `cd ${BACKEND_DIR} && ${VENV_NAME}/bin/alembic upgrade head`,
       {
         env: { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret },
         stdio: 'inherit',
@@ -404,7 +410,7 @@ function cmdBackendForeground(env) {
 
     log(`Backend diagnostico in primo piano su porta ${port} (Ctrl+C per fermare)...`);
     const child = spawn(
-      '.venv/bin/uvicorn',
+      `${VENV_NAME}/bin/uvicorn`,
       ['app.main:app', '--host', '127.0.0.1', '--port', String(port)],
       { cwd: BACKEND_DIR, env: buildBackendSpawnEnv(env, port), stdio: 'inherit' }
     );
@@ -461,7 +467,7 @@ async function startBackend(env) {
   const spawnEnv = buildBackendSpawnEnv(env, E2E_BACKEND_PORT);
   const { fd, logPath } = openChildLog('backend');
   const backend = spawn(
-    '.venv/bin/uvicorn',
+    `${VENV_NAME}/bin/uvicorn`,
     ['app.main:app', '--host', '127.0.0.1', '--port', String(E2E_BACKEND_PORT)],
     {
       cwd: BACKEND_DIR,
@@ -644,6 +650,7 @@ function cmdStatus() {
   return async () => {
     const state = readState();
     log('=== Stato stack E2E ===');
+    log(`Venv del backend: backend/${VENV_NAME}${VENV_NAME === '.venv' ? ' (quello della demo: crea backend/.venv-e2e con npm run e2e:venv)' : ''}`);
     if (!state.backend && !state.frontend) {
       log('Nessun processo tracciato in .e2e/state.json.');
     }
@@ -1033,7 +1040,7 @@ function cmdTestBackend(env, testArgs = []) {
     const databaseUrl = `postgresql+asyncpg://${dbUser}:${dbPassword}@${dbHost}:${dbPort}/${dbName}`;
     const pytestArgs = testArgs.length > 0 ? testArgs.join(' ') : '';
     try {
-      execSync(`cd backend && .venv/bin/pytest -q ${pytestArgs}`, {
+      execSync(`cd backend && ${VENV_NAME}/bin/pytest -q ${pytestArgs}`, {
         cwd: ROOT,
         stdio: 'inherit',
         env: {
@@ -1102,7 +1109,7 @@ function cmdDbReset(env, args = []) {
     const childEnv = { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, ENVIRONMENT: 'test' };
     log('Migrazioni Alembic...');
     try {
-      execSync(`cd ${BACKEND_DIR} && .venv/bin/alembic upgrade head`, { env: childEnv, stdio: 'inherit' });
+      execSync(`cd ${BACKEND_DIR} && ${VENV_NAME}/bin/alembic upgrade head`, { env: childEnv, stdio: 'inherit' });
     } catch (err) {
       die(`Migrazioni Alembic fallite: ${err.message}`);
     }
@@ -1122,7 +1129,7 @@ function cmdDbReset(env, args = []) {
       '        await db.commit()',
       'asyncio.run(main())',
     ].join('\n');
-    const r = spawnSync(path.join(BACKEND_DIR, '.venv', 'bin', 'python'), ['-c', seed], {
+    const r = spawnSync(path.join(BACKEND_DIR, VENV_NAME, 'bin', 'python'), ['-c', seed], {
       cwd: BACKEND_DIR,
       env: { ...childEnv, E2E_SEED_EMAIL: adminEmail, E2E_SEED_PASSWORD: adminPassword },
       encoding: 'utf8',
@@ -1173,7 +1180,7 @@ function cmdMigrateBackend(env) {
     };
 
     function runAlembic(args) {
-      execSync(`cd ${backendDir} && .venv/bin/alembic ${args}`, {
+      execSync(`cd ${backendDir} && ${VENV_NAME}/bin/alembic ${args}`, {
         cwd: ROOT,
         stdio: 'inherit',
         env: alembicEnv,
@@ -1217,7 +1224,7 @@ function cmdDbCheck(env) {
 
     await ensurePostgres();
     const databaseUrl = `postgresql+asyncpg://${dbUser}:${dbPassword}@${dbHost}:${dbPort}/${dbName}`;
-    const r = spawnSync(path.join(BACKEND_DIR, '.venv', 'bin', 'python'), ['-m', 'app.cli', 'check-data'], {
+    const r = spawnSync(path.join(BACKEND_DIR, VENV_NAME, 'bin', 'python'), ['-m', 'app.cli', 'check-data'], {
       cwd: BACKEND_DIR,
       env: { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, ENVIRONMENT: 'test' },
       stdio: 'inherit',
