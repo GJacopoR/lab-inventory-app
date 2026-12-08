@@ -56,6 +56,10 @@ jobs:
     name: backend (pytest su PostgreSQL, schema Alembic)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Python 3.9 come il backend in locale: setup-python non lo offre più su ubuntu-latest
+    # (Ubuntu 26.04, 3.9 fuori supporto), quindi il job gira nell'immagine ufficiale.
+    # L'aggiornamento di Python è in PR-11 (audit D28).
+    container: python:3.9-slim-bookworm
     services:
       postgres:
         image: postgres:16-alpine
@@ -64,8 +68,6 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: inventory_test
-        ports:
-          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d inventory_test"
           --health-interval 5s
@@ -73,18 +75,15 @@ jobs:
           --health-retries 12
     env:
       # conftest accetta solo il database inventory_test (mai E2E, demo o produzione).
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/inventory_test
+      # Dentro un job container il servizio si raggiunge per nome, sulla sua porta interna.
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/inventory_test
       ENVIRONMENT: test
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.9'
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r requirements.txt
+      - run: python --version
+      - run: pip install --no-cache-dir -r requirements.txt
       - name: Pytest
         run: python -m pytest -q
