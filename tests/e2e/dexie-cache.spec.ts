@@ -76,6 +76,16 @@ async function apiListAll(token: string, entity: string, search?: string): Promi
 }
 
 /** Navigazione client-side (il token di accesso vive in memoria: niente page.goto). */
+async function apiPost(token: string, entity: string, body: Record<string, unknown>): Promise<any> {
+  const res = await fetch(`${BACKEND_BASE}/api/v1/${entity}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  expect(res.status, `POST /${entity}`).toBe(201);
+  return res.json();
+}
+
 async function navigate(page: Page, to: string, heading: string) {
   await page.evaluate((url) => {
     window.history.pushState({}, '', url);
@@ -176,6 +186,13 @@ test.describe('E2E PR-5 - Cache Dexie sicura e migrazione idempotente', () => {
     await putLegacy(page, 'movements', [{ id: `legacy-m-${run}`, lotId: `legacy-l-${run}`, type: 'IN', quantity: 3, timestamp: '2025-01-01' }]);
     await putLegacy(page, 'documents', [{ id: `legacy-d-${run}`, fileName: 'vecchio.pdf', status: 'saved', createdAt: '2025-01-01' }]);
     const before = await readStores(page, LEGACY_STORES);
+
+    // Dati backend propri (nomi univoci per run): lo spec non dipende da dati lasciati da
+    // altri spec, e funziona anche su un DB appena ricreato (e2e:db:reset).
+    const supplier = await apiPost(token, 'suppliers', { name: `Fornitore cache ${run}` });
+    const product = await apiPost(token, 'products', { name: `Prodotto cache ${run}`, sku: `CACHE-${run}`, default_unit: 'kg', default_supplier_id: supplier.id });
+    const lot = await apiPost(token, 'lots', { product_id: product.id, supplier_id: supplier.id, lot_number: `CACHE-${run}`, quantity: 1 });
+    await apiPost(token, 'movements', { product_id: product.id, lot_id: lot.id, supplier_id: supplier.id, type: 'IN', quantity: 1 });
 
     // Movimenti: una richiesta per lista (default); la cache riceve solo righe del backend (upsert).
     await navigate(page, '/movements', 'Movimenti di magazzino');
