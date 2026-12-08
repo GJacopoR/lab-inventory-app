@@ -1,6 +1,7 @@
 """Health and readiness endpoints."""
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,8 +18,14 @@ async def health() -> dict:
 
 
 @router.get("/ready")
-async def readiness(db: AsyncSession = Depends(get_db)) -> dict:
-    """Readiness probe - verifies database and OCR service connectivity."""
+async def readiness(db: AsyncSession = Depends(get_db)):
+    """Readiness probe: database e servizio OCR.
+
+    200 se il DB risponde, **503** se non risponde (PR-10a, audit D26): un orchestratore o un
+    healthcheck non deve considerare pronto un backend senza database. L'OCR è facoltativo:
+    se non risponde la readiness resta 200 con `"ocr": false` (funzioni OCR degradate).
+    Il corpo è sempre `{"db": bool, "ocr": bool}`.
+    """
     checks = {}
 
     # Database check
@@ -36,4 +43,6 @@ async def readiness(db: AsyncSession = Depends(get_db)) -> dict:
     except Exception:
         checks["ocr"] = False
 
+    if not checks["db"]:
+        return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content=checks)
     return checks
