@@ -384,6 +384,38 @@ certbot certificates
 | **E2E Auth** | `npm run test:e2e:auth` | **23 scenari**: login 3 ruoli, refresh, logout, logout-all, offline, protected routes, role-nav, error handling | API applicative, OCR, dati reali |
 | **E2E stack (documenti incl. OCR reale)** | `npm run e2e:test` (o `npm run e2e:verify`) | Progetto `chromium-e2e`: auth/catalogo, lotti, movimenti, giacenza, upload → OCR → review → create-lots | Flusso OCR legacy in-browser (rimosso in PR-7, audit D07) |
 
+### Runtime e dipendenze del backend (PR-11, audit D27, D28)
+- **Python 3.12** nell'immagine del backend (`deploy/lan/backend.Dockerfile`) e nei job CI
+  `backend` e `migrations`. Le versioni corrette di FastAPI, starlette, uvicorn e
+  python-multipart non supportano più Python 3.9.
+- **Lockfile**: `backend/requirements.txt` elenca le dipendenze dirette; `backend/requirements.lock`
+  fissa tutte le versioni, indirette comprese, e si usa come vincolo:
+  `pip install -r requirements.txt -c requirements.lock`. Per aggiornare una dipendenza:
+  1. modificarla in `requirements.txt`;
+  2. `scripts/backend-lock.sh` (rigenera il lockfile in un container Python 3.12);
+  3. `scripts/backend-audit.sh` (coerenza tra i due file e pip-audit, anche nel job CI `deps-audit`);
+  4. `npm run e2e:venv` e `npm run e2e:verify`.
+- **Eccezioni di pip-audit** in `backend/audit-ignore.txt`, ognuna con il motivo: oggi i due avvisi
+  di python-jose 3.5.0 ed ecdsa, senza versione corretta e non sfruttabili qui (HS256 con
+  algoritmo fissato e segreto simmetrico, nessuna firma ECDSA). Vanno riviste a ogni aggiornamento.
+- **Venv dello stack E2E**: `backend/.venv-e2e` (Python >= 3.11, creato e aggiornato con
+  `npm run e2e:venv`, escluso da git). Il lifecycle lo usa quando esiste; `npm run e2e:status`
+  mostra quale venv è in uso. `backend/.venv` (Python 3.9 della demo) resta con le vecchie
+  versioni finché non lo si aggiorna: il codice del backend resta compatibile con entrambi.
+- **Password**: hash bcrypt diretto, senza passlib, con costo `BCRYPT_ROUNDS` (default 12). Gli hash
+  esistenti restano validi; come prima contano solo i primi 72 byte della password.
+- **Login falliti** (D28), contati in memoria in ogni worker:
+  - al massimo `LOGIN_MAX_FAILURES_PER_USER` (default 10) per coppia IP e utente;
+  - al massimo `LOGIN_MAX_FAILURES_PER_IP` (default 50) per IP;
+  - finestra di `LOGIN_FAILURE_WINDOW_SECONDS` (default 900).
+  - Oltre il limite il login risponde **429** con `Retry-After`, anche con la password giusta.
+  - Un login riuscito azzera la coppia.
+  - Un riavvio del backend azzera tutto.
+  - Dietro nginx l'IP è `$remote_addr`: nginx non inoltra più la catena `X-Forwarded-For` del client.
+- **Refresh da più schede**: un refresh token appena ruotato, ripresentato entro
+  `REFRESH_REUSE_GRACE_SECONDS` (default 30) dalla prima rotazione, viene accettato senza revocare
+  tutte le sessioni. Oltre quel tempo la reuse detection revoca tutto come prima.
+
 ### Database dei test backend (PR-8, audit A04)
 - pytest accetta **solo** un database chiamato `inventory_test` (guardia in `backend/tests/conftest.py`): mai `inventory_e2e`, demo o produzione.
 - Lo schema si crea con `alembic upgrade head` una volta per sessione; prima di ogni test le tabelle applicative vengono svuotate (`TRUNCATE ... RESTART IDENTITY`), quindi ogni test parte da un DB vuoto e due esecuzioni consecutive danno lo stesso esito.
