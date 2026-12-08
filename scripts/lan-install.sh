@@ -202,7 +202,11 @@ else
     echo "LAN_HTTP_PORT=$HTTP_PORT"
     echo "LAN_BIND_ADDRESS=$BIND_ADDRESS"
     echo "LAN_IMAGE_PREFIX=$PROJECT"
-    echo "LAN_IMAGE_TAG=local"
+    # Tag delle immagini: il tag di rilascio se il checkout è esattamente su un tag valido
+    # (PR-10d, lan-update.sh), altrimenti "local".
+    release_tag="$(git -C "$ROOT" describe --exact-match --tags HEAD 2>/dev/null || true)"
+    case "$release_tag" in ''|.*|-*|*[!A-Za-z0-9._-]*) release_tag="local" ;; esac
+    echo "LAN_IMAGE_TAG=$release_tag"
     echo "LAN_OCR_IMAGE=$OCR_IMAGE"
     echo "LAN_OCR_MEMORY=$OCR_MEMORY"
     if [ -n "$CERT_DIR" ]; then echo "LAN_CERT_DIR=$(cd "$CERT_DIR" && pwd)"; fi
