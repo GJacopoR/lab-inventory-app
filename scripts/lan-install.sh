@@ -17,6 +17,16 @@
 #   --ocr-memory M       Limite di memoria del container OCR (default: 4g)
 #   --no-admin           Non chiede di creare il primo amministratore
 #
+# Backup (PR-10c, lan-install.md §8). Le prime tre valgono alla prima installazione (lan.conf):
+#   --backup-dir DIR       Cartella dei backup (default: <stato>/backups)
+#   --backup-copy-dir DIR  Copia fuori sede, già montata e con il marcatore .lan-backups (default: nessuna)
+#   --backup-schedule CAL  Orario del timer, formato OnCalendar di systemd (default: 02:00)
+#   --backup-user UTENTE   Utente che esegue il backup, nel gruppo docker (default: chi lancia, anche via sudo)
+#   --no-backup-timer      Non installa il timer di backup
+#   --install-backup-timer Installa o aggiorna solo il timer (richiede root) ed esce
+#   --remove-backup-timer  Rimuove solo il timer (richiede root) ed esce; i backup restano
+#   --systemd-dir DIR      Cartella delle unità systemd (default: /etc/systemd/system)
+#
 # Idempotente: impostazioni, segreti e certificati esistenti non vengono mai sovrascritti.
 # I segreti (password del DB, JWT_SECRET) sono generati qui, scritti con permessi 600 in
 # <stato>/secrets/ e mai stampati. La password del primo admin si digita nel prompt di
@@ -25,6 +35,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAN_COMPOSE="$ROOT/scripts/lan-compose.sh"
+# shellcheck source=lib/lan-backup-lib.sh
+. "$ROOT/scripts/lib/lan-backup-lib.sh"
 
 STATE_DIR="${LAN_STATE_DIR:-$ROOT/deploy/lan/state}"
 SERVER_NAME=""
@@ -37,8 +49,17 @@ SELF_SIGNED=0
 OCR_IMAGE="invapp-ocr-service-ocr-service:latest"
 OCR_MEMORY="4g"
 CREATE_ADMIN=1
+BACKUP_DIR_OPT=""
+BACKUP_COPY_DIR_OPT=""
+BACKUP_SCHEDULE_OPT=""
+BACKUP_USER="${SUDO_USER:-$(id -un)}"
+BACKUP_TIMER=1
+TIMER_ACTION=""
+SYSTEMD_DIR="/etc/systemd/system"
+SYSTEMD_DIR_SET=0
+SYSTEMCTL="${LAN_SYSTEMCTL:-systemctl}"
 
-usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 fail() { echo "Errore: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 
@@ -57,10 +78,88 @@ while [ $# -gt 0 ]; do
     --ocr-image) need_value "$1" "${2:-}"; OCR_IMAGE="$2"; shift 2 ;;
     --ocr-memory) need_value "$1" "${2:-}"; OCR_MEMORY="$2"; shift 2 ;;
     --no-admin) CREATE_ADMIN=0; shift ;;
+    --backup-dir) need_value "$1" "${2:-}"; BACKUP_DIR_OPT="$2"; shift 2 ;;
+    --backup-copy-dir) need_value "$1" "${2:-}"; BACKUP_COPY_DIR_OPT="$2"; shift 2 ;;
+    --backup-schedule) need_value "$1" "${2:-}"; BACKUP_SCHEDULE_OPT="$2"; shift 2 ;;
+    --backup-user) need_value "$1" "${2:-}"; BACKUP_USER="$2"; shift 2 ;;
+    --no-backup-timer) BACKUP_TIMER=0; shift ;;
+    --install-backup-timer) TIMER_ACTION="install"; shift ;;
+    --remove-backup-timer) TIMER_ACTION="remove"; shift ;;
+    --systemd-dir) need_value "$1" "${2:-}"; SYSTEMD_DIR="$2"; SYSTEMD_DIR_SET=1; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; fail "opzione sconosciuta: $1" ;;
   esac
 done
+
+# --- Timer di backup (systemd) --------------------------------------------------------------
+# Tre unità con il nome del progetto: <progetto>-backup.service (esegue lan-backup.sh),
+# <progetto>-backup.timer (orario LAN_BACKUP_SCHEDULE, Persistent=true) e
+# <progetto>-backup-failure.service (OnFailure: messaggio di errore nel journal/syslog).
+timer_conf() {
+  local conf="$STATE_DIR/lan.conf"
+  [ -f "$conf" ] || fail "$conf non trovato: esegui prima l'installazione completa."
+  STATE_DIR="$(cd "$STATE_DIR" && pwd)"
+  conf="$STATE_DIR/lan.conf"
+  T_PROJECT="$(lb_conf_get "$conf" COMPOSE_PROJECT_NAME)"
+  T_SCHEDULE="$(lb_conf_get "$conf" LAN_BACKUP_SCHEDULE)"
+  T_SCHEDULE="${T_SCHEDULE:-02:00}"
+  T_BACKUP_DIR="$(lb_conf_get "$conf" LAN_BACKUP_DIR)"
+  T_BACKUP_DIR="${T_BACKUP_DIR:-$STATE_DIR/backups}"
+  case "$T_PROJECT" in *[!a-z0-9_-]*|"") fail "COMPOSE_PROJECT_NAME non valido in lan.conf." ;; esac
+  case "$T_SCHEDULE" in *[!A-Za-z0-9\ :*/,.~-]*) fail "LAN_BACKUP_SCHEDULE non valido: $T_SCHEDULE" ;; esac
+  case "$BACKUP_USER" in *[!A-Za-z0-9._-]*|"") fail "--backup-user non valido: $BACKUP_USER" ;; esac
+}
+systemd_available() {
+  command -v "$SYSTEMCTL" >/dev/null 2>&1 || return 1
+  [ -d /run/systemd/system ] || [ "$SYSTEMD_DIR_SET" = "1" ]
+}
+timer_units() { echo "$T_PROJECT-backup.service $T_PROJECT-backup.timer $T_PROJECT-backup-failure.service"; }
+timer_install() {
+  local tmp f changed=0
+  timer_conf
+  systemd_available || fail "systemd non disponibile: pianifica scripts/lan-backup.sh con cron (lan-install.md §8)."
+  [ -d "$SYSTEMD_DIR" ] && [ -w "$SYSTEMD_DIR" ] || fail "$SYSTEMD_DIR non scrivibile: rilancia con sudo."
+  tmp="$(mktemp -d)"
+  lb_timer_units "$tmp" "$T_PROJECT" "$ROOT" "$STATE_DIR" "$T_SCHEDULE" "$BACKUP_USER" "$T_BACKUP_DIR"
+  for f in $(timer_units); do
+    if ! cmp -s "$tmp/$f" "$SYSTEMD_DIR/$f"; then
+      cp "$tmp/$f" "$SYSTEMD_DIR/$f"
+      chmod 644 "$SYSTEMD_DIR/$f"
+      changed=1
+    fi
+  done
+  rm -rf -- "$tmp"
+  if [ "$changed" = "1" ]; then
+    "$SYSTEMCTL" daemon-reload
+    echo "Unità del timer scritte in $SYSTEMD_DIR: $(timer_units)."
+  else
+    echo "Unità del timer già aggiornate."
+  fi
+  "$SYSTEMCTL" enable --now "$T_PROJECT-backup.timer"
+  echo "Timer $T_PROJECT-backup.timer attivo (OnCalendar=$T_SCHEDULE, utente $BACKUP_USER)."
+  echo "Prossima esecuzione: systemctl list-timers $T_PROJECT-backup.timer"
+}
+timer_remove() {
+  local f removed=0
+  timer_conf
+  if [ -f "$SYSTEMD_DIR/$T_PROJECT-backup.timer" ] && command -v "$SYSTEMCTL" >/dev/null 2>&1; then
+    "$SYSTEMCTL" disable --now "$T_PROJECT-backup.timer" || true
+  fi
+  for f in $(timer_units); do
+    if [ -f "$SYSTEMD_DIR/$f" ]; then rm -f -- "${SYSTEMD_DIR:?}/$f"; removed=1; fi
+  done
+  if [ "$removed" = "1" ]; then
+    "$SYSTEMCTL" daemon-reload
+    echo "Timer di backup rimosso ($(timer_units)). I backup esistenti non sono stati toccati."
+  else
+    echo "Nessun timer di backup installato per $T_PROJECT."
+  fi
+}
+
+if [ -n "$TIMER_ACTION" ]; then
+  if [ "$TIMER_ACTION" = "install" ]; then timer_install; else timer_remove; fi
+  exit 0
+fi
 
 # --- 1. Prerequisiti ------------------------------------------------------------------------
 step "Prerequisiti"
@@ -107,6 +206,13 @@ else
     echo "LAN_OCR_IMAGE=$OCR_IMAGE"
     echo "LAN_OCR_MEMORY=$OCR_MEMORY"
     if [ -n "$CERT_DIR" ]; then echo "LAN_CERT_DIR=$(cd "$CERT_DIR" && pwd)"; fi
+    echo "# Backup (scripts/lan-backup.sh, lan-install.md §8). Copia fuori sede: cartella già montata"
+    echo "# con il marcatore .lan-backups; vuota = nessuna copia."
+    echo "LAN_BACKUP_DIR=${BACKUP_DIR_OPT:-$STATE_DIR/backups}"
+    echo "LAN_BACKUP_COPY_DIR=$BACKUP_COPY_DIR_OPT"
+    echo "LAN_BACKUP_KEEP_DAILY=14"
+    echo "LAN_BACKUP_KEEP_WEEKLY=8"
+    echo "LAN_BACKUP_SCHEDULE=${BACKUP_SCHEDULE_OPT:-02:00}"
   } > "$CONF"
   chmod 644 "$CONF"
   echo "lan.conf creato."
@@ -221,6 +327,20 @@ if [ "$CREATE_ADMIN" = "1" ]; then
     echo "Terminale non interattivo: crea l'admin con"
     echo "  scripts/lan-compose.sh --state-dir $STATE_DIR run --rm --no-deps backend python -m app.cli create-user"
   fi
+fi
+
+# --- 9. Timer di backup ---------------------------------------------------------------------
+step "Timer di backup"
+if [ "$BACKUP_TIMER" = "0" ]; then
+  echo "Saltato (--no-backup-timer). Backup a mano: scripts/lan-backup.sh --state-dir $STATE_DIR"
+elif ! systemd_available; then
+  echo "systemd non disponibile su questo sistema: timer non installato."
+  echo "Pianifica il backup con cron (lan-install.md §8): scripts/lan-backup.sh --state-dir $STATE_DIR"
+elif [ ! -w "$SYSTEMD_DIR" ]; then
+  echo "Per installare il timer servono i permessi di root:"
+  echo "  sudo scripts/lan-install.sh --state-dir $STATE_DIR --install-backup-timer"
+else
+  timer_install
 fi
 
 echo
