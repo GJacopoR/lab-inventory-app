@@ -19,6 +19,7 @@ from app.database import get_db
 from app.main import app
 from app.models import Document, RoleEnum, User
 from app.auth.security import hash_password
+from app.storage import ensure_upload_dir
 
 ADMIN_LOGIN = {"username": "admin", "password": "adminpass123"}
 MAX_REVIEW_PAYLOAD_BYTES = 1024 * 1024
@@ -44,7 +45,7 @@ def _make_httpx_client(mock_resp: AsyncMock) -> AsyncMock:
 
 
 def _write_dummy_file(storage_filename: str) -> str:
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "app", "api", "uploads")
+    upload_dir = ensure_upload_dir()
     os.makedirs(upload_dir, exist_ok=True)
     full_path = os.path.join(upload_dir, storage_filename)
     with open(full_path, "wb") as f:
@@ -53,7 +54,7 @@ def _write_dummy_file(storage_filename: str) -> str:
 
 
 def _remove_dummy_file(storage_filename: str) -> None:
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "app", "api", "uploads")
+    upload_dir = ensure_upload_dir()
     full_path = os.path.join(upload_dir, storage_filename)
     if os.path.exists(full_path):
         os.remove(full_path)

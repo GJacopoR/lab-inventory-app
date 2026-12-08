@@ -401,3 +401,8 @@ modificate da questo endpoint.
 | `OCR_SERVICE_URL` | `http://127.0.0.1:8008` | URL del servizio OCR (estrazione e readiness) |
 | `OCR_EXTRACT_TIMEOUT_SECONDS` | `60` | Timeout richiesta OCR (secondi) |
 | `OCR_TIMEOUT_SECONDS` | `5.0` | Timeout readiness check `/ready` (secondi) |
+| `UPLOAD_DIR` | vuoto = `backend/app/api/uploads` | Cartella dei file caricati (PR-10a, audit D17). Nel rilascio va fuori dal codice (volume o cartella dati) e nel backup. Nel DB `storage_path` resta `uploads/<nome>`: conta solo il nome del file, risolto dentro `UPLOAD_DIR` (percorsi con `..`, assoluti o link simbolici che escono dalla cartella → 400). E2E: `tmp/e2e-uploads`; pytest: cartella temporanea della sessione |
+
+**Readiness** (`GET /ready`, PR-10a, audit D26): **200** `{"db": true, "ocr": bool}` se il database risponde, **503** `{"db": false, "ocr": bool}` se non risponde. L'OCR non disponibile non rende il backend "non pronto" (`ocr: false`, funzioni OCR degradate). `/health` resta 200 finché il processo è vivo.
+
+**Reverse proxy** (`nginx/inventory.conf`): `client_max_body_size 50m` e timeout di 120 s sul solo percorso `/api/v1/documents/` (upload fino a `MAX_FILE_SIZE` = 50 MB, estrazione OCR fino a 60 s); `/ready` instradato al backend come `/health`.

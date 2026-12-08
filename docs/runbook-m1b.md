@@ -212,7 +212,7 @@ curl -s https://lab.azienda.it/ready
 
 **Atteso**:
 - `/health` → `200 {"status":"ok"}`
-- `/ready` → `200 {"db":true,"ocr":false}` (OCR non in M1B-A)
+- `/ready` → `200 {"db":true,"ocr":false}` se il DB risponde (OCR non in M1B-A); **`503 {"db":false,...}`** se il DB non risponde (PR-10a): usarlo come healthcheck di prontezza
 
 ---
 

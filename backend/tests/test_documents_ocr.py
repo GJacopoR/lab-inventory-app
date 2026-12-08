@@ -21,6 +21,7 @@ from app.database import get_db
 from app.main import app
 from app.models import Document, RoleEnum, User
 from app.auth.security import hash_password
+from app.storage import ensure_upload_dir
 
 OCR_SERVICE_URL = settings.ocr_service_url
 
@@ -40,7 +41,7 @@ def _copy_real_test_image() -> Optional[str]:
     src = "/Users/Jacopo/AIWA/invapp-ocr-service/test-invoice.jpg"
     if not os.path.exists(src):
         return None
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "app", "api", "uploads")
+    upload_dir = ensure_upload_dir()
     os.makedirs(upload_dir, exist_ok=True)
     dst = os.path.join(upload_dir, "test_ocr_integration.jpg")
     shutil.copy(src, dst)
@@ -71,7 +72,7 @@ def _make_httpx_client(mock_resp: AsyncMock) -> AsyncMock:
 
 def _write_dummy_file(storage_filename: str) -> str:
     """Scrive un file dummy nello storage upload e restituisce il path completo."""
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "app", "api", "uploads")
+    upload_dir = ensure_upload_dir()
     os.makedirs(upload_dir, exist_ok=True)
     full_path = os.path.join(upload_dir, storage_filename)
     with open(full_path, "wb") as f:
@@ -80,7 +81,7 @@ def _write_dummy_file(storage_filename: str) -> str:
 
 
 def _remove_dummy_file(storage_filename: str) -> None:
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "app", "api", "uploads")
+    upload_dir = ensure_upload_dir()
     full_path = os.path.join(upload_dir, storage_filename)
     if os.path.exists(full_path):
         os.remove(full_path)

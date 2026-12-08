@@ -17,6 +17,7 @@ from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
 from app.db_errors import LOT_UNIQUE_CONSTRAINT, SKU_UNIQUE_INDEX, violated_constraint
+from app.storage import InvalidStoragePath, document_file_path, ensure_upload_dir
 from app.models import CapabilityEnum, Document, Lot, Movement, Product, Supplier, User
 from app.schemas.document import (
     CreateLotsRequest,
@@ -171,9 +172,8 @@ async def upload_document(
     _, ext = os.path.splitext(original_filename)
     stored_filename = f"{uuid.uuid4().hex}{ext.lower()}"
 
-    # Build storage path relative to backend app dir
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
-    os.makedirs(upload_dir, exist_ok=True)
+    # Il file va nella cartella UPLOAD_DIR; nel DB resta il percorso logico "uploads/<nome>".
+    upload_dir = ensure_upload_dir()
     storage_path = os.path.join("uploads", stored_filename)
     full_path = os.path.join(upload_dir, stored_filename)
 
@@ -209,9 +209,10 @@ async def get_document_file(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
 
-    # Build full path
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
-    full_path = os.path.join(upload_dir, document.storage_path.split(os.sep)[-1])
+    try:
+        full_path = document_file_path(document.storage_path)
+    except InvalidStoragePath:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Percorso file non valido.")
 
     if not os.path.exists(full_path):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File non trovato")
@@ -283,15 +284,9 @@ async def run_ocr(
         )
 
     # Legge il file dallo storage con protezioni path traversal (C6).
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
-    if ".." in document.storage_path or document.storage_path.startswith("/"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Percorso file non valido.")
-    safe_name = os.path.basename(document.storage_path)
-    full_path = os.path.join(upload_dir, safe_name)
-    # Verifica che il percorso risolto resti dentro la cartella upload.
-    resolved_upload = os.path.realpath(upload_dir)
-    resolved_full = os.path.realpath(full_path)
-    if not resolved_full.startswith(resolved_upload + os.sep):
+    try:
+        full_path = document_file_path(document.storage_path)
+    except InvalidStoragePath:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Percorso file non valido.")
     if not os.path.exists(full_path):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File del documento non trovato")
@@ -839,10 +834,12 @@ async def delete_document(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
 
-    # Delete file from disk
-    upload_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
-    full_path = os.path.join(upload_dir, document.storage_path.split(os.sep)[-1])
-    if os.path.exists(full_path):
+    # Delete file from disk (solo dentro UPLOAD_DIR; un percorso non valido non cancella nulla).
+    try:
+        full_path = document_file_path(document.storage_path)
+    except InvalidStoragePath:
+        full_path = None
+    if full_path and os.path.exists(full_path):
         os.remove(full_path)
 
     await db.delete(document)

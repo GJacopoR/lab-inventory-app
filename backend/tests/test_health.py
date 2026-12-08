@@ -70,3 +70,31 @@ class TestReadiness:
         response = await client.get("/ready")
         data = response.json()
         assert data["ocr"] is False
+
+class TestReadinessDatabase:
+    async def test_readiness_503_when_db_down(self, client: AsyncClient):
+        """DB irraggiungibile: /ready risponde 503 (PR-10a, audit D26), corpo invariato."""
+        from app.database import get_db
+        from app.main import app
+
+        class _DownSession:
+            async def execute(self, *_args, **_kwargs):
+                raise ConnectionRefusedError("db giù")
+
+        async def _down_db():
+            yield _DownSession()
+
+        app.dependency_overrides[get_db] = _down_db
+        response = await client.get("/ready")
+        assert response.status_code == 503
+        assert response.json()["db"] is False
+        assert set(response.json()) == {"db", "ocr"}
+        # /health resta 200: il processo è vivo.
+        assert (await client.get("/health")).status_code == 200
+
+    async def test_readiness_200_when_only_ocr_down(self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch):
+        """OCR giù ma DB su: pronto (200) con ocr=false, funzioni OCR degradate."""
+        monkeypatch.setattr(settings, "ocr_service_url", "http://127.0.0.1:1")
+        response = await client.get("/ready")
+        assert response.status_code == 200
+        assert response.json() == {"db": True, "ocr": False}
