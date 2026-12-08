@@ -1191,6 +1191,38 @@ function cmdMigrateBackend(env) {
 }
 
 /**
+ * Controllo dati in sola lettura sul DB E2E (PR-9, audit D08): esegue
+ * `python -m app.cli check-data` su inventory_e2e (porta 55433). Solo SELECT in una
+ * transazione READ ONLY: conteggi e id di esempio delle righe che violerebbero i vincoli
+ * della migrazione 012. Nessuna modifica ai dati. Exit 0 se pulito, 1 se ci sono violazioni.
+ * Non stampa mai env, URL o password (solo il nome del database).
+ */
+function cmdDbCheck(env) {
+  return async () => {
+    setupSignalHandlers();
+    if (!env) die('File di ambiente E2E non trovato. Esegui prima: npm run e2e:env:up');
+    const dbPort = env.E2E_DB_PORT || E2E_DB_PORT;
+    const dbName = env.E2E_DB_NAME || 'inventory_e2e';
+    if (Number(dbPort) !== E2E_DB_PORT) die(`Porta DB non autorizzata per db:check: ${dbPort} (attesa ${E2E_DB_PORT}).`);
+    if (dbName !== 'inventory_e2e') die(`Database non autorizzato per db:check: ${dbName} (atteso inventory_e2e).`);
+    const dbHost = env.E2E_DB_HOST || '127.0.0.1';
+    const dbUser = env.E2E_DB_USER || 'postgres';
+    const dbPassword = env.E2E_DB_PASSWORD;
+    const jwtSecret = env.E2E_JWT_SECRET;
+    if (!dbPassword || !jwtSecret) die('Ambiente E2E incompleto: mancano E2E_DB_PASSWORD o E2E_JWT_SECRET.');
+
+    await ensurePostgres();
+    const databaseUrl = `postgresql+asyncpg://${dbUser}:${dbPassword}@${dbHost}:${dbPort}/${dbName}`;
+    const r = spawnSync(path.join(BACKEND_DIR, '.venv', 'bin', 'python'), ['-m', 'app.cli', 'check-data'], {
+      cwd: BACKEND_DIR,
+      env: { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, ENVIRONMENT: 'test' },
+      stdio: 'inherit',
+    });
+    process.exit(r.status === null ? 2 : r.status);
+  };
+}
+
+/**
  * Esegue un comando mostrando l'output (redatto, riga per riga) e salvandolo in
  * tmp/e2e-logs/verify-<id>.txt. Restituisce { code, output }.
  */
@@ -1343,6 +1375,9 @@ switch (command) {
   case 'db:reset':
     cmdDbReset(env, process.argv.slice(3))().catch((err) => die(err.message || String(err)));
     break;
+  case 'db:check':
+    cmdDbCheck(env)().catch((err) => die(err.message || String(err)));
+    break;
   case 'migrate':
     cmdMigrateBackend(env)().catch((err) => die(err.message || String(err)));
     break;
@@ -1359,6 +1394,6 @@ switch (command) {
     cmdVerify()().catch((err) => die(err.message || String(err)));
     break;
   default:
-    console.log('Uso: node scripts/e2e-lifecycle.mjs <up|start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]|db:reset --yes-reset-e2e|backend:foreground|logs <backend|frontend|ocr> [-n N]|verify>');
+    console.log('Uso: node scripts/e2e-lifecycle.mjs <up|start|status|stop|restart|restart:backend|restart:frontend|adopt:backend|adopt:backend:confirm|adopt:frontend|adopt:frontend:confirm|test|test:backend [pytest args...]|db:reset --yes-reset-e2e|db:check|migrate|backend:foreground|logs <backend|frontend|ocr> [-n N]|verify>');
     process.exit(1);
 }
