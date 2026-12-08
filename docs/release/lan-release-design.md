@@ -1,7 +1,7 @@
 # Rilascio in LAN — progettazione (PR-10, fase 0)
 
 Stato: **approvata dall'utente il 2026-12-08: opzione A (Docker Compose) con tutti i default di §5**.
-L'implementazione segue il piano di §6, una PR alla volta: PR-10a (prerequisiti applicativi) e PR-10b (Compose, immagini, `lan-install.sh`) sono unite; PR-10c (backup e restore) è in revisione. Installazione, esercizio e backup sono descritti nella guida operativa [`lan-install.md`](lan-install.md). Riferimenti
+L'implementazione segue il piano di §6, una PR alla volta: PR-10a (prerequisiti applicativi), PR-10b (Compose, immagini, `lan-install.sh`) e PR-10c (backup e restore) sono unite; PR-10d (update, rollback, stato) è in revisione. Installazione, esercizio, backup e update sono descritti nella guida operativa [`lan-install.md`](lan-install.md). Riferimenti
 del debito: audit `docs/audit/product-audit.md`, voci D16-D19, D23, D24, D26 e decisioni Q5-Q8, Q10.
 
 Obiettivo: far girare l'app (frontend PWA, backend FastAPI, PostgreSQL, servizio OCR) su un
@@ -192,8 +192,8 @@ I file nominati qui sotto nascono nelle PR indicate. PR-10b li ha messi sotto `d
 (`compose.yaml`, `backend.Dockerfile`, `web.Dockerfile`, configurazione nginx) e in `scripts/`
 (`lan-install.sh`, il wrapper `lan-compose.sh`, lo smoke test `lan-smoke.mjs`); PR-10c ha aggiunto
 `scripts/lan-backup.sh`, `scripts/lan-restore.sh`, `scripts/lan-backup-drill.sh` e
-`scripts/lib/lan-backup-lib.sh`; `scripts/lan-update.sh`, `scripts/lan-rollback.sh` e
-`scripts/lan-status.sh` restano proposte (PR-10d).
+`scripts/lib/lan-backup-lib.sh`; PR-10d `scripts/lan-update.sh`, `scripts/lan-rollback.sh`,
+`scripts/lan-status.sh`, `scripts/lan-update-drill.sh` e `scripts/lib/lan-release-lib.sh`.
 
 | PR | Contenuto | Verifica | Stima |
 |---|---|---|---|
@@ -275,6 +275,45 @@ Prove su questa macchina (progetti `inventory-lan-drill`, usa e getta, senza por
   `--replace-live` riavvia solo i servizi che erano attivi.
 - Non provati qui: timer e `OnFailure` con un systemd reale, montaggio di una destinazione di
   rete, restore su un server nuovo. Vanno provati sul server Linux reale.
+
+### 6.3 Esito di PR-10d (update, rollback, stato, 2026-12-08)
+
+Scelte di implementazione (guida: [`lan-install.md`](lan-install.md) §9):
+
+- Una versione è un tag git annotato `vX.Y.Z` su `main`, che è anche il tag delle immagini.
+  L'update gira dal checkout di esercizio: esporta il tag con `git archive`, costruisce le
+  immagini mentre la versione in uso serve, poi backup, `check-data` con la nuova immagine, fermo
+  di backend e web, migrazione in un container una tantum, switch (`LAN_IMAGE_TAG` in `lan.conf` e
+  `git checkout --detach`) e attesa dei controlli di salute. Gli script si rieseguono da una
+  copia temporanea, perché cambiano il checkout che li contiene.
+- Le migrazioni Alembic girano in un'unica transazione (`env.py`): se una fallisce lo schema non
+  cambia e l'update riavvia la versione precedente. Se la nuova versione non diventa sana,
+  rollback automatico.
+- Rollback di un passo (`release.previous`): solo switch se lo schema non è cambiato, altrimenti
+  `alembic downgrade` con l'immagine nuova (dati conservati) o, con `--restore-backup`, restore del
+  backup preso dall'update (dati successivi persi). Immagini mancanti ricostruite dal commit.
+- `lan-status.sh` in sola lettura, con esito non zero sui problemi (anche scadenza del
+  certificato e backup vecchi o falliti), per un controllo periodico.
+- `lan-install.sh` usa come tag delle immagini il tag del checkout, se è esattamente su un tag.
+
+Prove su questa macchina (repository temporaneo con tag locali e progetto
+`inventory-lan-update-drill`, usa e getta; nessun contatto con demo, E2E e repository reale):
+
+- `npm run test:scripts`: 48/48, di cui 15 nuovi su update (ordine dei passi, rifiuti prima di
+  toccare qualcosa, `check-data` con violazioni, migrazione fallita, nuova versione non sana con e
+  senza rollback automatico, stack con web e nginx), rollback (downgrade, downgrade fallito,
+  `--restore-backup`, schema invariato, immagini mancanti, un passo solo), `lan.conf` e stato.
+- `scripts/lan-update-drill.sh`: OK in 2 min 9 s (solo backend) e in 2 min 48 s con
+  `--with-web` (nginx su `127.0.0.1:8445`). Update `drill-v1` → `drill-v2` con una migrazione:
+  19-26 s in tutto, **servizio fermo 12-18 s**; update a `drill-v3` con migrazione che fallisce
+  rifiutato, `drill-v2` resta in esercizio e lo schema non cambia; rollback con downgrade 14-22 s
+  (dati scritti dopo l'update conservati, tabella e colonna di prova rimosse); rollback con
+  `--restore-backup` 17-24 s (si torna ai dati del backup). Dopo ogni passo: tag, checkout,
+  immagini, revisione Alembic, righe per tabella, login e lettura del lotto via API, `/ready`
+  attraverso nginx.
+- Non provati qui: update da un tag pubblicato su `main` con il remote `origin`, server isolato
+  (`docker save`/`load`), update con la build del frontend da zero sul server (nelle prove la cache
+  di Docker l'ha resa immediata).
 
 ---
 

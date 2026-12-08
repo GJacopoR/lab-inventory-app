@@ -88,7 +88,8 @@ Il rilascio in LAN (Docker Compose, `deploy/lan/`, guida `docs/release/lan-insta
 - ogni altra operazione con `scripts/lan-compose.sh --state-dir <cartella> …`, che rifiuta `down -v`/`--volumes`/`--rmi`; i log si leggono con `logs` filtrando credenziali e segreti;
 - la cartella di stato (`lan.conf`, `secrets/`, `certs/`) contiene segreti: `secrets/` e le chiavi non si leggono mai;
 - il progetto di prova non usa porte né container di demo ed E2E; i suoi volumi `inventory-lan-test_*` si rimuovono solo se creati dall'agente nella stessa sessione, mai quelli di un'installazione reale;
-- backup e restore (PR-10c) si provano con `npm run lan:backup-drill` (`scripts/lan-backup-drill.sh`): progetto `*-drill` usa e getta, senza porte pubblicate, che rifiuta di partire se esistono già suoi container o volumi e alla fine rimuove solo quelli creati da sé. Sullo stack di prova si usano `scripts/lan-backup.sh` e `scripts/lan-restore.sh --check`; `--replace-live` mai su un'installazione reale senza richiesta esplicita dell'utente. I backup contengono dati personali e hash delle password: non se ne stampa il contenuto.
+- backup e restore (PR-10c) si provano con `npm run lan:backup-drill` (`scripts/lan-backup-drill.sh`): progetto `*-drill` usa e getta, senza porte pubblicate, che rifiuta di partire se esistono già suoi container o volumi e alla fine rimuove solo quelli creati da sé. Sullo stack di prova si usano `scripts/lan-backup.sh` e `scripts/lan-restore.sh --check`; `--replace-live` mai su un'installazione reale senza richiesta esplicita dell'utente. I backup contengono dati personali e hash delle password: non se ne stampa il contenuto;
+- update e rollback (PR-10d) si provano solo con `npm run lan:update-drill` (`scripts/lan-update-drill.sh`), che lavora su un repository temporaneo con tag locali `drill-v*` e su un progetto `*-drill` usa e getta (con `--with-web` porte `127.0.0.1:8445`/`8090`). `scripts/lan-update.sh` e `scripts/lan-rollback.sh` fanno `git checkout` del repository in cui si trovano: mai eseguirli da questo repository né su stati di installazioni reali; i tag di rilascio li crea e li pubblica solo l'utente.
 
 ## Mobile vs Desktop Behavior
 
@@ -186,6 +187,7 @@ Sensitive areas include:
 - `src/components/ui/Modal.tsx`
 - `src/components/ui/AuthenticatedShell.tsx`
 - LAN release packaging: `deploy/lan/` (Compose, Dockerfile, nginx) and `scripts/lan-install.sh`, `scripts/lan-compose.sh` (prove with the test project and `scripts/lan-smoke.mjs`, update `docs/release/lan-install.md`)
+- LAN update and rollback: `scripts/lan-update.sh`, `scripts/lan-rollback.sh`, `scripts/lan-status.sh`, `scripts/lib/lan-release-lib.sh` (never switch before backup, `check-data` and a successful migration; prove with `npm run test:scripts` and `npm run lan:update-drill`, update `docs/release/lan-install.md` §9)
 - LAN backup and restore: `scripts/lan-backup.sh`, `scripts/lan-restore.sh`, `scripts/lib/lan-backup-lib.sh` (retention and restore must only ever touch `backup-*` folders inside a folder with the `.lan-backups` marker; prove with `npm run test:scripts` and `npm run lan:backup-drill`, update `docs/release/lan-install.md` §8)
 - OCR document flow: `src/components/ui/DocumentReviewPanel.tsx`, `src/hooks/useBackendDocumentReview.ts`, `src/repositories/documentOcrRepository.ts` and the backend proxy `backend/app/api/v1/documents.py` (OCR runs only in the external `invapp-ocr-service`; the in-browser Tesseract pipeline was removed, audit D07 — `src/api/legacyOcrGuard.test.ts` and CI block its return)
 
