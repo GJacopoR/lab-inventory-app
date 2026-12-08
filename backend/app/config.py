@@ -33,6 +33,22 @@ class Settings(BaseSettings):
     cookie_samesite: str = Field(default="lax", description="Cookie SameSite policy")
     cookie_domain: str = Field(default="", description="Cookie domain (empty for host-only)")
 
+    # Limite ai tentativi di login falliti (PR-11, audit D28), contati in memoria in ogni worker.
+    login_max_failures_per_user: int = Field(
+        default=10, description="Login falliti ammessi per coppia (IP, utente) nella finestra"
+    )
+    login_max_failures_per_ip: int = Field(
+        default=50, description="Login falliti ammessi per IP nella finestra"
+    )
+    login_failure_window_seconds: int = Field(
+        default=900, description="Finestra dei login falliti, in secondi"
+    )
+    # Tolleranza per refresh concorrenti da più schede (PR-11, audit D28): un refresh token
+    # appena ruotato, ripresentato entro questi secondi, non attiva la revoca di tutte le sessioni.
+    refresh_reuse_grace_seconds: int = Field(
+        default=30, description="Secondi di tolleranza per il riuso di un refresh token appena ruotato"
+    )
+
     # Application
     app_host: str = Field(default="0.0.0.0", description="Server host")
     app_port: int = Field(default=8009, description="Server port")

@@ -75,6 +75,12 @@ OCR_PROCESSING_EXPIRY_MARGIN_SECONDS = 30
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
+# 413 e 422 come numeri: in starlette i nomi sono cambiati (HTTP_413_CONTENT_TOO_LARGE,
+# HTTP_422_UNPROCESSABLE_CONTENT) e quelli vecchi sono deprecati; i valori funzionano con le
+# versioni prima e dopo PR-11.
+HTTP_413_TOO_LARGE = 413
+HTTP_422_UNPROCESSABLE = 422
+
 
 def _validate_document_status(status_value: Optional[str]) -> None:
     if status_value is not None and status_value.lower() not in VALID_DOCUMENT_STATUSES:
@@ -160,7 +166,7 @@ async def upload_document(
     # Validate file size
     if file_size > MAX_FILE_SIZE:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=HTTP_413_TOO_LARGE,
             detail=f"File troppo grande: {file_size} byte. Limite: {MAX_FILE_SIZE} byte.",
         )
 
@@ -306,7 +312,7 @@ async def run_ocr(
             document.status = "ocr_error"
             document.ocr_error = detail
             await db.commit()
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail)
+            raise HTTPException(status_code=HTTP_422_UNPROCESSABLE, detail=detail)
 
         if resp.status_code >= 400:
             document.status = "ocr_error"
@@ -413,7 +419,7 @@ async def save_review(
     )
     if payload_bytes > MAX_REVIEW_PAYLOAD_BYTES:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=HTTP_413_TOO_LARGE,
             detail=f"Payload review troppo grande: {payload_bytes} byte. Limite: {MAX_REVIEW_PAYLOAD_BYTES} byte.",
         )
 
@@ -631,22 +637,22 @@ async def create_lots(
     for item in lots_in.items:
         if item.productId is not None and item.newProduct is not None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=HTTP_422_UNPROCESSABLE,
                 detail=f"Riga {item.lineIndex}: specifica solo uno tra productId e newProduct",
             )
         if item.productId is None and item.newProduct is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=HTTP_422_UNPROCESSABLE,
                 detail=f"Riga {item.lineIndex}: specifica productId o newProduct",
             )
         if item.quantity is None or item.quantity <= 0:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=HTTP_422_UNPROCESSABLE,
                 detail=f"Riga {item.lineIndex}: quantità deve essere positiva",
             )
         if item.unit not in VALID_UNITS:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=HTTP_422_UNPROCESSABLE,
                 detail=f"Riga {item.lineIndex}: unità non valida '{item.unit}'",
             )
         expiry_dt: Optional[datetime] = None
@@ -655,7 +661,7 @@ async def create_lots(
                 expiry_dt = datetime.fromisoformat(item.expiryDate)
             except ValueError:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=HTTP_422_UNPROCESSABLE,
                     detail=f"Riga {item.lineIndex}: data di scadenza non valida",
                 )
         lot_number = item.lotNumber or f"LOT-{document_id}-{item.lineIndex}"
@@ -702,7 +708,7 @@ async def create_lots(
                 )
                 if result.scalar_one_or_none() is None:
                     raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        status_code=HTTP_422_UNPROCESSABLE,
                         detail=f"Riga {item['lineIndex']}: fornitore predefinito non esistente",
                     )
             product = Product(
@@ -731,7 +737,7 @@ async def create_lots(
         result = await db.execute(select(Product).where(Product.id == product_id))
         if result.scalar_one_or_none() is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=HTTP_422_UNPROCESSABLE,
                 detail=f"Riga {item['lineIndex']}: prodotto non esistente",
             )
 
@@ -741,7 +747,7 @@ async def create_lots(
             result = await db.execute(select(Supplier).where(Supplier.id == supplier_id))
             if result.scalar_one_or_none() is None:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=HTTP_422_UNPROCESSABLE,
                     detail="Fornitore comune non esistente",
                 )
 
