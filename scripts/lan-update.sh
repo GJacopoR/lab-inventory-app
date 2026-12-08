@@ -81,7 +81,8 @@ BIND_ADDRESS="$(lb_conf_get "$CONF" LAN_BIND_ADDRESS)"
 compose() { "$ROOT/scripts/lan-compose.sh" --state-dir "$STATE_DIR" "$@"; }
 # Compose della NUOVA versione: compose.yaml esportato dal tag, immagini con il nuovo tag
 # (la variabile d'ambiente prevale su --env-file nell'interpolazione).
-newcompose() { LAN_IMAGE_TAG="$TAG" docker compose -f "$BUILD_DIR/deploy/lan/compose.yaml" --env-file "$CONF" "$@"; }
+# Dalla radice dell'albero esportato: con bake i file di build devono stare sotto la cartella corrente.
+newcompose() { (cd "$BUILD_DIR" && LAN_IMAGE_TAG="$TAG" docker compose -f "$BUILD_DIR/deploy/lan/compose.yaml" --env-file "$CONF" "$@"); }
 db_sh() { compose exec -T db sh -c "$@"; }
 running() { [ -n "$(compose ps --status running -q "$1" 2>/dev/null)" ]; }
 has_container() { [ -n "$(compose ps -a -q "$1" 2>/dev/null)" ]; }

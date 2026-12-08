@@ -115,7 +115,7 @@ if [ -n "$missing" ]; then
   rm -rf -- "$BUILD_DIR"
   lr_export_tree "$ROOT" "$PREV_COMMIT" "$BUILD_DIR"
   # shellcheck disable=SC2086
-  LAN_IMAGE_TAG="$PREV_TAG" docker compose -f "$BUILD_DIR/deploy/lan/compose.yaml" --env-file "$CONF" build $missing
+  (cd "$BUILD_DIR" && LAN_IMAGE_TAG="$PREV_TAG" docker compose -f "$BUILD_DIR/deploy/lan/compose.yaml" --env-file "$CONF" build $missing)
 fi
 
 CUR_REV="$(db_revision)"
