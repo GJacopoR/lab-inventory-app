@@ -1,9 +1,12 @@
-# Rilascio in LAN con Docker Compose — installazione (PR-10b)
+# Rilascio in LAN con Docker Compose — installazione, esercizio, backup (PR-10b, PR-10c)
 
 Guida operativa dell'opzione A approvata in [`lan-release-design.md`](lan-release-design.md).
-Copre l'installazione e l'esercizio di base. Backup e restore arrivano con PR-10c, update e
-rollback con PR-10d: **fino ad allora non c'è un backup automatico**, quindi non si mettono
-dati reali sul server prima di PR-10c.
+Copre installazione, esercizio di base (PR-10b) e backup e restore (PR-10c, §8). Update e
+rollback arrivano con PR-10d. Prima di mettere dati reali sul server: timer di backup attivo,
+copia fuori sede configurata (§8.3) e una prova di restore riuscita (§8.7).
+
+Niente in questi script dipende da un server, un utente, un NAS o un percorso fisso: tutto
+passa da `lan.conf` o dalle opzioni, con i default indicati qui.
 
 ## 1. Cosa gira
 
@@ -46,22 +49,28 @@ Nel repository:
 | `scripts/lan-install.sh` | Installazione idempotente |
 | `scripts/lan-compose.sh` | Wrapper di `docker compose` per ogni operazione; rifiuta `down -v`/`--volumes`/`--rmi` |
 | `scripts/lan-smoke.mjs` | Smoke test attraverso nginx (§6) |
+| `scripts/lan-backup.sh`, `scripts/lan-restore.sh` | Backup (DB + upload), verifica, retention, copia fuori sede; restore (§8) |
+| `scripts/lib/lan-backup-lib.sh` | Funzioni comuni di backup e restore (retention, lock, checksum, unità systemd) |
+| `scripts/lan-backup-drill.sh` | Prova automatica di backup e restore su un progetto usa e getta (§8.8) |
 
 La **cartella di stato** (default `deploy/lan/state/`, esclusa da git; altrimenti
 `--state-dir` o la variabile `LAN_STATE_DIR`) è creata da `lan-install.sh` con permessi 700:
 
 | Percorso | Contenuto | Permessi |
 |---|---|---|
-| `lan.conf` | Impostazioni senza segreti: `COMPOSE_PROJECT_NAME`, `LAN_STATE_DIR`, `LAN_SERVER_NAME`, `LAN_PUBLIC_ORIGIN`, `LAN_HTTPS_PORT`, `LAN_HTTP_PORT`, `LAN_BIND_ADDRESS`, `LAN_IMAGE_PREFIX`, `LAN_IMAGE_TAG`, `LAN_OCR_IMAGE`, `LAN_OCR_MEMORY`, opzionale `LAN_CERT_DIR` | 644 |
+| `lan.conf` | Impostazioni senza segreti: `COMPOSE_PROJECT_NAME`, `LAN_STATE_DIR`, `LAN_SERVER_NAME`, `LAN_PUBLIC_ORIGIN`, `LAN_HTTPS_PORT`, `LAN_HTTP_PORT`, `LAN_BIND_ADDRESS`, `LAN_IMAGE_PREFIX`, `LAN_IMAGE_TAG`, `LAN_OCR_IMAGE`, `LAN_OCR_MEMORY`, opzionale `LAN_CERT_DIR`; backup `LAN_BACKUP_*` (§8.2) | 644 |
 | `secrets/db` | `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD` | 600 |
 | `secrets/backend` | `DATABASE_URL`, `JWT_SECRET` | 600 |
 | `certs/fullchain.pem`, `certs/privkey.pem` | Certificato e chiave per nginx (se `LAN_CERT_DIR` non è impostata) | 644 / 600 |
+| `backups/` | Backup locali (default di `LAN_BACKUP_DIR`, §8) | 700, file 600 |
 
 I segreti sono generati con `openssl rand` (password del DB: 48 caratteri esadecimali;
 `JWT_SECRET`: 64) e non vengono mai stampati. Sono variabili d'ambiente dei container:
 chi può usare Docker sul server può leggerle con `docker inspect` (equivale ad avere i
-permessi di root). La cartella di stato va inclusa nel backup fuori dal server (PR-10c):
-senza `secrets/` i dati del volume `db-data` non sono più accessibili.
+permessi di root). `lan-backup.sh` **non** salva `secrets/` né i certificati: il restore carica
+il dump in un database qualunque, anche di una nuova installazione con segreti nuovi, quindi i
+dati non dipendono dai segreti. Per ricostruire il server identico (stesso nome, certificati,
+impostazioni) conviene però copiare a parte `lan.conf` e `certs/` (§8.6).
 
 Il backend legge `TRUSTED_HOSTS` e `CORS_ORIGINS` dal `compose.yaml` come **array JSON**:
 pydantic-settings decodifica in JSON le liste lette dall'ambiente, quindi la forma
@@ -106,10 +115,13 @@ Lo script, in ordine:
 8. controlla `/ready` attraverso nginx (200) e riporta lo stato dell'OCR;
 9. se il terminale è interattivo, propone di creare il primo admin con
    `python -m app.cli create-user` (email, ruolo e password chiesti dal prompt, mai sulla riga
-   di comando).
+   di comando);
+10. installa il timer di backup se c'è systemd e la cartella delle unità è scrivibile; altrimenti
+   indica il comando con `sudo` (o cron, §8.4).
 
 Opzioni: `scripts/lan-install.sh --help` (porte, indirizzo di bind, nome del progetto,
-immagine e memoria dell'OCR, cartella dei certificati).
+immagine e memoria dell'OCR, cartella dei certificati, backup: `--backup-dir`,
+`--backup-copy-dir`, `--backup-schedule`, `--backup-user`, `--no-backup-timer`).
 
 Primo admin in un secondo momento:
 
@@ -162,7 +174,185 @@ verifica TLS: solo per lo stack di prova con certificato autofirmato.
 | `/ready` 200 con `"ocr": false` | OCR in avvio o fermo | `scripts/lan-compose.sh ps ocr`; l'estrazione risponde 502 finché l'OCR non è pronto |
 | 400 "Invalid host header" | Il nome usato dal browser non è `LAN_SERVER_NAME` | Usare il nome configurato (o aggiornare `lan.conf` e `up -d`) |
 
-## 8. Prova su questa macchina (lan-release-design §7.3)
+## 8. Backup e restore (PR-10c)
+
+### 8.1 Cosa contiene un backup
+
+Un backup è una cartella `backup-AAAAMMGGTHHMMSSZ` (data e ora UTC) nella cartella dei backup:
+
+| File | Contenuto |
+|---|---|
+| `db.dump` | `pg_dump -Fc` del database (formato custom, compresso) |
+| `uploads.tar.gz` | Tutti i file del volume `uploads` (documenti caricati) |
+| `MANIFEST` | Progetto, database, revisione Alembic, dimensioni, sha256 e numero di file degli upload |
+| `SHA256SUMS` | Checksum di `db.dump`, `uploads.tar.gz` e `MANIFEST` |
+
+- **Stesso istante logico**: prima il dump (una transazione con snapshot coerente), poi
+  l'archivio degli upload. Ogni documento presente nel DB ha quindi il suo file nell'archivio;
+  un file caricato tra i due passi resta solo come file in più, senza riga nel DB.
+- **Scrittura atomica**: tutto si scrive in `.tmp-backup-...` e diventa `backup-...` con un
+  rename solo dopo la verifica. Un backup interrotto non lascia mai una cartella `backup-...`
+  incompleta; le `.tmp-` rimaste vengono rimosse al backup successivo.
+- **Verifica a ogni backup**: file non vuoti, checksum, `MANIFEST` coerente, archivio leggibile,
+  `pg_restore --list` sul dump (nel container `db`). Se qualcosa fallisce l'esito è non zero.
+- **Lock**: due backup (o un backup e un restore) non girano insieme (`.lock` con il PID).
+- **Nessun segreto**: il dump si fa sul socket interno del container `db`, senza password;
+  i log riportano solo nomi, dimensioni e tempi.
+- **Dati personali, non cifrati**: i backup contengono anagrafiche, documenti caricati e gli
+  **hash delle password** degli utenti (bcrypt). Non c'è cifratura: la cartella è 700, i file
+  600, e la copia fuori sede va protetta allo stesso modo (accesso limitato all'amministratore,
+  disco o condivisione non accessibile agli utenti). Chi ha un backup può leggere tutti i dati.
+- Non contiene `secrets/`, certificati e `lan.conf` (§3, §8.6) né i modelli OCR (si riscaricano).
+
+### 8.2 Impostazioni (`lan.conf`)
+
+`lan-install.sh` le scrive alla prima installazione; in un `lan.conf` più vecchio mancano e
+valgono i default. Si cambiano modificando `lan.conf` (o, per una singola esecuzione, con le
+opzioni di `lan-backup.sh --help`).
+
+| Chiave | Default | Significato |
+|---|---|---|
+| `LAN_BACKUP_DIR` | `<stato>/backups` | Cartella dei backup locali (percorso assoluto). Se esiste già deve essere vuota o contenere il marcatore `.lan-backups` |
+| `LAN_BACKUP_COPY_DIR` | vuota (nessuna copia) | Copia fuori sede: cartella **già montata** con il marcatore `.lan-backups` (§8.3) |
+| `LAN_BACKUP_KEEP_DAILY` | `14` | Backup giornalieri conservati (minimo 1) |
+| `LAN_BACKUP_KEEP_WEEKLY` | `8` | Backup settimanali conservati |
+| `LAN_BACKUP_SCHEDULE` | `02:00` | Orario del timer, formato `OnCalendar` di systemd (es. `02:00`, `Mon..Sat 23:30`) |
+
+**Retention** (dopo ogni backup, nella cartella locale e nella copia): si tiene il backup più
+recente in assoluto, il più recente di ciascuno degli ultimi 14 giorni che hanno un backup e il
+più recente di ciascuna delle ultime 8 settimane (lunedì-domenica, UTC; le settimane coperte dai
+giornalieri contano tra le 8). Con un backup al giorno restano circa 19-20 backup, il più vecchio
+di circa 8 settimane. La pulizia cancella **solo** sottocartelle complete con nome
+`backup-AAAAMMGGTHHMMSSZ`, figlie dirette di una cartella con il marcatore, mai collegamenti
+simbolici, mai altri file; l'ultimo backup valido non viene mai cancellato, e un backup fallito
+non avvia la pulizia.
+
+### 8.3 Copia fuori sede (da collegare)
+
+La destinazione non è decisa: dipende dall'infrastruttura di ogni azienda (NAS, disco USB,
+condivisione di rete, altro server). Lo script copia in una **cartella locale o montata** e non
+monta nulla da solo. Per collegarla:
+
+1. Montare la destinazione sul server in modo permanente (voce in `/etc/fstab` o unità
+   `.mount`/`.automount` di systemd), per esempio in `/mnt/<nome-scelto>`: condivisione SMB/CIFS
+   o NFS del NAS, oppure un disco USB. Le credenziali di una condivisione SMB vanno in un file
+   `credentials=` con permessi 600, non nella riga di `fstab`.
+2. Creare la cartella dei backup sulla destinazione e il marcatore, **con la destinazione montata**:
+   `mkdir -p /mnt/<nome-scelto>/<cartella> && touch /mnt/<nome-scelto>/<cartella>/.lan-backups`.
+   L'utente del backup (`--backup-user`) deve poterci scrivere.
+3. Impostare `LAN_BACKUP_COPY_DIR=/mnt/<nome-scelto>/<cartella>` in `lan.conf`.
+4. Provare: `scripts/lan-backup.sh` e poi `scripts/lan-backup.sh --list` (mostra entrambe le cartelle).
+
+Il marcatore serve a riconoscere una destinazione non montata: in quel caso la cartella sotto il
+punto di montaggio è vuota, il marcatore manca e la copia **fallisce** (esito non zero e avviso)
+invece di riempire il disco del server. Il backup locale resta valido. Ogni copia è verificata
+con i checksum sulla destinazione e scritta con lo stesso schema `.tmp-` + rename.
+
+### 8.4 Pianificazione e avvisi
+
+Con systemd `lan-install.sh` installa tre unità con il nome del progetto (default `inventory-lan`):
+
+| Unità | Ruolo |
+|---|---|
+| `<progetto>-backup.timer` | Ogni giorno a `LAN_BACKUP_SCHEDULE` (con un ritardo casuale fino a 5 minuti), `Persistent=true`: un backup saltato a server spento parte all'avvio successivo |
+| `<progetto>-backup.service` | Esegue `scripts/lan-backup.sh --state-dir <stato>` come `--backup-user` (default: chi lancia l'installer, anche via `sudo`; deve poter usare Docker) |
+| `<progetto>-backup-failure.service` | `OnFailure`: scrive nel journal/syslog con priorità `err` "BACKUP FALLITO per <progetto>…" |
+
+Il timer richiede root: se l'installer gira senza, indica il comando
+`sudo scripts/lan-install.sh --state-dir <stato> --install-backup-timer` (idempotente: riscrive
+le unità solo se cambiano). Rimozione: `sudo scripts/lan-install.sh --state-dir <stato> --remove-backup-timer`
+(i backup restano). Senza il timer: `--no-backup-timer`.
+
+```bash
+systemctl list-timers inventory-lan-backup.timer          # prossima esecuzione
+journalctl -u inventory-lan-backup.service -n 50          # log dell'ultimo backup
+journalctl -p err -t inventory-lan-backup                 # avvisi di fallimento
+cat <cartella dei backup>/BACKUP_FAILED                   # presente solo se l'ultimo backup è fallito
+cat <cartella dei backup>/LAST_SUCCESS                    # nome dell'ultimo backup riuscito
+```
+
+Per ricevere l'avviso per email o su un sistema di monitoraggio si collega quel canale al
+journal (es. inoltro syslog) oppure si sostituisce `ExecStart` di
+`<progetto>-backup-failure.service` con il proprio comando, senza toccare gli script.
+Senza systemd (es. un NAS con Docker) si pianifica con cron, con la stessa frequenza:
+`0 2 * * * /percorso/repo/scripts/lan-backup.sh --state-dir /percorso/stato >> /percorso/backup.txt 2>&1`
+(qui l'avviso è solo `BACKUP_FAILED` e l'esito di cron).
+
+### 8.5 Comandi
+
+```bash
+scripts/lan-backup.sh                      # backup adesso (stessa procedura del timer)
+scripts/lan-backup.sh --list               # backup locali e fuori sede, con revisione e dimensioni
+scripts/lan-backup.sh --verify             # riverifica l'ultimo (o --verify <nome>)
+```
+
+### 8.6 Restore
+
+`scripts/lan-restore.sh <backup|latest> <modalità>`: il backup si indica per nome o percorso e
+deve stare nella cartella dei backup, nella copia fuori sede o in una cartella `--from` (con il
+marcatore); altri percorsi sono rifiutati. Prima di tutto il backup viene verificato. Per default
+il DB in uso non viene mai sovrascritto: la modalità è obbligatoria.
+
+| Modalità | Effetto |
+|---|---|
+| `--check` | Prova non distruttiva: ripristina in `restore_check_<data>` sullo stesso PostgreSQL, confronta revisione Alembic e numero di upload con il `MANIFEST`, stampa righe per tabella, poi cancella il database temporaneo |
+| `--target-db <nome> [--uploads-dir <cartella>]` | Ripristina in un **nuovo** database (non deve esistere, non può essere quello in uso) e lo lascia lì, per esempio per recuperare un dato cancellato; con `--uploads-dir` estrae anche gli upload sull'host |
+| `--replace-live` | Sostituisce DB e upload in uso. Prima esegue **sempre** un backup di sicurezza dello stato attuale (se il DB in uso non esiste più salva almeno gli upload in `safety-uploads-<data>.tar.gz`); se il backup di sicurezza fallisce non tocca nulla. Ferma `backend` e `web`, ricrea il DB, ripristina dump e upload, controlla revisione e numero di file, riavvia i servizi che erano attivi (`migrate` porta lo schema a head) |
+
+**Ripristino su un server nuovo** (server perso o disco guasto):
+
+1. Installare il server come in §5, con lo stesso `--server-name` (e i certificati); i segreti nuovi vanno bene.
+2. Rendere disponibile il backup: copiarlo nella cartella dei backup locale, oppure montare la
+   copia fuori sede e passarla con `--from <cartella>`.
+3. `scripts/lan-restore.sh <backup> --replace-live` (con `--from <cartella>` se serve).
+4. Controllare login, inventario e un documento dall'interfaccia; poi riattivare il timer se
+   non c'è (`--install-backup-timer`).
+
+Il backup e il codice devono essere compatibili: un backup con una revisione Alembic **più
+vecchia** del codice viene portato a head da `migrate` al riavvio; un backup **più recente** del
+codice va ripristinato dopo aver installato il tag di rilascio corrispondente (PR-10d).
+
+### 8.7 Prova di restore mensile, RPO e RTO
+
+Una volta al mese (e dopo ogni cambio di destinazione o di server):
+
+```bash
+scripts/lan-restore.sh latest --check                       # ultimo backup locale
+scripts/lan-restore.sh latest --from <copia fuori sede> --check   # ultima copia fuori sede
+cat <cartella dei backup>/LAST_RESTORE_CHECK                # data ed esito dell'ultima prova
+```
+
+Esito atteso: `PROVA DI RESTORE OK`. Non ferma il servizio e non tocca il DB in uso.
+
+| Obiettivo | Valore atteso | Da cosa dipende |
+|---|---|---|
+| **RPO** (dati persi al massimo) | **24 ore** | Un backup per notte. Se si perde anche il server, conta l'ultima copia fuori sede riuscita: senza `LAN_BACKUP_COPY_DIR` il RPO verso un guasto del disco non è garantito |
+| **RTO** (tempo per tornare operativi) | **1 ora** | Restore vero e proprio: secondi (misure qui sotto). Il tempo è dominato dalla preparazione di un server nuovo (Docker, clone, build delle immagini: 10-20 minuti) e dalla copia del backup dalla destinazione fuori sede |
+
+Misure della prova su questa macchina (2026-12-08, `scripts/lan-backup-drill.sh --scale 2000`:
+6049 righe, 42 documenti, circa 40 MB di upload non comprimibili): backup 5 s (dump 135 KB,
+upload 40 MB), prova `--check` 3 s, `--replace-live` con backup di sicurezza 17 s, restore dopo
+la distruzione del DB 5 s. Su un'installazione reale i tempi crescono soprattutto con il volume
+degli upload.
+
+### 8.8 Prova automatica (drill)
+
+```bash
+npm run lan:backup-drill          # oppure scripts/lan-backup-drill.sh [--scale N] [--keep]
+```
+
+Crea un progetto Compose usa e getta (`inventory-lan-drill`, cartella di stato temporanea,
+segreti casuali), avvia solo `db`, `migrate` e `backend` **senza porte pubblicate**, carica dati
+di esempio via API (utente, fornitore, prodotto, lotto, movimento, 2 documenti), fa backup,
+verifica, `--check`, controlla i rifiuti (DB in uso, nessuna modalità, percorso esterno),
+`--replace-live` con il DB presente, poi **cancella DB e upload** e fa `--replace-live`.
+Alla fine confronta righe per tabella, revisione Alembic e sha256 di ogni upload con quelli di
+partenza, fa login e legge lotto e documenti via API. Rimuove container e volumi del solo
+progetto di prova e rifiuta di partire se esistono già. Gira anche nel job CI `lan-packaging`.
+I test degli script (retention, lock, manifest, rifiuti, timer) sono in
+`scripts/lib/lanBackup.test.mjs` (`npm run test:scripts`).
+
+## 9. Prova su questa macchina (lan-release-design §7.3)
 
 Progetto separato, porte solo su `127.0.0.1`, cartella di stato fuori dal repository, nessun
 contatto con demo (55432/8009/5173) ed E2E (55433/8010/5174/8008):
@@ -178,11 +368,15 @@ entrambi entrano, con meno conviene abbassare `--ocr-memory` o fermare lo stack 
 dopo l'uso (`scripts/lan-compose.sh --state-dir <cartella> down`). I volumi del progetto di
 prova (`inventory-lan-test_*`) si rimuovono solo a mano, con `docker volume rm`.
 
-Esito della prova di PR-10b: [`lan-release-design.md`](lan-release-design.md) §6.
+Esito delle prove di PR-10b e PR-10c: [`lan-release-design.md`](lan-release-design.md) §6.1 e §6.2.
 
-## 9. Limiti attuali
+## 10. Limiti attuali
 
-- Nessun backup automatico né restore (PR-10c); nessuno script di update e rollback (PR-10d):
+- Backup non cifrati (§8.1); la destinazione fuori sede è da collegare per ogni installazione (§8.3).
+- Timer systemd, avviso `OnFailure` e copia su una destinazione montata provati solo nei test
+  (unità generate in una cartella temporanea, `systemctl` simulato): sul server Linux reale
+  vanno provati una volta (§8.4).
+- Nessuno script di update e rollback (PR-10d):
   un nuovo tag si installa oggi con `git checkout <tag>` e `scripts/lan-install.sh`, che
   ricostruisce le immagini e riesegue `alembic upgrade head`, senza backup né `check-data` prima.
 - Avvio automatico al boot provato solo con il server Linux reale (Docker Desktop non lo garantisce).
