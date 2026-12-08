@@ -84,3 +84,6 @@ test_env2.js
 /tmp/e2e-uploads/
 # Upload della cartella storica (UPLOAD_DIR vuota: demo e installazioni esistenti)
 backend/app/api/uploads/
+
+# Rilascio LAN (PR-10b): impostazioni, segreti e certificati di ogni installazione
+/deploy/lan/state/

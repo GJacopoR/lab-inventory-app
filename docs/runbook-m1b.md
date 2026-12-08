@@ -5,6 +5,12 @@
 **Stato**: Approvato per M1B-A  
 **Perimetro**: Frontend auth integrata, nginx HTTPS, PostgreSQL nativo, Certbot DNS-01, systemd
 
+> **Rilascio in LAN con Docker Compose (opzione A approvata, PR-10b)**: l'installazione e
+> l'esercizio dello stack Compose sono in [`docs/release/lan-install.md`](release/lan-install.md).
+> Questo runbook descrive l'installazione sull'host (M1B-A, `install-m1b.sh`), che resta come
+> riferimento finché lo stack Compose non è provato sul server reale. Le sezioni su segreti,
+> schema e `check-data` (§7) e certificati (§8) valgono anche per lo stack Compose.
+
 ---
 
 ## 1. Perimetro M1B-A

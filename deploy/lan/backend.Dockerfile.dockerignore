@@ -1,0 +1,10 @@
+# Contesto: backend/. Entra nell'immagine solo ciò che serve al server.
+*
+!requirements.txt
+!alembic.ini
+!alembic
+!app
+app/api/uploads
+**/__pycache__
+**/*.pyc
+**/.env*

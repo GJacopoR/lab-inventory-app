@@ -39,6 +39,8 @@ Requires GitHub Pages live at `https://gjacopor.github.io/lab-inventory-app/`.
 
 `VITE_API_BASE` must include the API version prefix. When it is unset, the build uses `/api/v1` (same origin), which matches the nginx `location /api/` proxy in `nginx/inventory.conf` (document uploads up to 50 MB and `/ready` are routed too since PR-10a; LAN release plan: `docs/release/lan-release-design.md`). Before PR-3 the default was `/api`, so a production build without the variable called `/api/auth/login`, which does not exist on the backend. See `docs/architecture.md` → "API client and base URL".
 
+The LAN release (PR-10b, `docs/release/lan-install.md`) builds the frontend inside the `web` image (`deploy/lan/web.Dockerfile`) with base path `/` and no `VITE_API_BASE`, so the app calls `/api/v1` on the same origin; nginx in that image (`deploy/lan/nginx/inventory.conf.template`) keeps the same cache rules as `nginx/inventory.conf` (`index.html`, `sw.js` and `manifest.webmanifest` never cached, hashed assets cached for a year). The service worker registers only over HTTPS with a trusted certificate: with the self-signed test certificate the app works but is not installable.
+
 ## Known Constraints
 
 - Service worker scope determined at runtime (detects `/lab-inventory-app/` path)

@@ -129,3 +129,42 @@ jobs:
         run: python -m alembic check
       - name: check-data su DB vuoto (sola lettura)
         run: python -m app.cli check-data
+
+  # Packaging del rilascio LAN (PR-10b, docs/release/lan-install.md): valori fittizi solo per la CI.
+  lan-packaging:
+    name: lan-packaging (compose config, immagini backend e web, nginx -t)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sintassi degli script LAN
+        run: bash -n scripts/lan-install.sh && bash -n scripts/lan-compose.sh && node --check scripts/lan-smoke.mjs
+      - name: Stato fittizio (impostazioni, valori di prova, certificato autofirmato)
+        run: |
+          state="$RUNNER_TEMP/lan-ci"
+          mkdir -p "$state/secrets" "$state/certs"
+          {
+            echo "COMPOSE_PROJECT_NAME=inventory-lan-ci"
+            echo "LAN_STATE_DIR=$state"
+            echo "LAN_SERVER_NAME=ci.test"
+            echo "LAN_PUBLIC_ORIGIN=https://ci.test"
+            echo "LAN_IMAGE_PREFIX=inventory-lan-ci"
+            echo "LAN_IMAGE_TAG=ci"
+          } > "$state/lan.conf"
+          printf 'POSTGRES_USER=inventory\nPOSTGRES_DB=inventory\nPOSTGRES_PASSWORD=ci\n' > "$state/secrets/db"
+          printf 'DATABASE_URL=postgresql+asyncpg://inventory:ci@db:5432/inventory\nJWT_SECRET=ci-only-value-ci-only-value-ci-only-value\n' > "$state/secrets/backend"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=ci.test" \
+            -keyout "$state/certs/privkey.pem" -out "$state/certs/fullchain.pem" 2>/dev/null
+          echo "LAN_CI_STATE=$state" >> "$GITHUB_ENV"
+      - name: docker compose config
+        run: docker compose -f deploy/lan/compose.yaml --env-file "$LAN_CI_STATE/lan.conf" config -q
+      - name: Build immagini backend e web
+        run: docker compose -f deploy/lan/compose.yaml --env-file "$LAN_CI_STATE/lan.conf" build backend web
+      - name: nginx -t nell'immagine web
+        run: |
+          docker run --rm --add-host backend:127.0.0.1 \
+            -e LAN_SERVER_NAME=ci.test -e LAN_HTTPS_PORT=443 \
+            -v "$LAN_CI_STATE/certs:/etc/nginx/certs:ro" \
+            inventory-lan-ci-web:ci nginx -t
+      - name: Backend importabile nell'immagine (senza DB)
+        run: docker run --rm -e ENVIRONMENT=test inventory-lan-ci-backend:ci python -c "import app.main, alembic.config; print('ok')"
