@@ -3,6 +3,8 @@ from pydantic import BaseModel, Field
 from typing import Optional, Literal, List
 from datetime import datetime
 
+from app.schemas.quantity import Quantity
+
 
 class DocumentBase(BaseModel):
     file_name: str = Field(..., description="Nome del file del documento")
@@ -130,7 +132,7 @@ class CreateLotItem(BaseModel):
     productId: Optional[int] = Field(None, description="ID prodotto esistente (alternativa a newProduct)")
     newProduct: Optional[NewProductInput] = Field(None, description="Prodotto da creare (alternativa a productId)")
     lotNumber: Optional[str] = Field(None, max_length=100, description="Numero lotto (se omesso, generato)")
-    quantity: float = Field(..., description="Quantità del lotto")
+    quantity: Quantity = Field(..., description="Quantità del lotto")
     unit: str = Field(..., min_length=1, max_length=20, description="Unità di misura")
     expiryDate: Optional[str] = Field(None, description="Data di scadenza (ISO, opzionale)")
 
