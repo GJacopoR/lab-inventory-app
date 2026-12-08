@@ -210,5 +210,5 @@ class TestMigration012:
     async def test_check_data_clean_database(self, migrated_database):
         result = _run(migrated_database, "app.cli", "check-data")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "ESITO: nessuna violazione" in result.stdout
+        assert "ESITO: nessuna violazione. I vincoli della migrazione 012 sono già applicati" in result.stdout
         assert f"revisione Alembic {REV_012}" in result.stdout

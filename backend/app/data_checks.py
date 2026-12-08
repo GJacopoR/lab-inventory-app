@@ -161,6 +161,8 @@ def format_report(report: DataReport, database: str) -> str:
     lines.append("  Valori di movements.type: " + (", ".join(f"{k}={v}" for k, v in report.movement_types.items()) or "nessun movimento"))
     if report.violations:
         lines.append(f"ESITO: {report.violations} violazioni. La migrazione 012 si fermerebbe: correggere i dati prima dell'upgrade.")
+    elif report.revision and report.revision >= "012":
+        lines.append("ESITO: nessuna violazione. I vincoli della migrazione 012 sono già applicati e rispettati.")
     else:
         lines.append("ESITO: nessuna violazione. La migrazione 012 può essere applicata.")
     return "\n".join(lines)
