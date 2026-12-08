@@ -311,6 +311,10 @@ Prove su questa macchina (repository temporaneo con tag locali e progetto
   `--restore-backup` 17-24 s (si torna ai dati del backup). Dopo ogni passo: tag, checkout,
   immagini, revisione Alembic, righe per tabella, login e lettura del lotto via API, `/ready`
   attraverso nginx.
+- Trovato dalla CI: con le versioni recenti di Docker Compose la build passa da `bake`, che
+  rifiuta di leggere un Dockerfile fuori dalla cartella corrente senza `--allow=fs.read`.
+  `lan-compose.sh` ora lavora dalla radice del repository e update e rollback costruiscono
+  dalla radice dell'albero esportato (in CI: update 12 s, fermo 10 s, rollback 10-11 s).
 - Non provati qui: update da un tag pubblicato su `main` con il remote `origin`, server isolato
   (`docker save`/`load`), update con la build del frontend da zero sul server (nelle prove la cache
   di Docker l'ha resa immediata).
