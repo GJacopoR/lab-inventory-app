@@ -138,7 +138,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Sintassi degli script LAN
-        run: bash -n scripts/lan-install.sh && bash -n scripts/lan-compose.sh && node --check scripts/lan-smoke.mjs
+        run: |
+          for f in scripts/lan-install.sh scripts/lan-compose.sh scripts/lan-backup.sh scripts/lan-restore.sh \
+            scripts/lan-backup-drill.sh scripts/lib/lan-backup-lib.sh; do bash -n "$f"; done
+          node --check scripts/lan-smoke.mjs
+          python3 -m py_compile scripts/lib/lan_drill_api.py
       - name: Stato fittizio (impostazioni, valori di prova, certificato autofirmato)
         run: |
           state="$RUNNER_TEMP/lan-ci"
@@ -168,3 +172,7 @@ jobs:
             inventory-lan-ci-web:ci nginx -t
       - name: Backend importabile nell'immagine (senza DB)
         run: docker run --rm -e ENVIRONMENT=test inventory-lan-ci-backend:ci python -c "import app.main, alembic.config; print('ok')"
+      # PR-10c: backup, verifica, prova di restore e restore dopo la distruzione del DB su un
+      # progetto Compose usa e getta (db, migrate, backend; nessuna porta pubblicata).
+      - name: Prova di backup e restore (lan-backup-drill.sh)
+        run: bash scripts/lan-backup-drill.sh --image-prefix inventory-lan-ci --image-tag ci
