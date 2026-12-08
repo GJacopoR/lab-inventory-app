@@ -17,6 +17,7 @@ from app.database import get_db
 from app.main import app
 from app.models import Document, Lot, Movement, Product, RoleEnum, Supplier, User
 from app.auth.security import hash_password
+from app.storage import ensure_upload_dir
 
 ADMIN_LOGIN = {"username": "admin", "password": "adminpass123"}
 
@@ -45,12 +46,7 @@ async def _make_supplier(db_session, name: str = "Fornitore test") -> Supplier:
 async def reviewed_document(db_session) -> Document:
     """Documento in stato 'reviewed' con OCR e review già fatti."""
     storage_filename = f"test_lots_{uuid.uuid4().hex}.pdf"
-    upload_dir = (
-        __import__("os").path.join(
-            __import__("os").path.dirname(__import__("os").path.dirname(__file__)),
-            "app", "api", "uploads",
-        )
-    )
+    upload_dir = ensure_upload_dir()
     import os as _os
     _os.makedirs(upload_dir, exist_ok=True)
     full_path = _os.path.join(upload_dir, storage_filename)
@@ -291,12 +287,7 @@ class TestCreateLotsErrors:
         """Documento non in stato 'reviewed': 409."""
         await _login_as_admin(client)
         storage_filename = f"test_norev_{uuid.uuid4().hex}.pdf"
-        upload_dir = (
-            __import__("os").path.join(
-                __import__("os").path.dirname(__import__("os").path.dirname(__file__)),
-                "app", "api", "uploads",
-            )
-        )
+        upload_dir = ensure_upload_dir()
         import os as _os
         _os.makedirs(upload_dir, exist_ok=True)
         full_path = _os.path.join(upload_dir, storage_filename)

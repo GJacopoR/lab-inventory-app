@@ -10,6 +10,8 @@ Database di test (PR-8, audit A04): sempre e solo `inventory_test`.
   consecutive danno lo stesso esito. Si usa il TRUNCATE e non il rollback per test perché i
   test di concorrenza (PR-4) hanno bisogno di commit reali tra connessioni diverse.
 - Il database E2E `inventory_e2e` (backend 8010, Playwright) non è mai ammesso.
+- I file caricati vanno in una cartella temporanea della sessione (`UPLOAD_DIR`, PR-10a), mai
+  in `backend/app/api/uploads` condivisa con demo ed E2E.
 """
 import os
 import subprocess
@@ -91,12 +93,19 @@ def migrated_database(database_url: str) -> str:
     return database_url
 
 
+@pytest.fixture(scope="session")
+def upload_root(tmp_path_factory) -> str:
+    """Cartella degli upload dei test (PR-10a, audit D17): temporanea, mai backend/app/api/uploads."""
+    return str(tmp_path_factory.mktemp("uploads"))
+
+
 @pytest_asyncio.fixture(scope="function", autouse=True)
-async def setup_database(migrated_database: str):
+async def setup_database(migrated_database: str, upload_root: str):
     """Collega l'app al DB di test e svuota tutte le tabelle applicative prima del test."""
     database_url = assert_test_database(migrated_database)
 
     # Override settings for test
+    settings.upload_dir = upload_root
     settings.database_url = database_url
     settings.cookie_secure = False
     settings.jwt_secret = "test-secret-key-for-testing-only-32chars"

@@ -81,3 +81,6 @@ test_env2.js
 
 # --- Log dello stack E2E (npm run e2e:logs) ---
 /tmp/e2e-logs/
+/tmp/e2e-uploads/
+# Upload della cartella storica (UPLOAD_DIR vuota: demo e installazioni esistenti)
+backend/app/api/uploads/

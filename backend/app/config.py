@@ -61,6 +61,12 @@ class Settings(BaseSettings):
         description="OCR extraction request timeout in seconds",
     )
 
+    # File caricati (PR-10a, audit D17): vuoto = backend/app/api/uploads (compatibilità).
+    upload_dir: str = Field(
+        default="",
+        description="Cartella dei documenti caricati (UPLOAD_DIR); vuota = backend/app/api/uploads",
+    )
+
     @field_validator("cookie_samesite")
     @classmethod
     def validate_cookie_samesite(cls, v: str) -> str:

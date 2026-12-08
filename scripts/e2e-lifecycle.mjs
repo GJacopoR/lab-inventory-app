@@ -59,6 +59,8 @@ const E2E_FRONTEND_PORT = 5174;
 const CONTAINER_NAME = 'inventory-e2e-postgres';
 const LOG_DIR = path.join(ROOT, 'tmp', 'e2e-logs');
 const OCR_CONTAINER_NAME = 'invapp-ocr-service';
+// Cartella dei documenti caricati dal backend E2E (UPLOAD_DIR), ignorata da git.
+const E2E_UPLOAD_DIR = path.join(ROOT, 'tmp', 'e2e-uploads');
 const OCR_SERVICE_URL = process.env.E2E_OCR_SERVICE_URL ?? 'http://127.0.0.1:8008';
 const OCR_REPO_DIR = process.env.E2E_OCR_REPO_DIR ?? path.resolve(ROOT, '..', 'invapp-ocr-service');
 
@@ -381,6 +383,8 @@ function buildBackendSpawnEnv(env, port) {
     ENVIRONMENT: 'test',
     CORS_ORIGINS: JSON.stringify([`http://localhost:${E2E_FRONTEND_PORT}`]),
     OCR_SERVICE_URL: OCR_SERVICE_URL,
+    // Upload E2E fuori dal codice e separati dalla demo (PR-10a, audit D17).
+    UPLOAD_DIR: E2E_UPLOAD_DIR,
   };
 }
 
