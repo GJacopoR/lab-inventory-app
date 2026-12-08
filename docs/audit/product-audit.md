@@ -383,7 +383,7 @@ Decisioni dell'utente sull'audit, che prevalgono sulle proposte delle sezioni pr
 
 PR-0 → PR-1 → PR-2 → PR-3 → PR-7 → PR-4 (con D11 e D12 inclusi) → PR-5 → PR-6 → PR-8 → PR-9 → PR-10 → PR-11 → PR-12.
 
-**Avanzamento (aggiornato al 2026-12-08)**
+**Avanzamento (aggiornato al 2026-12-08, PR-10 fase 0)**
 
 | PR roadmap | PR GitHub | Stato |
 |---|---|---|
@@ -397,7 +397,8 @@ PR-0 → PR-1 → PR-2 → PR-3 → PR-7 → PR-4 (con D11 e D12 inclusi) → PR
 | PR-6: Inventario in sola lettura dal backend (D06, prima fetta) | [#19](https://github.com/GJacopoR/lab-inventory-app/pull/19) | unita (D06 parziale) |
 | PR-8: DB di test isolato `inventory_test`, `e2e:db:reset` protetto, job CI backend (A04, A08) | [#20](https://github.com/GJacopoR/lab-inventory-app/pull/20) | unita (A04, A08 risolti) |
 | Fix CI: job backend nel container `python:3.9` (setup-python non offre più 3.9 su Ubuntu 26.04) | [#21](https://github.com/GJacopoR/lab-inventory-app/pull/21) | unita |
-| PR-9: vincoli DB (migrazione 012), quantità `numeric(14,3)`, `check-data`, job CI `migrations` (D08, D11) | — | in revisione. Il DB E2E `inventory_e2e` ha 7 violazioni (1 lotto duplicato, 6 SKU duplicati da test precedenti a PR-8): la 012 non vi è applicata finché l'utente non decide come trattarle |
+| PR-9: vincoli DB (migrazione 012), quantità `numeric(14,3)`, `check-data`, job CI `migrations` (D08, D11) | [#22](https://github.com/GJacopoR/lab-inventory-app/pull/22) | unita in `dev` (merge `3f943f66`; D08 e D11 risolti). DB E2E ricreato con `e2e:db:reset` su autorizzazione dell'utente: alla 012, 0 violazioni |
+| PR-10: rilascio LAN | — | fase 0 (solo progettazione): [`docs/release/lan-release-design.md`](../release/lan-release-design.md), in revisione |
 
 **Regole di merge**
 
