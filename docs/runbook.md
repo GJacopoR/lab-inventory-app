@@ -6,10 +6,12 @@ See `README.md` for all commands. Quick reference:
 - `npm run dev` - Development server
 - `npm run quality` - Full verification (typecheck + test + build + verify:pwa)
 - `npm run e2e:backend:test` - Backend pytest on the dedicated `inventory_test` database (see `docs/runbook-m1b.md` §9)
+- `npm run e2e:db:check` - Read-only data check on `inventory_e2e` before applying migration 012 (see `docs/runbook-m1b.md` §7)
 
 ## Release/Deploy Checklist
 
 - [ ] `npm run quality` passes
+- [ ] Backend upgrade with new Alembic revisions: backup, `python -m app.cli check-data`, then `alembic upgrade head` (`docs/runbook-m1b.md` §7)
 - [ ] `npm run build` succeeds  
 - [ ] Manual smoke test on deployed URL
 - [ ] Verify PWA install prompt appears

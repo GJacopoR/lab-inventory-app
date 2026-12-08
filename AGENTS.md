@@ -72,6 +72,8 @@ Non può:
 | `npm run e2e:test` | Avvia stack, verifica salute, esegue l'intero progetto `chromium-e2e` (9 spec) con `playwright.e2e.config.ts` |
 | `npm run e2e:backend:test [-- <pytest args>]` | pytest sul database dedicato `inventory_test` (stesso PostgreSQL 55433), ricreato vuoto a ogni esecuzione; schema via `alembic upgrade head`, tabelle svuotate prima di ogni test. Non serve il backend avviato e `inventory_e2e` non viene toccato. Senza `DATABASE_URL` `cd backend && pytest` usa testcontainers |
 | `npm run e2e:db:reset -- --yes-reset-e2e` | **Solo l'utente.** Cancella e ricrea `inventory_e2e`, applica Alembic e il seed (solo l'admin E2E). Rifiuta senza il flag, se nome/porta non sono `inventory_e2e`/55433 o se lo stack è acceso |
+| `npm run e2e:db:check` | Controllo dati in sola lettura su `inventory_e2e` (vincoli della migrazione 012): conteggi e id di esempio delle violazioni, exit 0 pulito / 1 violazioni. Non modifica dati: con violazioni non si applica la 012 al DB E2E e non si ripulisce nulla senza decisione dell'utente |
+| `npm run e2e:backend:migrate` | `alembic upgrade head` sul solo `inventory_e2e` (rifiuta altre porte o nomi DB) |
 | `npm run e2e:verify` | Verifica completa: tsc, vitest, build, verify:pwa, test script, stack (`e2e:up`), pytest (`inventory_test`), Playwright `chromium-e2e`. Tabella finale passo/esito/durata; exit 0 solo se tutto passa. Output dei passi in `tmp/e2e-logs/verify-<passo>.txt` (redatto) |
 | `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Ultime N righe (default 100) dei log, con redazione di password, token, JWT, cookie e credenziali negli URL. Unico canale di lettura dei log per l'agente |
 | `npm run e2e:soak -- --minutes 30` | Prova di stabilità del frontend 5174 con aggiornamenti HMR periodici (tocca solo la data di `src/index.css`) |
@@ -117,6 +119,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 5. Build with `GITHUB_PAGES=true` for correct base paths
 6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present
 7. Demo seed data (`src/seeds/seedData.ts`, `seedDemoInventory`) is written **only in development builds**; production builds never seed and Dexie has no `users` table (audit D29).
+8. **Vincoli DB (PR-9, migrazione 012)**: lotti univoci per `(product_id, lot_number)`, SKU univoco se valorizzato, quantità `numeric(14,3)` esposte come numeri JSON, `Lot.quantity` bloccata dopo il primo movimento. I modelli ORM devono coincidere con lo schema Alembic (`alembic check` nel job CI `migrations`): ogni modifica allo schema passa da una nuova revisione Alembic con i modelli allineati.
 
 **Cache note**: After broken deployments, users may need hard refresh or clear site data to remove stale service workers.
 
