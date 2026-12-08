@@ -2,8 +2,8 @@
 # Contesto di build: la cartella backend/ (vedi compose.yaml). Il file
 # backend.Dockerfile.dockerignore accanto a questo file esclude venv, test, upload e file .env.
 #
-# Runtime Python fissato come nel job CI "backend" (python:3.9-slim-bookworm); PR-11 lo aggiorna.
-FROM python:3.9-slim-bookworm
+# Runtime Python fissato come nei job CI "backend" e "migrations" (python:3.12-slim-bookworm, PR-11).
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -13,11 +13,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Solo le dipendenze di esercizio: pytest e testcontainers servono ai test, non al server.
-COPY requirements.txt /tmp/requirements.txt
+# Solo le dipendenze di esercizio (pytest e testcontainers servono ai test, non al server),
+# con le versioni di tutte le dipendenze fissate dal lockfile (PR-11, audit D27).
+COPY requirements.txt requirements.lock /tmp/
 RUN grep -v -E '^(pytest|testcontainers)' /tmp/requirements.txt > /tmp/requirements-runtime.txt \
-    && pip install -r /tmp/requirements-runtime.txt \
-    && rm /tmp/requirements.txt /tmp/requirements-runtime.txt
+    && pip install -r /tmp/requirements-runtime.txt -c /tmp/requirements.lock \
+    && rm /tmp/requirements.txt /tmp/requirements.lock /tmp/requirements-runtime.txt
 
 COPY alembic.ini ./
 COPY alembic ./alembic
