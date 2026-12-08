@@ -35,7 +35,18 @@ Metadata: `version` ('1.0'), `exportedAt` (ISO timestamp).
 - Document binaries not included
 - Device-local data (no sync)
 - Legacy `lots`/`movements` tables not backed up
-- Backend data (PostgreSQL) is not part of this backup: it is covered by the server backup (`docs/runbook-m1b.md`)
+- Backend data (PostgreSQL) and uploaded documents are not part of this backup: they are covered by the server backup (LAN release: `scripts/lan-backup.sh`, see below)
+
+## Server Backup (LAN release, PR-10c)
+
+The source of truth (PostgreSQL) and the uploaded documents are backed up on the server by
+`scripts/lan-backup.sh`: nightly `pg_dump -Fc` plus an archive of the uploads, with manifest and
+checksums, retention 14 daily + 8 weekly, optional copy to a mounted off-site folder, and
+`scripts/lan-restore.sh` (non-destructive check, restore into a new database, or replacement of
+the live one after an automatic safety backup). Server backups contain personal data and the
+users' password hashes and are **not encrypted**: keep the backup folders restricted (700/600) on
+the server and on the off-site destination. Full procedure, RPO/RTO and the monthly restore
+check: [`docs/release/lan-install.md`](release/lan-install.md) §8.
 
 ## Recovery Strategy
 

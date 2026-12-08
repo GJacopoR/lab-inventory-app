@@ -224,6 +224,12 @@ curl -s https://lab.azienda.it/ready
 
 ## 6. Backup
 
+> **Stack Compose (PR-10c)**: backup notturno di DB e upload, retention 14 + 8, copia fuori sede,
+> restore (`--check`, `--target-db`, `--replace-live`), prova mensile e RPO/RTO sono in
+> [`docs/release/lan-install.md`](release/lan-install.md) §8. Questa sezione descrive
+> `backup-m1b.sh` dell'installazione sull'host (M1B-A), che non salva gli upload e produce un
+> dump SQL compresso (`.sql.gz`), non il formato `-Fc` indicato sotto (audit D16).
+
 ### Esecuzione
 ```bash
 ./scripts/backup-m1b.sh

@@ -1,7 +1,7 @@
 # Rilascio in LAN — progettazione (PR-10, fase 0)
 
 Stato: **approvata dall'utente il 2026-12-08: opzione A (Docker Compose) con tutti i default di §5**.
-L'implementazione segue il piano di §6, una PR alla volta: PR-10a (prerequisiti applicativi) è unita; PR-10b (Compose, immagini, `lan-install.sh`) è descritta nella guida operativa [`lan-install.md`](lan-install.md). Riferimenti
+L'implementazione segue il piano di §6, una PR alla volta: PR-10a (prerequisiti applicativi) e PR-10b (Compose, immagini, `lan-install.sh`) sono unite; PR-10c (backup e restore) è in revisione. Installazione, esercizio e backup sono descritti nella guida operativa [`lan-install.md`](lan-install.md). Riferimenti
 del debito: audit `docs/audit/product-audit.md`, voci D16-D19, D23, D24, D26 e decisioni Q5-Q8, Q10.
 
 Obiettivo: far girare l'app (frontend PWA, backend FastAPI, PostgreSQL, servizio OCR) su un
@@ -190,8 +190,10 @@ Decisione dell'utente (2026-12-08): **si adottano tutti i default della colonna 
 
 I file nominati qui sotto nascono nelle PR indicate. PR-10b li ha messi sotto `deploy/lan/`
 (`compose.yaml`, `backend.Dockerfile`, `web.Dockerfile`, configurazione nginx) e in `scripts/`
-(`lan-install.sh`, il wrapper `lan-compose.sh`, lo smoke test `lan-smoke.mjs`); `scripts/lan-update.sh`,
-`scripts/lan-rollback.sh`, `scripts/lan-restore.sh` e `scripts/lan-status.sh` restano proposte.
+(`lan-install.sh`, il wrapper `lan-compose.sh`, lo smoke test `lan-smoke.mjs`); PR-10c ha aggiunto
+`scripts/lan-backup.sh`, `scripts/lan-restore.sh`, `scripts/lan-backup-drill.sh` e
+`scripts/lib/lan-backup-lib.sh`; `scripts/lan-update.sh`, `scripts/lan-rollback.sh` e
+`scripts/lan-status.sh` restano proposte (PR-10d).
 
 | PR | Contenuto | Verifica | Stima |
 |---|---|---|---|
@@ -227,6 +229,52 @@ repository, certificato autofirmato; nessuna porta o container di demo ed E2E us
 - Non provati qui: avvio automatico al boot e riavvio del demone Docker (richiedono il server
   Linux; il riavvio di Docker Desktop fermerebbe anche lo stack E2E), certificato Let's Encrypt
   reale, PWA installabile (richiede un certificato fidato).
+
+### 6.2 Esito di PR-10c (backup e restore, 2026-12-08)
+
+Decisione dell'utente su Q-L5/Q8 (2026-12-08): backup notturno di DB e upload, retention
+**14 giornalieri + 8 settimanali**, restore provato; destinazione della copia fuori sede
+**configurabile e non decisa** (variabile `LAN_BACKUP_COPY_DIR` verso una cartella locale o
+montata, nessun NAS presunto); nessuna cifratura nuova, con l'avvertenza documentata che i backup
+contengono dati personali e hash delle password. Gli script non contengono percorsi, server,
+NAS o utenti fissi: l'app va distribuita a più aziende con infrastrutture diverse.
+
+Scelte di implementazione (guida: [`lan-install.md`](lan-install.md) §8):
+
+- Backup dall'host attraverso i container (`docker compose exec`): `pg_dump -Fc` sul socket del
+  container `db` (nessuna password negli script o nei log), poi `tar` del volume `uploads`.
+  Nessuno strumento PostgreSQL richiesto sull'host.
+- Una cartella per backup con `MANIFEST` e `SHA256SUMS`, scritta in `.tmp-` e rinominata dopo la
+  verifica (`pg_restore --list`, checksum, dimensioni); lock con `mkdir`, portabile.
+- Retention e restore lavorano solo in cartelle con il marcatore `.lan-backups` e solo su
+  sottocartelle con il nome atteso; il marcatore distingue anche una destinazione fuori sede
+  non montata.
+- Timer systemd (`<progetto>-backup.timer`, `Persistent=true`) con `OnFailure` che scrive un
+  errore nel journal, più il file `BACKUP_FAILED`; cron documentato dove manca systemd.
+- `lan-restore.sh` con modalità esplicita: `--check` (database temporaneo, poi cancellato),
+  `--target-db` (nuovo database), `--replace-live` (sempre preceduto da un backup di sicurezza).
+
+Prove su questa macchina (progetti `inventory-lan-drill`, usa e getta, senza porte pubblicate, e
+`inventory-lan-test` di PR-10b; nessun contatto con demo ed E2E):
+
+- `npm run test:scripts`: 33/33, di cui 19 nuovi su retention (14 + 8, nomi e percorsi estranei
+  intatti, symlink, marcatore), lock, manifest e checksum, atomicità, errore di `pg_dump`, copia
+  fuori sede non montata, rifiuti del restore, ordine backup di sicurezza → cancellazione, timer
+  (installazione idempotente e rimozione).
+- `scripts/lan-backup-drill.sh`: OK con i dati minimi (61 s in tutto) e con `--scale 2000`
+  (6049 righe, 42 documenti, circa 40 MB di upload): backup 5 s, `--check` 3 s,
+  `--replace-live` 17 s con backup di sicurezza, restore dopo la cancellazione del DB 5 s; righe
+  per tabella, revisione Alembic (`012_db_constraints`) e sha256 di ogni upload identici;
+  login, lettura del lotto e download dei documenti via API dopo il restore.
+- Installazione di PR-10b esistente (`lan.conf` senza chiavi di backup): `lan-backup.sh` con i
+  default (1,7 s), `lan-restore.sh latest --check` OK (2 s); `lan-install.sh` rieseguito:
+  idempotente, segnala che manca systemd (macOS) e indica cron.
+- Trovato con i test: con `set -e` e `pipefail` l'elenco dei backup usciva con errore se l'ultimo
+  elemento non era un backup completo (corretto prima del commit). Il drill ha mostrato che dopo
+  la perdita del DB il backend non va riavviato prima del restore (la migrazione fallirebbe):
+  `--replace-live` riavvia solo i servizi che erano attivi.
+- Non provati qui: timer e `OnFailure` con un systemd reale, montaggio di una destinazione di
+  rete, restore su un server nuovo. Vanno provati sul server Linux reale.
 
 ---
 
