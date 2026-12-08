@@ -46,6 +46,7 @@ npm run dev          # Start dev server at http://localhost:5173
 
 - Outside `ENVIRONMENT=test` the backend refuses to start if `JWT_SECRET` is empty or shorter than 32 characters (`openssl rand -hex 32`).
 - The schema is created and upgraded only with Alembic (`alembic upgrade head`); the backend no longer runs `create_all` at startup and logs a warning when the DB is not at the latest revision.
+- Uploaded documents go to `UPLOAD_DIR` (empty = `backend/app/api/uploads`, the legacy folder); `/ready` returns 503 when the database is down. Details: `docs/documents-api-contract.md` §8.
 - Data integrity rules (outbound stock, locked reviews, DB constraints, quantities, 409 error format): `docs/documents-api-contract.md` §7. Details: `docs/runbook-m1b.md`.
 - Before upgrading demo or production to migration 012 (DB constraints): backup, then `python -m app.cli check-data`; the migration stops without changes if existing data violates the constraints (`docs/runbook-m1b.md` §7).
 
