@@ -41,6 +41,7 @@
     "verify:pwa": "node scripts/verify-pwa.js",
     "test:scripts": "node --test 'scripts/lib/*.test.mjs'",
     "lan:backup-drill": "bash scripts/lan-backup-drill.sh",
+    "lan:update-drill": "bash scripts/lan-update-drill.sh",
     "check:secrets-tracked": "node scripts/check-secrets-tracked.mjs",
     "quality": "npm run typecheck && npm run test && npm run build && npm run verify:pwa",
     "cypress": "cypress open",
