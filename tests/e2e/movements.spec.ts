@@ -112,7 +112,7 @@ test.describe('E2E Environment - Movements (M1B-B-SYNC-4)', () => {
     const res = await apiFetch('/api/v1/products', {
       method: 'POST',
       token,
-      body: { name: 'Prodotto Movimento E2E', sku: 'MOV-E2E-001', default_unit: 'kg' },
+      body: { name: 'Prodotto Movimento E2E', sku: `MOV-E2E-${Date.now()}`, default_unit: 'kg' },
     });
     expect(res.status).toBe(201);
     productId = (await res.json()).id;

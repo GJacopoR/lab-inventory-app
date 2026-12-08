@@ -299,7 +299,9 @@ lettura, 401 se non autenticato.
   (prodotto esistente) **o** `newProduct` (prodotto da creare ex-novo), mai entrambi.
 - `lotNumber`: se omesso, viene generato automaticamente come
   `LOT-{document_id}-{lineIndex}`.
-- `quantity`: deve essere > 0.
+- `quantity`: deve essere > 0, finita, con al massimo 3 decimali e meno di 11 cifre intere
+  (colonna `numeric(14,3)`, PR-9). Il rumore della virgola mobile (es. `0.30000000000000004`)
+  viene arrotondato a 3 decimali; un valore con più decimali significativi (es. `1.2345`) dà 422.
 - `unit`: deve essere tra `kg`, `g`, `l`, `ml`, `pz`.
 - `expiryDate`: opzionale, formato ISO (YYYY-MM-DD).
 
@@ -309,7 +311,9 @@ lettura, 401 se non autenticato.
 | `quantity <= 0` | 422 con `lineIndex` |
 | `unit` non in `kg/g/l/ml/pz` | 422 con `lineIndex` |
 | `expiryDate` non parsabile | 422 con `lineIndex` |
-| `lotNumber` già esistente per quel prodotto | 409 con `lineIndex` |
+| `quantity` non finita, con più di 3 decimali o ≥ 10^11 | 422 (errore di validazione Pydantic) |
+| `lotNumber` già esistente per quel prodotto | 409 con `lineIndex` ("Riga N: lotto già esistente '...'") |
+| `newProduct.sku` già usato da un altro prodotto | 409 con `lineIndex` ("Riga N: SKU già esistente '...'") |
 | più di 500 item | 422 |
 | `productId` + `newProduct` entrambi presenti | 422 con `lineIndex` |
 | nessuno dei due presenti | 422 con `lineIndex` |
@@ -339,6 +343,7 @@ lettura, 401 se non autenticato.
 | 404 | Documento non trovato |
 | 409 | Documento non in stato `reviewed` (es. `draft`, `saved`, `ocr_done`) |
 | 409 | Transizione `reviewed` → `linked` persa in gara concorrente (una richiesta vince) |
+| 409 | Lotto `(productId, lotNumber)` o SKU di un nuovo prodotto già esistenti (con `lineIndex`); rollback totale |
 | 403 | Utente senza capability `canCreate` |
 | 422 | Struttura/regole di business non valide (con `lineIndex`) |
 | 413 | Payload oltre 1 MB |
@@ -350,13 +355,13 @@ lettura, 401 se non autenticato.
   lotti (201), l'altra riceve 409 (transizione `reviewed` → `linked` persa
   in gara concorrente) senza creare doppioni.
 
-### Rischio residuo — unicità lotto
-Non esiste un vincolo di unicità DB su `(product_id, lot_number)` della
-tabella `lots`. Il controllo è applicativo: due documenti diversi elaborati
-in parallelo con lo stesso `(product_id, lot_number)` potrebbero creare
-entrambi il lotto (race condition tra il SELECT di verifica e l'INSERT).
-Mitigazione: l'operatore deve assicurarsi che i numeri lotto siano univoci
-per prodotto (es. includendo il numero documento).
+### Unicità lotto (PR-9, audit D08)
+Dalla migrazione 012 il DB ha il vincolo `UNIQUE (product_id, lot_number)` sulla tabella
+`lots`. Il controllo applicativo (SELECT prima dell'INSERT) resta come primo filtro; il
+vincolo copre la gara tra due documenti diversi elaborati in parallelo con lo stesso
+`(product_id, lot_number)`: la seconda richiesta attende il lock dell'indice, poi riceve
+**409** "Riga N: lotto già esistente" e la sua transazione viene annullata per intero
+(nessun prodotto, lotto o movimento creato; il documento resta `reviewed`).
 
 ### Lock ottimistico
 La transizione `reviewed` → `linked` è atomica:
@@ -385,6 +390,9 @@ modificate da questo endpoint.
   - gli scarichi concorrenti sono serializzati con `SELECT ... FOR UPDATE` sulla riga del prodotto e del lotto, nella stessa transazione;
   - `document_id` inesistente → **400** "Documento di riferimento non esistente" (come prodotto, fornitore e lotto di riferimento inesistenti nello stesso endpoint).
 - **`DELETE /api/v1/products/{id}`** con lotti o movimenti → **409** `{"code": "product_in_use", "message"}` (prima: 500).
+- **Vincoli DB (PR-9, migrazione 012, audit D08)**: `UNIQUE (product_id, lot_number)` sui lotti; SKU univoco quando valorizzato (indice parziale: `NULL` e stringa vuota restano ripetibili; il confronto è esatto, maiuscole e spazi contano); `movements.quantity > 0`; `movements.type IN ('IN','OUT')`; `lots.quantity >= 0`; `documents.status` in `draft, saved, processing, ocr_done, ocr_error, reviewed, linked`. Le violazioni che arrivano dall'API (es. `POST /lots` con un numero di lotto già usato per il prodotto, `POST`/`PATCH /products` con uno SKU già usato, `PATCH /lots` che rinomina su un lotto esistente) → **409** `integrity_conflict`, mai 500.
+- **Quantità** (lotti, movimenti, create-lots): nel DB `numeric(14,3)`, nel JSON **numeri** (es. `10.5`, mai `"10.5"`), in ingresso e in uscita, in tutte le risposte (lotti, movimenti, `/movements/stock`, `/movements/stock-by-document`, `/inventory`, create-lots). In ingresso: finite, al massimo 3 decimali e meno di 11 cifre intere, altrimenti **422**; il rumore della virgola mobile viene arrotondato a 3 decimali.
+- **`PATCH /api/v1/lots/{id}`**: `quantity` è la quantità iniziale del lotto e non entra nella giacenza (che si ricava dal ledger). Se il lotto ha già movimenti, una `quantity` diversa da quella attuale → **409** `{"code": "lot_quantity_locked", "message"}`; la stessa quantità (payload completo) e gli altri campi restano modificabili. La giacenza si corregge con un movimento di rettifica.
 - **Liste paginate** (`GET` di prodotti, fornitori, lotti, movimenti, documenti): ordinate per `id` crescente; `skip`/`limit` danno pagine senza duplicati né buchi.
 
 ## 8. Configurazione backend

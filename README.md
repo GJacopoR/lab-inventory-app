@@ -33,6 +33,7 @@ npm run dev          # Start dev server at http://localhost:5173
 | `npm run e2e:test` | Start stack, verify health, run the full `chromium-e2e` project with `playwright.e2e.config.ts` (stack stays up) |
 | `npm run e2e:backend:test [-- <pytest args>]` | Backend pytest on the dedicated `inventory_test` database (same PostgreSQL 55433), recreated empty on every run; schema via `alembic upgrade head`, tables truncated before each test. Does not need the backend running and never touches `inventory_e2e`. Without `DATABASE_URL`, `cd backend && pytest` uses testcontainers (Docker) |
 | `npm run e2e:db:reset -- --yes-reset-e2e` | Drops and recreates `inventory_e2e`, runs Alembic and the seed (E2E admin user only). Refuses without the flag, on any other database name or port, or while the stack is running. Destructive: run it only on purpose |
+| `npm run e2e:db:check` | Read-only data check on `inventory_e2e` against the migration 012 constraints (duplicate lots/SKUs, invalid quantities, types, statuses): counts and sample ids, exit 0 clean / 1 violations. Outside E2E: `cd backend && python -m app.cli check-data` with the target `DATABASE_URL` |
 | `npm run e2e:verify` | Full check: tsc, vitest, build, verify:pwa, script tests, stack up, pytest (`inventory_test`), Playwright `chromium-e2e`; prints a step/result/duration table, exit code 0/1 |
 | `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Last N lines (default 100) of the stack logs with secrets redacted (passwords, tokens, JWT, cookies, URL credentials) |
 | `npm run e2e:soak -- --minutes 30` | Frontend stability check: periodic HMR updates on 5174 (only touches the mtime of `src/index.css`) |
@@ -45,7 +46,8 @@ npm run dev          # Start dev server at http://localhost:5173
 
 - Outside `ENVIRONMENT=test` the backend refuses to start if `JWT_SECRET` is empty or shorter than 32 characters (`openssl rand -hex 32`).
 - The schema is created and upgraded only with Alembic (`alembic upgrade head`); the backend no longer runs `create_all` at startup and logs a warning when the DB is not at the latest revision.
-- Data integrity rules (outbound stock, locked reviews, 409 error format): `docs/documents-api-contract.md` §7. Details: `docs/runbook-m1b.md`.
+- Data integrity rules (outbound stock, locked reviews, DB constraints, quantities, 409 error format): `docs/documents-api-contract.md` §7. Details: `docs/runbook-m1b.md`.
+- Before upgrading demo or production to migration 012 (DB constraints): backup, then `python -m app.cli check-data`; the migration stops without changes if existing data violates the constraints (`docs/runbook-m1b.md` §7).
 
 ### API base URL
 

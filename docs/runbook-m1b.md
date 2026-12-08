@@ -277,6 +277,21 @@ Fuori dall'ambiente `test` il backend **rifiuta l'avvio** se `JWT_SECRET` è vuo
 ### Schema DB solo via Alembic (PR-4, audit D11)
 All'avvio il backend **non crea più le tabelle** (`create_all` rimosso). Lo schema si crea e si aggiorna solo con `alembic upgrade head` (in produzione prima di riavviare il backend; in E2E lo fa `npm run e2e:start`). Se la revisione del DB non è l'ultima, il backend parte comunque e scrive nel log un avviso `Schema DB alla revisione ...` o `Schema DB non inizializzato con Alembic ...`.
 
+### Upgrade alla migrazione 012: vincoli DB (PR-9, audit D08)
+La 012 aggiunge vincoli (lotti univoci per prodotto, SKU univoco se valorizzato, quantità dei movimenti > 0, tipo `IN`/`OUT`, quantità dei lotti ≥ 0, stati dei documenti noti) e porta le quantità a `numeric(14,3)`. **Non corregge né cancella dati**: se trova righe che violano i vincoli si ferma con `Migrazione 012 interrotta: ... (chiave=conteggio, ...)` e il DB resta alla 011 (DDL transazionale). Procedura, su **demo e produzione**, nell'ordine:
+
+1. **Backup** prima di tutto: `./scripts/backup-m1b.sh` (§6), e verifica che il file `.dump` esista.
+2. **Controllo dati in sola lettura** (solo SELECT in una transazione READ ONLY, nessuna modifica), con l'ambiente del backend (`DATABASE_URL` del DB da aggiornare):
+   ```bash
+   cd backend && .venv/bin/python -m app.cli check-data
+   ```
+   Stampa, per ogni vincolo, il numero di violazioni e fino a 10 id di esempio, più i valori presenti di `documents.status` e `movements.type`; nessun host, utente o password. Exit 0 = pulito, 1 = violazioni, 2 = errore di connessione. In E2E: `npm run e2e:db:check` (solo `inventory_e2e`, porta 55433).
+3. **Se ci sono violazioni**: non lanciare l'upgrade. Correggi i dati a mano, con le decisioni di chi conosce il magazzino (es. quale dei due lotti duplicati tenere, che SKU dare ai prodotti doppi), poi ripeti il passo 2 finché l'esito è "nessuna violazione".
+4. **Upgrade**: `systemctl stop inventory-backend`, `cd backend && .venv/bin/alembic upgrade head`, `systemctl start inventory-backend`; controlla `./scripts/status-m1b.sh` e che il log non riporti l'avviso di schema non aggiornato.
+5. **Rollback**: `cd backend && .venv/bin/alembic downgrade 011_review_document_fields` toglie i vincoli e riporta le quantità a `double precision` senza perdere righe (i valori restano quelli a 3 decimali); in alternativa il `pg_restore` del backup del passo 1 (§6). Dopo il downgrade va rimesso in esercizio il backend della versione precedente.
+
+Effetti visibili dopo l'upgrade: duplicati di lotto o SKU via API → 409 (prima venivano creati); quantità con più di 3 decimali → 422; la quantità di un lotto con movimenti non si modifica più (409 `lot_quantity_locked`). Contratti: `docs/documents-api-contract.md` §7.
+
 ### Differenza JWT vs PostgreSQL
 | Segreto | Impatto | Rotazione |
 |---------|---------|-----------|
@@ -580,6 +595,8 @@ Stack isolato per test end-to-end autonomi, separato dai servizi demo e produzio
 | `npm run e2e:up` | Bootstrap a freddo idempotente (Docker solo verificato, `e2e:env:up` se manca l'ambiente, PG, OCR, migrazioni, backend, frontend) |
 | `npm run e2e:start` | Avvia e verifica stack (PG 55433 + OCR 8008 + Backend 8010 + Frontend 5174); salva PID in `.e2e/state.json` |
 | `npm run e2e:verify` | Verifica completa con tabella passo/esito/durata ed exit 0/1 |
+| `npm run e2e:db:check` | Controllo dati in sola lettura su `inventory_e2e` (vincoli della migrazione 012): conteggi e id di esempio, exit 0 pulito / 1 violazioni (§7) |
+| `npm run e2e:backend:migrate` | `alembic upgrade head` sul solo `inventory_e2e` (porta 55433), con la revisione prima e dopo |
 | `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Ultime N righe dei log, redatte |
 | `npm run e2e:status` | Mostra stato e salute (`/health`, `/ready`, `/`) |
 | `npm run e2e:restart` | Ferma e riavvia tutto lo stack |

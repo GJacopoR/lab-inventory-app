@@ -4,9 +4,12 @@ Uso:
     cd backend
     .venv/bin/python -m app.cli create-user
 
+    .venv/bin/python -m app.cli check-data
+
 Questo modulo NON avvia il server uvicorn. È un'utilità a riga di comando
 per creare un utente nel database configurato, con password inserita
-manualmente e mai stampata a video.
+manualmente e mai stampata a video, e per controllare in sola lettura i dati
+prima della migrazione 012 (check-data: solo SELECT, nessuna modifica).
 """
 
 from __future__ import annotations
@@ -115,17 +118,59 @@ def run_create_user_interactive() -> int:
     return 0 if success_user is not None else 1
 
 
+async def check_data_in_db() -> tuple[int, str]:
+    """Esegue i controlli di app.data_checks sul DB configurato (DATABASE_URL), in sola lettura.
+
+    Restituisce (numero di violazioni, rapporto testuale). Il rapporto contiene solo il nome
+    del database, mai host, utente o password.
+    """
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.config import settings
+    from app.data_checks import format_report, run_checks
+
+    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            async with conn.begin():
+                report = await run_checks(conn)
+                # Sola lettura: la transazione si chiude senza commit.
+                await conn.rollback()
+    finally:
+        await engine.dispose()
+    return report.violations, format_report(report, make_url(settings.database_url).database or "?")
+
+
+def run_check_data() -> int:
+    """0 = nessuna violazione, 1 = violazioni trovate, 2 = errore di connessione o query."""
+    try:
+        violations, report = asyncio.run(check_data_in_db())
+    except Exception as exc:  # noqa: BLE001 - nessun dettaglio di connessione in output
+        print(f"Errore: controllo dati non eseguito ({type(exc).__name__}).", file=sys.stderr)
+        return 2
+    print(report)
+    return 1 if violations else 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="app.cli", description="Comandi di amministrazione backend"
     )
     subparsers = parser.add_subparsers(dest="command")
     subparsers.add_parser("create-user", help="Crea un nuovo utente")
+    subparsers.add_parser(
+        "check-data",
+        help="Controlla in sola lettura i dati rispetto ai vincoli della migrazione 012",
+    )
 
     args = parser.parse_args()
 
     if args.command == "create-user":
         sys.exit(run_create_user_interactive())
+    elif args.command == "check-data":
+        sys.exit(run_check_data())
     else:
         parser.print_help()
         sys.exit(1)

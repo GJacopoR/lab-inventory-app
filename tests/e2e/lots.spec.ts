@@ -113,7 +113,7 @@ test.describe('E2E Environment - Lots (M1B-B-SYNC-3B)', () => {
     const res = await apiFetch('/api/v1/products', {
       method: 'POST',
       token,
-      body: { name: 'Prodotto Lotto E2E', sku: 'LOT-E2E-001', default_unit: 'kg' },
+      body: { name: 'Prodotto Lotto E2E', sku: `LOT-E2E-${Date.now()}`, default_unit: 'kg' },
     });
     expect(res.status).toBe(201);
     productId = (await res.json()).id;

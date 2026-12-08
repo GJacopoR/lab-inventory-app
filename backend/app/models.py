@@ -5,14 +5,17 @@ from typing import Optional
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -58,6 +61,18 @@ ROLE_CAPABILITIES = {
 }
 
 
+# Quantità di magazzino (PR-9, audit D08): numeric(14,3) nel DB, float in Python e nel JSON
+# (asdecimal=False), così il contratto dell'API resta invariato (numeri, non stringhe).
+QUANTITY_PRECISION = 14
+QUANTITY_SCALE = 3
+# Stati dei documenti ammessi dal vincolo ck_documents_status_valid (migrazione 012).
+DOCUMENT_STATUSES = ("draft", "saved", "processing", "ocr_done", "ocr_error", "reviewed", "linked")
+
+
+def QuantityType() -> Numeric:
+    return Numeric(QUANTITY_PRECISION, QUANTITY_SCALE, asdecimal=False)
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -66,8 +81,8 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    username: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
-    email: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)
+    username: Mapped[str] = mapped_column(String(100), nullable=False)
+    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[RoleEnum] = mapped_column(String(20), nullable=False, default=RoleEnum.LETTURA)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
@@ -76,6 +91,14 @@ class User(Base):
 
     refresh_sessions: Mapped[list["RefreshSession"]] = relationship(
         "RefreshSession", back_populates="user", cascade="all, delete-orphan"
+    )
+
+    # Come nello schema della migrazione 001: vincoli UNIQUE più indici unici.
+    __table_args__ = (
+        UniqueConstraint("username"),
+        UniqueConstraint("email"),
+        Index("ix_users_username", "username", unique=True),
+        Index("ix_users_email", "email", unique=True),
     )
 
     def get_capabilities(self) -> set[CapabilityEnum]:
@@ -87,13 +110,15 @@ class RefreshSession(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     ip: Mapped[Optional[str]] = mapped_column(String(45), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    replaced_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("refresh_sessions.id"), nullable=True)
+    replaced_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("refresh_sessions.id", ondelete="SET NULL"), nullable=True
+    )
 
     user: Mapped[User] = relationship("User", back_populates="refresh_sessions")
     replacement: Mapped[Optional["RefreshSession"]] = relationship(
@@ -102,6 +127,8 @@ class RefreshSession(Base):
 
     __table_args__ = (
         Index("ix_refresh_sessions_user_active", "user_id", "revoked_at", postgresql_where=None),
+        UniqueConstraint("token_hash"),
+        Index("ix_refresh_sessions_token_hash", "token_hash", unique=True),
     )
 
     def is_valid(self) -> bool:
@@ -118,7 +145,7 @@ class IdempotencyKey(Base):
     response_status: Mapped[int] = mapped_column(Integer, nullable=False)
     response_body: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (
         Index("ix_idempotency_keys_expires", "expires_at"),
@@ -163,7 +190,7 @@ class Product(Base):
     sku: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     default_unit: Mapped[str] = mapped_column(String(20), nullable=False)
     default_supplier_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
@@ -172,12 +199,23 @@ class Product(Base):
     lots: Mapped[list["Lot"]] = relationship("Lot", back_populates="product")
     movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="product")
 
+    __table_args__ = (
+        # SKU univoco quando valorizzato; NULL e stringa vuota restano ammessi più volte.
+        Index(
+            "uq_products_sku_not_empty",
+            "sku",
+            unique=True,
+            postgresql_where=text("sku IS NOT NULL AND sku <> ''"),
+        ),
+    )
+
 
 class Lot(Base):
     """Lotto di magazzino — fonte di verità in PostgreSQL.
 
-    Riferisce un prodotto obbligatorio e un fornitore opzionale.
-    I movimenti restano in IndexedDB (frontend) e non sono rappresentati qui.
+    Riferisce un prodotto obbligatorio e un fornitore opzionale. `quantity` è la quantità
+    iniziale del lotto: la giacenza si ricava dal ledger dei movimenti e la quantità non è
+    più modificabile dopo il primo movimento (PR-9).
     """
     __tablename__ = "lots"
 
@@ -188,7 +226,7 @@ class Lot(Base):
     supplier_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    quantity: Mapped[float] = mapped_column(nullable=False, default=0.0)
+    quantity: Mapped[float] = mapped_column(QuantityType(), nullable=False, default=0.0)
     expiry_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     lot_number: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -197,6 +235,11 @@ class Lot(Base):
     product: Mapped["Product"] = relationship("Product", back_populates="lots")
     supplier: Mapped[Optional["Supplier"]] = relationship("Supplier", back_populates="lots")
     movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="lot")
+
+    __table_args__ = (
+        UniqueConstraint("product_id", "lot_number", name="uq_lots_product_id_lot_number"),
+        CheckConstraint("quantity >= 0 AND quantity <> 'NaN'", name="ck_lots_quantity_non_negative"),
+    )
 
 
 class Movement(Base):
@@ -219,12 +262,12 @@ class Movement(Base):
         Integer, ForeignKey("lots.id", ondelete="SET NULL"), nullable=True, index=True
     )
     type: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
-    quantity: Mapped[float] = mapped_column(nullable=False)
+    quantity: Mapped[float] = mapped_column(QuantityType(), nullable=False)
     note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     document_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     product: Mapped["Product"] = relationship("Product", back_populates="movements")
@@ -233,6 +276,11 @@ class Movement(Base):
     document: Mapped[Optional["Document"]] = relationship(
         "Document",
         back_populates="movements",
+    )
+
+    __table_args__ = (
+        CheckConstraint("quantity > 0 AND quantity <> 'NaN'", name="ck_movements_quantity_positive"),
+        CheckConstraint("type IN ('IN', 'OUT')", name="ck_movements_type_in_out"),
     )
 
 
@@ -244,14 +292,15 @@ class Document(Base):
     __tablename__ = "documents"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    file_name: Mapped[str] = mapped_column(String(255), nullable=False)  # nome originale del file caricato
-    stored_filename: Mapped[str] = mapped_column(String(255), nullable=False)  # nome file salvato su disco
-    storage_path: Mapped[str] = mapped_column(String(500), nullable=False)  # percorso relativo del file
-    mime_type: Mapped[str] = mapped_column(String(100), nullable=False)  # tipo MIME del file
-    file_size: Mapped[int] = mapped_column(Integer, nullable=False)  # dimensione in byte
-    file_hash: Mapped[str] = mapped_column(String(64), nullable=False)  # hash SHA-256 del contenuto
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    # Le colonne del file sono nullable nello schema (008); gli endpoint le valorizzano sempre.
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)  # nome originale del file caricato
+    stored_filename: Mapped[str] = mapped_column(String(255), nullable=True)  # nome file salvato su disco
+    storage_path: Mapped[str] = mapped_column(String(500), nullable=True)  # percorso relativo del file
+    mime_type: Mapped[str] = mapped_column(String(100), nullable=True)  # tipo MIME del file
+    file_size: Mapped[int] = mapped_column(Integer, nullable=True)  # dimensione in byte
+    file_hash: Mapped[str] = mapped_column(String(64), nullable=True)  # hash SHA-256 del contenuto
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     # OCR result fields (populated by POST /documents/{id}/ocr)
@@ -273,6 +322,13 @@ class Document(Base):
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="document")
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in DOCUMENT_STATUSES) + ")",
+            name="ck_documents_status_valid",
+        ),
+    )
 
     @property
     def has_review(self) -> bool:

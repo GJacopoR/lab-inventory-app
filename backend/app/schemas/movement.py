@@ -1,6 +1,8 @@
 """Pydantic schemas for Movement API."""
 from pydantic import BaseModel, Field
 from typing import Optional
+
+from app.schemas.quantity import Quantity
 from datetime import datetime
 
 
@@ -10,7 +12,7 @@ class MovementBase(BaseModel):
     lot_id: Optional[int] = Field(None, description="ID del lotto referenziato (opzionale)")
     document_id: Optional[int] = Field(None, description="ID del documento di origine (opzionale)")
     type: str = Field(..., min_length=1, max_length=10, description="Tipo movimento: IN o OUT")
-    quantity: float = Field(..., gt=0, description="Quantità del movimento, > 0")
+    quantity: Quantity = Field(..., gt=0, description="Quantità del movimento, > 0")
     note: Optional[str] = Field(None, max_length=500, description="Nota opzionale")
 
 
@@ -24,7 +26,7 @@ class MovementUpdate(BaseModel):
     lot_id: Optional[int] = Field(None, description="ID del lotto referenziato")
     document_id: Optional[int] = Field(None, description="ID del documento di origine (opzionale)")
     type: Optional[str] = Field(None, min_length=1, max_length=10, description="Tipo movimento: IN o OUT")
-    quantity: Optional[float] = Field(None, gt=0, description="Quantità del movimento, > 0")
+    quantity: Optional[Quantity] = Field(None, gt=0, description="Quantità del movimento, > 0")
     note: Optional[str] = Field(None, max_length=500, description="Nota opzionale")
 
 

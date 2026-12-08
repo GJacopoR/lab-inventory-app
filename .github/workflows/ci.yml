@@ -87,3 +87,45 @@ jobs:
       - run: pip install --no-cache-dir -r requirements.txt
       - name: Pytest
         run: python -m pytest -q
+
+  migrations:
+    name: migrations (upgrade, downgrade base, upgrade, alembic check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Stessa immagine e stesso servizio del job backend. Un database vuoto dedicato:
+    # la catena Alembic completa deve salire e scendere senza errori e i modelli
+    # devono coincidere con lo schema (alembic check senza drift, PR-9 / audit D11).
+    container: python:3.9-slim-bookworm
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          # Credenziali fittizie di un container effimero della CI, non usate altrove.
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: inventory_migrations
+        options: >-
+          --health-cmd "pg_isready -U postgres -d inventory_migrations"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/inventory_migrations
+      ENVIRONMENT: test
+      JWT_SECRET: ci-only-placeholder-secret-not-used-elsewhere
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --no-cache-dir -r requirements.txt
+      - name: alembic upgrade head
+        run: python -m alembic upgrade head
+      - name: alembic downgrade base
+        run: python -m alembic downgrade base
+      - name: alembic upgrade head (di nuovo)
+        run: python -m alembic upgrade head
+      - name: alembic check (nessun drift modelli/schema)
+        run: python -m alembic check
+      - name: check-data su DB vuoto (sola lettura)
+        run: python -m app.cli check-data

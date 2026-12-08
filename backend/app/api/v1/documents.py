@@ -10,11 +10,13 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, status, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
+from app.db_errors import LOT_UNIQUE_CONSTRAINT, SKU_UNIQUE_INDEX, violated_constraint
 from app.models import CapabilityEnum, Document, Lot, Movement, Product, Supplier, User
 from app.schemas.document import (
     CreateLotsRequest,
@@ -534,6 +536,14 @@ async def _build_create_lots_response(
     )
 
 
+async def _lot_exists(db: AsyncSession, product_id: int, lot_number: str) -> bool:
+    """Verifica applicativa (check-then-insert) di un lotto già esistente per (prodotto, numero)."""
+    result = await db.execute(
+        select(Lot.id).where(Lot.product_id == product_id, Lot.lot_number == lot_number).limit(1)
+    )
+    return result.first() is not None
+
+
 async def _create_lot_with_movement(
     db: AsyncSession,
     product_id: int,
@@ -546,17 +556,13 @@ async def _create_lot_with_movement(
 ) -> tuple[Lot, Movement]:
     """Crea un lotto e il relativo movimento di carico (IN), in un'unica transazione.
 
-    Solleva LotAlreadyExists se (product_id, lot_number) esiste già.
+    Solleva LotAlreadyExists se (product_id, lot_number) esiste già: prima con il controllo
+    applicativo (primo filtro), poi con il vincolo UNIQUE del DB (migrazione 012), che copre
+    anche due richieste concorrenti sullo stesso lotto.
     Usa flush (non commit) per permettere il rollback totale del chiamante.
     """
-    # Verifica lotto duplicato per (prodotto, numero lotto).
-    result = await db.execute(
-        select(Lot).where(
-            Lot.product_id == product_id,
-            Lot.lot_number == lot_number,
-        )
-    )
-    if result.scalar_one_or_none() is not None:
+    # Primo filtro applicativo; il vincolo UNIQUE del DB resta la garanzia finale.
+    if await _lot_exists(db, product_id, lot_number):
         raise LotAlreadyExists(lot_number)
 
     lot = Lot(
@@ -567,7 +573,12 @@ async def _create_lot_with_movement(
         lot_number=lot_number,
     )
     db.add(lot)
-    await db.flush()  # ottiene lot.id senza committare
+    try:
+        await db.flush()  # ottiene lot.id senza committare
+    except IntegrityError as exc:
+        if violated_constraint(exc) == LOT_UNIQUE_CONSTRAINT:
+            raise LotAlreadyExists(lot_number) from exc
+        raise
 
     movement = Movement(
         product_id=product_id,
@@ -706,7 +717,16 @@ async def create_lots(
                 default_supplier_id=np.default_supplier_id,
             )
             db.add(product)
-            await db.flush()
+            try:
+                await db.flush()
+            except IntegrityError as exc:
+                if violated_constraint(exc) != SKU_UNIQUE_INDEX:
+                    raise
+                # Rollback totale tramite get_db (eccezione dell'endpoint).
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Riga {item['lineIndex']}: SKU già esistente '{np.sku}'",
+                ) from exc
             product_id = product.id
             created_products.append(
                 CreatedProduct(lineIndex=item["lineIndex"], productId=product_id, name=np.name)
@@ -742,6 +762,8 @@ async def create_lots(
                 document_id,
             )
         except LotAlreadyExists:
+            # Rollback totale tramite get_db (eccezione dell'endpoint): nessun prodotto, lotto o
+            # movimento creato e documento ancora "reviewed".
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Riga {item['lineIndex']}: lotto già esistente '{item['lotNumber']}'",
