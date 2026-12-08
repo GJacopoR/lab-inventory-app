@@ -56,10 +56,9 @@ jobs:
     name: backend (pytest su PostgreSQL, schema Alembic)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Python 3.9 come il backend in locale: setup-python non lo offre più su ubuntu-latest
-    # (Ubuntu 26.04, 3.9 fuori supporto), quindi il job gira nell'immagine ufficiale.
-    # L'aggiornamento di Python è in PR-11 (audit D28).
-    container: python:3.9-slim-bookworm
+    # Python 3.12 come l'immagine del backend (PR-11, audit D27), nell'immagine ufficiale;
+    # dipendenze con i vincoli del lockfile.
+    container: python:3.12-slim-bookworm
     services:
       postgres:
         image: postgres:16-alpine
@@ -84,7 +83,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python --version
-      - run: pip install --no-cache-dir -r requirements.txt
+      - run: pip install --no-cache-dir -r requirements.txt -c requirements.lock
       - name: Pytest
         run: python -m pytest -q
 
@@ -95,7 +94,7 @@ jobs:
     # Stessa immagine e stesso servizio del job backend. Un database vuoto dedicato:
     # la catena Alembic completa deve salire e scendere senza errori e i modelli
     # devono coincidere con lo schema (alembic check senza drift, PR-9 / audit D11).
-    container: python:3.9-slim-bookworm
+    container: python:3.12-slim-bookworm
     services:
       postgres:
         image: postgres:16-alpine
@@ -118,7 +117,7 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - run: pip install --no-cache-dir -r requirements.txt
+      - run: pip install --no-cache-dir -r requirements.txt -c requirements.lock
       - name: alembic upgrade head
         run: python -m alembic upgrade head
       - name: alembic downgrade base
@@ -129,6 +128,20 @@ jobs:
         run: python -m alembic check
       - name: check-data su DB vuoto (sola lettura)
         run: python -m app.cli check-data
+
+  # Dipendenze del backend (PR-11, audit D27): requirements.txt e lockfile coerenti e pip-audit
+  # sul lockfile (in un container, mai installato nel progetto). Eccezioni motivate in
+  # backend/audit-ignore.txt. Fallisce su ogni vulnerabilità nota non accettata.
+  deps-audit:
+    name: deps-audit (lockfile e pip-audit del backend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sintassi degli script
+        run: bash -n scripts/backend-lock.sh && bash -n scripts/backend-audit.sh
+      - name: scripts/backend-audit.sh
+        run: bash scripts/backend-audit.sh
 
   # Packaging del rilascio LAN (PR-10b, docs/release/lan-install.md): valori fittizi solo per la CI.
   lan-packaging:
