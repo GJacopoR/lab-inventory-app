@@ -1,8 +1,8 @@
-# Rilascio in LAN con Docker Compose — installazione, esercizio, backup (PR-10b, PR-10c)
+# Rilascio in LAN con Docker Compose — installazione, esercizio, backup, update (PR-10b-PR-10d)
 
 Guida operativa dell'opzione A approvata in [`lan-release-design.md`](lan-release-design.md).
-Copre installazione, esercizio di base (PR-10b) e backup e restore (PR-10c, §8). Update e
-rollback arrivano con PR-10d. Prima di mettere dati reali sul server: timer di backup attivo,
+Copre installazione ed esercizio di base (PR-10b), backup e restore (PR-10c, §8), update,
+rollback e stato (PR-10d, §9). Prima di mettere dati reali sul server: timer di backup attivo,
 copia fuori sede configurata (§8.3) e una prova di restore riuscita (§8.7).
 
 Niente in questi script dipende da un server, un utente, un NAS o un percorso fisso: tutto
@@ -52,6 +52,9 @@ Nel repository:
 | `scripts/lan-backup.sh`, `scripts/lan-restore.sh` | Backup (DB + upload), verifica, retention, copia fuori sede; restore (§8) |
 | `scripts/lib/lan-backup-lib.sh` | Funzioni comuni di backup e restore (retention, lock, checksum, unità systemd) |
 | `scripts/lan-backup-drill.sh` | Prova automatica di backup e restore su un progetto usa e getta (§8.8) |
+| `scripts/lan-update.sh`, `scripts/lan-rollback.sh`, `scripts/lan-status.sh` | Update a un tag di rilascio, rollback dell'ultimo update, stato in sola lettura (§9) |
+| `scripts/lib/lan-release-lib.sh` | Funzioni comuni di update e rollback |
+| `scripts/lan-update-drill.sh` | Prova automatica di update e rollback su un repository e un progetto usa e getta (§9.6) |
 
 La **cartella di stato** (default `deploy/lan/state/`, esclusa da git; altrimenti
 `--state-dir` o la variabile `LAN_STATE_DIR`) è creata da `lan-install.sh` con permessi 700:
@@ -63,6 +66,7 @@ La **cartella di stato** (default `deploy/lan/state/`, esclusa da git; altriment
 | `secrets/backend` | `DATABASE_URL`, `JWT_SECRET` | 600 |
 | `certs/fullchain.pem`, `certs/privkey.pem` | Certificato e chiave per nginx (se `LAN_CERT_DIR` non è impostata) | 644 / 600 |
 | `backups/` | Backup locali (default di `LAN_BACKUP_DIR`, §8) | 700, file 600 |
+| `release.current`, `release.previous`, `releases.log` | Versione in esercizio, versione per il rollback, storico di update e rollback (§9); nessun segreto | 644 |
 
 I segreti sono generati con `openssl rand` (password del DB: 48 caratteri esadecimali;
 `JWT_SECRET`: 64) e non vengono mai stampati. Sono variabili d'ambiente dei container:
@@ -119,6 +123,10 @@ Lo script, in ordine:
 10. installa il timer di backup se c'è systemd e la cartella delle unità è scrivibile; altrimenti
    indica il comando con `sudo` (o cron, §8.4).
 
+Se il checkout è esattamente su un tag di rilascio, le immagini prendono quel tag
+(`LAN_IMAGE_TAG=v1.0.0`); altrimenti `local`. Le versioni successive si installano con
+`scripts/lan-update.sh` (§9), non rilanciando l'installer.
+
 Opzioni: `scripts/lan-install.sh --help` (porte, indirizzo di bind, nome del progetto,
 immagine e memoria dell'OCR, cartella dei certificati, backup: `--backup-dir`,
 `--backup-copy-dir`, `--backup-schedule`, `--backup-user`, `--no-backup-timer`).
@@ -132,6 +140,7 @@ scripts/lan-compose.sh run --rm --no-deps backend python -m app.cli create-user
 ## 6. Esercizio
 
 ```bash
+scripts/lan-status.sh                              # riepilogo: versione, servizi, /ready, backup, certificato (§9.4)
 scripts/lan-compose.sh ps                          # stato e salute dei servizi
 scripts/lan-compose.sh logs --tail 100 backend     # log (anche web, db, ocr, migrate)
 scripts/lan-compose.sh restart backend             # riavvio di un servizio
@@ -352,7 +361,116 @@ progetto di prova e rifiuta di partire se esistono già. Gira anche nel job CI `
 I test degli script (retention, lock, manifest, rifiuti, timer) sono in
 `scripts/lib/lanBackup.test.mjs` (`npm run test:scripts`).
 
-## 9. Prova su questa macchina (lan-release-design §7.3)
+## 9. Update, rollback e stato (PR-10d)
+
+### 9.1 Tag di rilascio
+
+Una versione installabile è un **tag git annotato** sul ramo `main`, nella forma
+`vMAJOR.MINOR.PATCH` (es. `v1.0.0`; `-rc.N` per le prove). Il tag è anche il tag delle immagini
+Docker (`<prefisso>-backend:v1.0.0`), quindi può contenere solo lettere, cifre, `.`, `_` e `-`.
+Lo crea chi gestisce i rilasci, dopo il merge su `main` e la CI verde:
+
+```bash
+git checkout main && git pull
+git tag -a v1.0.0 -m "Rilascio v1.0.0: <sintesi>"
+git push origin v1.0.0
+```
+
+Nelle note del rilascio (descrizione del tag o della release su GitHub) vanno indicate le
+migrazioni Alembic incluse, le nuove chiavi di `lan.conf` (l'update non le aggiunge da solo) e
+un eventuale cambio dell'immagine OCR (`LAN_OCR_IMAGE`, aggiornata a mano con `up -d ocr`).
+
+### 9.2 Update
+
+```bash
+cd /opt/inventory-app                      # il checkout di esercizio
+scripts/lan-update.sh v1.1.0
+```
+
+Il checkout non deve avere modifiche ai file tracciati (la cartella di stato è ignorata da git).
+Lo script si riesegue da una copia temporanea perché cambia il checkout in cui si trova, e in
+ordine:
+
+1. `git fetch --tags` (se c'è il remote `origin`; `--skip-fetch` per un server isolato, dopo aver
+   portato il tag in altro modo) e controllo che il tag esista (`--allow-ref` accetta un commit,
+   solo per prove o emergenze);
+2. **build** delle immagini del tag (backend e, se lo stack ha `web`, web) da un'esportazione del
+   tag: la versione in uso **continua a servire**;
+3. **backup** completo (§8): se fallisce, l'update non parte;
+4. **`check-data`** con la nuova immagine sul DB in uso: con violazioni l'update non parte
+   (runbook-m1b §7);
+5. **fermo** di backend e web e **migrazione** (`alembic upgrade head`) in un container una
+   tantum con la nuova immagine. Le migrazioni girano in un'unica transazione: se una fallisce lo
+   schema resta com'era e **riparte la versione precedente**;
+6. **switch**: `LAN_IMAGE_TAG` in `lan.conf`, `git checkout --detach <tag>`, avvio con attesa dei
+   controlli di salute, verifica dell'immagine del backend, di `/ready` dal backend e attraverso
+   nginx;
+7. se la nuova versione non diventa sana: **rollback automatico** (§9.3), salvo `--no-auto-rollback`.
+
+Il servizio resta fermo solo tra il passo 5 e la fine del 6 (nelle prove: 12-18 s). Il servizio
+OCR e il database (immagine `postgres`) non vengono toccati. Le immagini delle versioni precedenti
+restano sul server per il rollback; per liberare spazio si rimuovono a mano le più vecchie
+(`docker image ls '<prefisso>-*'`, `docker image rm <prefisso>-backend:<tag vecchio>`).
+
+### 9.3 Rollback
+
+```bash
+scripts/lan-rollback.sh                    # torna alla versione dell'ultimo update
+scripts/lan-rollback.sh --restore-backup   # ...ripristinando il backup preso dall'update
+```
+
+Torna alla versione registrata in `release.previous` (un passo solo: un secondo rollback viene
+rifiutato finché non c'è un nuovo update). Le immagini della versione precedente, se mancano,
+vengono ricostruite dal commit registrato.
+
+| Caso | Cosa fa | Dati scritti dopo l'update |
+|---|---|---|
+| Lo schema non è cambiato | Solo switch di codice e immagini | Conservati |
+| Lo schema è cambiato (default) | Backup di sicurezza, fermo, `alembic downgrade` alla revisione precedente **con l'immagine attuale** (che contiene le migrazioni da annullare), switch | Conservati, tranne quelli nelle colonne o tabelle che il downgrade elimina |
+| `--restore-backup` | Fermo, switch, `lan-restore.sh <backup dell'update> --replace-live` (che fa a sua volta un backup di sicurezza) | **Persi**: si torna allo stato del backup |
+
+Se il downgrade fallisce, lo schema resta com'era e riparte la versione attuale; in quel caso si
+usa `--restore-backup`. Alla fine il rollback verifica immagine, revisione Alembic e `/ready`.
+
+### 9.4 Stato
+
+`scripts/lan-status.sh` mostra, in sola lettura: versione in esercizio e versione per il
+rollback, ultimo evento di `releases.log`, stato e immagine di ogni servizio, `/ready` dal backend
+e attraverso nginx, revisione Alembic, ultimo backup (età), avviso `BACKUP_FAILED`, ultima prova
+di restore, copia fuori sede montata, spazio libero, timer di backup e scadenza del certificato.
+Esce con 1 se c'è un problema (servizio non sano, `/ready` diverso da 200, ultimo backup fallito
+o più vecchio di 36 ore, certificato in scadenza entro 14 giorni; soglie in
+`LAN_STATUS_BACKUP_MAX_AGE_H` e `LAN_STATUS_CERT_MIN_DAYS`), quindi si può usare anche in un
+controllo periodico (cron o monitoraggio).
+
+### 9.5 Se qualcosa va storto
+
+| Situazione | Stato dopo lo script | Cosa fare |
+|---|---|---|
+| Update rifiutato prima del fermo (tag assente, checkout modificato, backup o `check-data` falliti) | Nulla è cambiato | Correggere la causa indicata e rilanciare |
+| Migrazione fallita | Versione precedente di nuovo in esercizio, schema invariato | Segnalare il difetto della release; non serve rollback |
+| Nuova versione non sana, rollback automatico riuscito | Versione precedente in esercizio | `scripts/lan-compose.sh logs --tail 200 backend` per la causa |
+| Anche il rollback automatico fallito | Il messaggio indica il passo | `scripts/lan-rollback.sh --restore-backup`; se non basta, `git checkout --detach <tag precedente>`, `LAN_IMAGE_TAG` in `lan.conf` e `scripts/lan-restore.sh <backup dell'update> --replace-live` (il nome è in `release.previous` e in `releases.log`) |
+
+### 9.6 Prova automatica (drill)
+
+```bash
+npm run lan:update-drill          # oppure scripts/lan-update-drill.sh [--with-web] [--keep]
+```
+
+Esporta il working tree in un repository temporaneo con tre tag: `drill-v1` (codice attuale),
+`drill-v2` (una migrazione che crea una tabella e aggiunge una colonna a `products`, con
+downgrade) e `drill-v3` (una migrazione che fallisce). Installa `drill-v1` in un progetto Compose
+usa e getta (solo `db`, `migrate`, `backend`, senza porte; con `--with-web` anche nginx su
+`127.0.0.1:8445`), carica dati via API e poi: update a `drill-v2`; update a `drill-v3` che deve
+fallire lasciando `drill-v2`; altri dati e rollback con downgrade (dati conservati, tabella e
+colonna rimosse); di nuovo `drill-v2`, altri dati e rollback con `--restore-backup` (si torna ai
+dati del backup). Ogni passo controlla tag in `lan.conf`, checkout, immagine, revisione Alembic,
+righe per tabella e login con lettura del lotto via API. Il repository reale non viene toccato;
+container, volumi e immagini del progetto di prova vengono rimossi. Gira anche nel job CI
+`lan-packaging`. I test degli script sono in `scripts/lib/lanRelease.test.mjs`.
+
+## 10. Prova su questa macchina (lan-release-design §7.3)
 
 Progetto separato, porte solo su `127.0.0.1`, cartella di stato fuori dal repository, nessun
 contatto con demo (55432/8009/5173) ed E2E (55433/8010/5174/8008):
@@ -368,17 +486,19 @@ entrambi entrano, con meno conviene abbassare `--ocr-memory` o fermare lo stack 
 dopo l'uso (`scripts/lan-compose.sh --state-dir <cartella> down`). I volumi del progetto di
 prova (`inventory-lan-test_*`) si rimuovono solo a mano, con `docker volume rm`.
 
-Esito delle prove di PR-10b e PR-10c: [`lan-release-design.md`](lan-release-design.md) §6.1 e §6.2.
+Esito delle prove di PR-10b, PR-10c e PR-10d: [`lan-release-design.md`](lan-release-design.md) §6.1-§6.3.
 
-## 10. Limiti attuali
+## 11. Limiti attuali
 
 - Backup non cifrati (§8.1); la destinazione fuori sede è da collegare per ogni installazione (§8.3).
 - Timer systemd, avviso `OnFailure` e copia su una destinazione montata provati solo nei test
   (unità generate in una cartella temporanea, `systemctl` simulato): sul server Linux reale
   vanno provati una volta (§8.4).
-- Nessuno script di update e rollback (PR-10d):
-  un nuovo tag si installa oggi con `git checkout <tag>` e `scripts/lan-install.sh`, che
-  ricostruisce le immagini e riesegue `alembic upgrade head`, senza backup né `check-data` prima.
+- Update e rollback provati su questa macchina con tag locali (§9.6); il primo update reale va
+  fatto da un tag pubblicato su `main`, con un backup verificato. Il rollback è di un solo passo.
+- La build avviene sul server (serve accesso a Docker Hub e npm); per un server isolato le
+  immagini vanno costruite altrove e caricate con `docker save`/`docker load` (Q-L7), non ancora
+  automatizzato.
 - Avvio automatico al boot provato solo con il server Linux reale (Docker Desktop non lo garantisce).
 - Immagine OCR `latest` non riproducibile finché il repository OCR non ha un tag (Q-L11).
 - `scripts/install-m1b.sh` e `systemd/inventory-backend.service` (installazione sull'host,

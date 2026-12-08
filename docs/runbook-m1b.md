@@ -9,7 +9,9 @@
 > l'esercizio dello stack Compose sono in [`docs/release/lan-install.md`](release/lan-install.md).
 > Questo runbook descrive l'installazione sull'host (M1B-A, `install-m1b.sh`), che resta come
 > riferimento finché lo stack Compose non è provato sul server reale. Le sezioni su segreti,
-> schema e `check-data` (§7) e certificati (§8) valgono anche per lo stack Compose.
+> schema e `check-data` (§7) e certificati (§8) valgono anche per lo stack Compose; backup e
+> restore sono in `lan-install.md` §8, update, rollback e stato in §9 (`scripts/lan-update.sh`
+> esegue da solo backup, `check-data` e migrazione).
 
 ---
 

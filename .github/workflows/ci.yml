@@ -140,7 +140,8 @@ jobs:
       - name: Sintassi degli script LAN
         run: |
           for f in scripts/lan-install.sh scripts/lan-compose.sh scripts/lan-backup.sh scripts/lan-restore.sh \
-            scripts/lan-backup-drill.sh scripts/lib/lan-backup-lib.sh; do bash -n "$f"; done
+            scripts/lan-backup-drill.sh scripts/lib/lan-backup-lib.sh scripts/lan-update.sh scripts/lan-rollback.sh \
+            scripts/lan-status.sh scripts/lan-update-drill.sh scripts/lib/lan-release-lib.sh; do bash -n "$f"; done
           node --check scripts/lan-smoke.mjs
           python3 -m py_compile scripts/lib/lan_drill_api.py
       - name: Stato fittizio (impostazioni, valori di prova, certificato autofirmato)
@@ -176,3 +177,8 @@ jobs:
       # progetto Compose usa e getta (db, migrate, backend; nessuna porta pubblicata).
       - name: Prova di backup e restore (lan-backup-drill.sh)
         run: bash scripts/lan-backup-drill.sh --image-prefix inventory-lan-ci --image-tag ci
+      # PR-10d: update tra due tag con una migrazione, update con migrazione che fallisce,
+      # rollback con alembic downgrade e con restore del backup, in un repository e un progetto
+      # Compose usa e getta (solo backend, nessuna porta pubblicata).
+      - name: Prova di update e rollback (lan-update-drill.sh)
+        run: bash scripts/lan-update-drill.sh

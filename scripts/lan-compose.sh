@@ -45,4 +45,8 @@ if [ "$1" = "down" ]; then
   done
 fi
 
+# Dalla radice del repository: con bake (default delle versioni recenti di Compose) i file di
+# build fuori dalla cartella corrente richiederebbero un permesso esplicito (--allow=fs.read).
+CONF="$(cd "$(dirname "$CONF")" && pwd)/lan.conf"
+cd "$ROOT"
 exec docker compose -f "$COMPOSE_FILE" --env-file "$CONF" "$@"
