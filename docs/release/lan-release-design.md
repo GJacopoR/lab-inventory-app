@@ -43,7 +43,7 @@ all'aggiornamento, backup provati, aggiornamento e rollback ripetibili, log e he
   "ocr": bool}` con **200 anche quando il DB è giù**, quindi non è usabile come probe.
 - **OCR** (D20-D23): esiste solo come immagine Docker (≈ 2,2 GB, limite 4 GB di RAM), build
   dal repo locale non versionato in git, pubblicato su `0.0.0.0:8008` senza autenticazione.
-- **Runtime** (D27): Python 3.9 (fuori supporto); l'aggiornamento è PR-11.
+- **Runtime** (D27): Python 3.9 (fuori supporto); aggiornato a 3.12 in PR-11 (immagine e CI).
 - **Segreti**: `JWT_SECRET` ≥ 32 caratteri è già imposto all'avvio (PR-4, runbook-m1b §7);
   `scripts/rotate-secrets.sh` esiste ma presuppone il layout dell'installer.
 
@@ -153,7 +153,7 @@ PaddleOCR), quindi resta comunque un container con `restart: unless-stopped` leg
 **Opzione A (Docker Compose completo).** Motivi:
 
 1. L'OCR richiede comunque Docker: con A c'è un solo meccanismo di processo, log e restart.
-2. Il runtime è fissato nelle immagini e coincide con la CI (`python:3.9-slim-bookworm` oggi,
+2. Il runtime è fissato nelle immagini e coincide con la CI (`python:3.9-slim-bookworm` al momento del design,
    aggiornato in PR-11 cambiando una riga): niente drift con il Python del server.
 3. Update e rollback per tag immagine sono semplici e atomici; le migrazioni girano in un
    container una tantum prima dello switch, con `check-data` (PR-9) come guardia.

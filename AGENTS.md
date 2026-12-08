@@ -70,6 +70,7 @@ Non può:
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
 | `npm run e2e:test` | Avvia stack, verifica salute, esegue l'intero progetto `chromium-e2e` (9 spec) con `playwright.e2e.config.ts` |
+| `npm run e2e:venv` | Crea o aggiorna `backend/.venv-e2e` (Python >= 3.11, dipendenze di `requirements.txt` con i vincoli di `requirements.lock`). Il lifecycle E2E lo usa quando esiste; `backend/.venv` (demo, Python 3.9) non viene toccato |
 | `npm run e2e:backend:test [-- <pytest args>]` | pytest sul database dedicato `inventory_test` (stesso PostgreSQL 55433), ricreato vuoto a ogni esecuzione; schema via `alembic upgrade head`, tabelle svuotate prima di ogni test. Non serve il backend avviato e `inventory_e2e` non viene toccato. Senza `DATABASE_URL` `cd backend && pytest` usa testcontainers |
 | `npm run e2e:db:reset -- --yes-reset-e2e` | **Solo l'utente.** Cancella e ricrea `inventory_e2e`, applica Alembic e il seed (solo l'admin E2E). Rifiuta senza il flag, se nome/porta non sono `inventory_e2e`/55433 o se lo stack è acceso |
 | `npm run e2e:db:check` | Controllo dati in sola lettura su `inventory_e2e` (vincoli della migrazione 012): conteggi e id di esempio delle violazioni, exit 0 pulito / 1 violazioni. Non modifica dati: con violazioni non si applica la 012 al DB E2E e non si ripulisce nulla senza decisione dell'utente |
@@ -130,6 +131,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present
 7. Demo seed data (`src/seeds/seedData.ts`, `seedDemoInventory`) is written **only in development builds**; production builds never seed and Dexie has no `users` table (audit D29).
 8. **Vincoli DB (PR-9, migrazione 012)**: lotti univoci per `(product_id, lot_number)`, SKU univoco se valorizzato, quantità `numeric(14,3)` esposte come numeri JSON, `Lot.quantity` bloccata dopo il primo movimento. I modelli ORM devono coincidere con lo schema Alembic (`alembic check` nel job CI `migrations`): ogni modifica allo schema passa da una nuova revisione Alembic con i modelli allineati.
+9. **Dipendenze del backend (PR-11)**: Python 3.12 in immagine e CI; ogni versione è fissata in `backend/requirements.lock` (`scripts/backend-lock.sh`) e controllata da `scripts/backend-audit.sh` (job CI `deps-audit`, eccezioni motivate in `backend/audit-ignore.txt`). Nessuna dipendenza nuova senza approvazione dell'utente. Il codice del backend resta compatibile anche con Python 3.9 e le vecchie versioni di `backend/.venv` finché la demo non viene aggiornata.
 
 **Cache note**: After broken deployments, users may need hard refresh or clear site data to remove stale service workers.
 

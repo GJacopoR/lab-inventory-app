@@ -1,25 +1,40 @@
 """Authentication security utilities: JWT, password hashing, token hashing."""
 import hashlib
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import bcrypt
 from jose import jwt
-from passlib.context import CryptContext
 
 from app.config import settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# bcrypt considera solo i primi 72 byte della password. passlib (usato fino a PR-11) li
+# troncava in silenzio: si tronca allo stesso modo, così gli hash esistenti restano validi.
+BCRYPT_MAX_BYTES = 72
+_BCRYPT_HASH = re.compile(r"\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}")
+
+
+def _password_bytes(password: str) -> bytes:
+    return password.encode("utf-8")[:BCRYPT_MAX_BYTES]
 
 
 def hash_password(password: str) -> str:
-    """Hash a password using bcrypt."""
-    return pwd_context.hash(password)
+    """Hash bcrypt della password (formato $2b$, costo settings.bcrypt_rounds)."""
+    return bcrypt.hashpw(_password_bytes(password), bcrypt.gensalt(rounds=settings.bcrypt_rounds)).decode("ascii")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its hash."""
-    return pwd_context.verify(plain_password, hashed_password)
+    """Verifica la password contro un hash bcrypt ($2a$, $2b$, $2y$); False se l'hash non è valido."""
+    # Formato controllato prima: con un hash malformato bcrypt (Rust) va in panico con
+    # un'eccezione che non deriva da Exception, e il login risponderebbe 500.
+    if not isinstance(hashed_password, str) or not _BCRYPT_HASH.fullmatch(hashed_password):
+        return False
+    try:
+        return bcrypt.checkpw(_password_bytes(plain_password), hashed_password.encode("ascii"))
+    except (ValueError, TypeError, UnicodeEncodeError):
+        return False
 
 
 def create_access_token(subject: int, capabilities: list[str], expires_delta: Optional[timedelta] = None) -> str:

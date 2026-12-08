@@ -3,11 +3,12 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user, validate_refresh_token
+from app.auth.rate_limit import login_rate_limiter
 from app.auth.security import (
     create_access_token,
     create_refresh_token,
@@ -73,21 +74,45 @@ def clear_access_cookie(response: Response) -> None:
     )
 
 
+def client_ip(request: Request) -> str:
+    """IP del client. Dietro nginx è X-Forwarded-For impostato da nginx al proprio $remote_addr
+    (uvicorn --proxy-headers); senza proxy è l'indirizzo della connessione."""
+    return request.client.host if request.client else "sconosciuto"
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(
+    request: Request,
     response: Response,
     credentials: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     """Authenticate user and issue access + refresh tokens."""
+    ip = client_ip(request)
+    wait = login_rate_limiter.retry_after(
+        ip,
+        credentials.username,
+        max_user=settings.login_max_failures_per_user,
+        max_ip=settings.login_max_failures_per_ip,
+        window=settings.login_failure_window_seconds,
+    )
+    if wait is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Troppi tentativi di accesso falliti: riprova tra {max(1, (wait + 59) // 60)} minuti",
+            headers={"Retry-After": str(wait)},
+        )
+
     result = await db.execute(select(User).where(User.username == credentials.username))
     user = result.scalar_one_or_none()
 
     if not user or not verify_password(credentials.password, user.password_hash):
+        login_rate_limiter.record_failure(ip, credentials.username)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Credenziali non valide",
         )
+    login_rate_limiter.reset_user(ip, credentials.username)
 
     if not user.is_active:
         raise HTTPException(
@@ -149,8 +174,12 @@ async def refresh(
             detail="Utente non valido",
         )
 
-    # Revoke current session
-    session.revoked_at = datetime.now(timezone.utc)
+    # Revoke current session. Se era già ruotata (refresh concorrente accettato dalla
+    # tolleranza di validate_refresh_token) restano la data e il successore della prima
+    # rotazione: la finestra di tolleranza non si allunga.
+    already_rotated = session.revoked_at is not None
+    if not already_rotated:
+        session.revoked_at = datetime.now(timezone.utc)
 
     # Create new refresh token
     new_refresh_token = create_refresh_token()
@@ -166,7 +195,8 @@ async def refresh(
     await db.flush()  # Get new_session.id assigned
 
     # Link rotation
-    session.replaced_by = new_session.id
+    if not already_rotated:
+        session.replaced_by = new_session.id
 
     # Create new access token
     capabilities = [c.value for c in user.get_capabilities()]
@@ -191,7 +221,8 @@ async def logout(
 ) -> Response:
     """Revoke current refresh session (single device logout)."""
     if session:
-        session.revoked_at = datetime.now(timezone.utc)
+        if session.revoked_at is None:
+            session.revoked_at = datetime.now(timezone.utc)
         await db.commit()
 
     clear_refresh_cookie(response)

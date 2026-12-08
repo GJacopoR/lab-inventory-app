@@ -1,0 +1,13 @@
+# Avvisi di sicurezza accettati da scripts/backend-audit.sh (pip-audit), uno per riga:
+#   <ID>  <motivo>
+# Ogni voce va rivista a ogni aggiornamento delle dipendenze e rimossa appena esiste una
+# versione corretta (decisione dell'utente in PR-11: python-jose resta, con queste eccezioni).
+
+# python-jose <= 3.5.0, nessuna versione corretta: chiavi asimmetriche accettate come segreto
+# HMAC quando l'algoritmo non è fissato. Non sfruttabile qui: decode con algorithms=["HS256"]
+# esplicito e JWT_SECRET simmetrico casuale (app/auth/security.py), nessuna chiave pubblica.
+PYSEC-2026-4298  python-jose: algoritmo HS256 fissato, segreto simmetrico
+
+# ecdsa (dipendenza di python-jose), nessuna versione corretta: attacco di temporizzazione
+# (Minerva) sulle firme ECDSA P-256. Non sfruttabile qui: nessuna firma ECDSA, solo HS256.
+PYSEC-2026-1325  ecdsa: nessuna firma ECDSA (solo HS256)

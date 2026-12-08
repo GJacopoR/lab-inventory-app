@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.security import decode_token
+from app.config import settings
 from app.database import get_db
 from app.models import CapabilityEnum, RefreshSession, User
 
@@ -92,8 +93,10 @@ async def validate_refresh_token(
     from sqlalchemy import select
     from app.auth.security import hash_refresh_token
 
+    # FOR UPDATE: due refresh contemporanei con lo stesso token (più schede) si serializzano;
+    # il secondo vede la rotazione del primo e passa dalla tolleranza qui sotto.
     result = await db.execute(
-        select(RefreshSession).where(RefreshSession.token_hash == token_hash)
+        select(RefreshSession).where(RefreshSession.token_hash == token_hash).with_for_update()
     )
     session = result.scalar_one_or_none()
 
@@ -102,6 +105,18 @@ async def validate_refresh_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Sessione non valida",
         )
+
+    # Tolleranza (PR-11, audit D28): un token ruotato da meno di refresh_reuse_grace_seconds
+    # (refresh concorrente da un'altra scheda) è accettato senza revocare tutte le sessioni.
+    # La finestra parte dalla prima rotazione e non si allunga con i riusi successivi.
+    if (
+        session.revoked_at is not None
+        and session.replaced_by is not None
+        and settings.refresh_reuse_grace_seconds > 0
+        and datetime.now(timezone.utc) - session.revoked_at < timedelta(seconds=settings.refresh_reuse_grace_seconds)
+        and session.expires_at > datetime.now(timezone.utc)
+    ):
+        return session
 
     # Reuse detection: if this token was already revoked, revoke ALL user sessions
     if session.revoked_at is not None:
@@ -129,4 +144,4 @@ async def validate_refresh_token(
 
 # Import at bottom to avoid circular import
 import hashlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone

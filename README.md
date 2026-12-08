@@ -78,6 +78,7 @@ npm run dev          # Start dev server at http://localhost:5173
 ```bash
 npm run typecheck        # TypeScript check
 npm run test             # Unit tests (Vitest)
+npm run e2e:venv         # Backend venv for the E2E stack (Python >= 3.11, locked dependencies)
 npm run e2e:verify       # Everything, including backend pytest and Playwright chromium-e2e
 npm run verify:pwa       # Static PWA verification
 npm run quality          # Run all: typecheck + test + build + verify:pwa
