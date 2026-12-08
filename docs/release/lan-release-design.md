@@ -1,6 +1,7 @@
 # Rilascio in LAN — progettazione (PR-10, fase 0)
 
-Stato: **proposta**, nessun codice di rilascio. Le decisioni aperte sono in §5. Riferimenti
+Stato: **approvata dall'utente il 2026-12-08: opzione A (Docker Compose) con tutti i default di §5**.
+Nessun codice di rilascio in questa fase; l'implementazione segue il piano di §6, una PR alla volta. Riferimenti
 del debito: audit `docs/audit/product-audit.md`, voci D16-D19, D23, D24, D26 e decisioni Q5-Q8, Q10.
 
 Obiettivo: far girare l'app (frontend PWA, backend FastAPI, PostgreSQL, servizio OCR) su un
@@ -147,7 +148,7 @@ PaddleOCR), quindi resta comunque un container con `restart: unless-stopped` leg
 | Pro | Riusa unit systemd, nginx, certbot e runbook esistenti; log in journald; meno RAM e disco per backend e DB |
 | Contro | **Non provabile su questa macchina** senza una VM Linux con systemd (macOS non ha systemd): serve installare un hypervisor (UTM o Multipass), quindi nuovo software da approvare; più passi manuali per l'operatore |
 
-### Raccomandazione
+### Raccomandazione (approvata)
 
 **Opzione A (Docker Compose completo).** Motivi:
 
@@ -165,7 +166,9 @@ di §5 e per la prova sul server reale.
 
 ---
 
-## 5. Decisioni aperte (con default proposto)
+## 5. Decisioni (default proposti, approvati)
+
+Decisione dell'utente (2026-12-08): **si adottano tutti i default della colonna "Default proposto"**. I valori concreti che dipendono dall'ambiente (nome del dominio, IP del server, destinazione della copia dei backup) restano da fornire prima della prova sul server reale (PR-10b-PR-10d); fino ad allora le prove girano su questa macchina (§7.3).
 
 | # | Domanda | Default proposto | Impatto se diverso |
 |---|---|---|---|

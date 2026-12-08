@@ -398,7 +398,7 @@ PR-0 → PR-1 → PR-2 → PR-3 → PR-7 → PR-4 (con D11 e D12 inclusi) → PR
 | PR-8: DB di test isolato `inventory_test`, `e2e:db:reset` protetto, job CI backend (A04, A08) | [#20](https://github.com/GJacopoR/lab-inventory-app/pull/20) | unita (A04, A08 risolti) |
 | Fix CI: job backend nel container `python:3.9` (setup-python non offre più 3.9 su Ubuntu 26.04) | [#21](https://github.com/GJacopoR/lab-inventory-app/pull/21) | unita |
 | PR-9: vincoli DB (migrazione 012), quantità `numeric(14,3)`, `check-data`, job CI `migrations` (D08, D11) | [#22](https://github.com/GJacopoR/lab-inventory-app/pull/22) | unita in `dev` (merge `3f943f66`; D08 e D11 risolti). DB E2E ricreato con `e2e:db:reset` su autorizzazione dell'utente: alla 012, 0 violazioni |
-| PR-10: rilascio LAN | — | fase 0 (solo progettazione): [`docs/release/lan-release-design.md`](../release/lan-release-design.md), in revisione |
+| PR-10: rilascio LAN | [#23](https://github.com/GJacopoR/lab-inventory-app/pull/23) | fase 0 (solo progettazione): [`docs/release/lan-release-design.md`](../release/lan-release-design.md); opzione A (Docker Compose) e default delle domande Q-L1…Q-L11 approvati dall'utente; implementazione PR-10a…PR-10d non iniziata |
 
 **Regole di merge**
 
