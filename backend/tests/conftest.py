@@ -109,6 +109,9 @@ async def setup_database(migrated_database: str, upload_root: str):
     settings.database_url = database_url
     settings.cookie_secure = False
     settings.jwt_secret = "test-secret-key-for-testing-only-32chars"
+    # I login falliti si contano in memoria per processo (PR-11): ogni test parte da zero.
+    from app.auth.rate_limit import login_rate_limiter
+    login_rate_limiter.clear()
 
     # Recreate engine with test URL
     from app.database import engine as _engine, AsyncSessionLocal as _AsyncSessionLocal

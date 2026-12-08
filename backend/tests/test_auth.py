@@ -176,6 +176,14 @@ class TestRefresh:
             expires_at=datetime.now(timezone.utc) + timedelta(days=7),
         )
         db_session.add(second_session)
+        # La rotazione è avvenuta "2 minuti fa": fuori dalla tolleranza per i refresh
+        # concorrenti (refresh_reuse_grace_seconds, PR-11).
+        from sqlalchemy import update as sa_update
+        await db_session.execute(
+            sa_update(RefreshSession)
+            .where(RefreshSession.token_hash == hash_refresh_token(old_refresh))
+            .values(revoked_at=datetime.now(timezone.utc) - timedelta(minutes=2))
+        )
         await db_session.commit()
 
         # Now try to reuse OLD revoked token
