@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Lot, Product, Supplier
+from app.models import CapabilityEnum, Lot, Movement, Product, Supplier
 from app.schemas.lot import (
     LotCreate,
     LotListItem,
@@ -126,6 +126,22 @@ async def update_lot(
             )
 
     update_data = lot_in.model_dump(exclude_unset=True)
+    # La quantità è quella iniziale del lotto: dopo il primo movimento la giacenza si ricava
+    # solo dal ledger e la quantità non è più modificabile (PR-9, audit D08).
+    new_quantity = update_data.get("quantity")
+    if new_quantity is not None and new_quantity != lot.quantity:
+        has_movements = (
+            await db.execute(select(Movement.id).where(Movement.lot_id == lot_id).limit(1))
+        ).first() is not None
+        if has_movements:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "lot_quantity_locked",
+                    "message": "Quantità non modificabile: il lotto ha già movimenti. "
+                    "La giacenza si corregge con un movimento di rettifica.",
+                },
+            )
     for field, value in update_data.items():
         setattr(lot, field, value)
 

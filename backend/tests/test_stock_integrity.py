@@ -121,15 +121,33 @@ class TestOutboundStock:
         assert sum(row["quantity"] for row in rows) == pytest.approx(6)
 
     async def test_lot_patch_does_not_touch_ledger_stock(self, client, admin_user, db_session):
-        """Lot.quantity non entra nella giacenza derivata: PATCH del lotto non la cambia."""
+        """Lot.quantity non entra nella giacenza derivata. Con movimenti la quantità del lotto
+        non è più modificabile (409, PR-9); gli altri campi sì, e la giacenza non cambia."""
         await _login(client)
         p = await _product(db_session)
         lot = await _lot(db_session, p)
+        original = lot.quantity
         await _move(client, p.id, "IN", 10, lot_id=lot.id)
         await _move(client, p.id, "OUT", 8, lot_id=lot.id)
+
         r = await client.patch(f"/api/v1/lots/{lot.id}", json={"quantity": 1})
-        assert r.status_code == 200
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "lot_quantity_locked"
+        assert (await client.get(f"/api/v1/lots/{lot.id}")).json()["quantity"] == pytest.approx(original)
+
+        # Stessa quantità (payload completo dal client) e altri campi: ammessi.
+        r = await client.patch(f"/api/v1/lots/{lot.id}", json={"quantity": original, "lot_number": "L-RINOMINATO"})
+        assert r.status_code == 200, r.text
         assert await _stock(client, p.id, lot.id) == pytest.approx(2)
+
+    async def test_lot_patch_quantity_allowed_without_movements(self, client, admin_user, db_session):
+        """Senza movimenti la quantità iniziale del lotto resta correggibile."""
+        await _login(client)
+        p = await _product(db_session)
+        lot = await _lot(db_session, p)
+        r = await client.patch(f"/api/v1/lots/{lot.id}", json={"quantity": 7.25})
+        assert r.status_code == 200, r.text
+        assert r.json()["quantity"] == 7.25
 
 
 @pytest.fixture
