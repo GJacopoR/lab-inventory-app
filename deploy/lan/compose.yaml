@@ -1,0 +1,123 @@
+# Rilascio in LAN - progetto Docker Compose (PR-10b, opzione A di docs/release/lan-release-design.md).
+# Guida operativa: docs/release/lan-install.md.
+#
+# Non si lancia direttamente: si usa scripts/lan-compose.sh (o lan-install.sh), che passa il file
+# di impostazioni dell'installazione (<cartella di stato>/lan.conf) con --env-file. Lì stanno
+# COMPOSE_PROJECT_NAME, LAN_STATE_DIR, nome del server e porte; i segreti stanno in
+# <cartella di stato>/secrets/ (permessi 600, mai in git).
+#
+# Solo "web" pubblica porte. PostgreSQL, backend e OCR sono raggiungibili solo dalla rete interna.
+# I volumi (dati DB, upload, modelli OCR) hanno il prefisso del progetto: non usare mai
+# "docker compose down -v" (lan-compose.sh lo rifiuta).
+
+name: ${COMPOSE_PROJECT_NAME:?impostare COMPOSE_PROJECT_NAME in lan.conf}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - ${LAN_STATE_DIR:?impostare LAN_STATE_DIR in lan.conf}/secrets/db
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
+
+  # Migrazioni una tantum (alembic upgrade head) prima dell'avvio del backend.
+  migrate:
+    image: ${LAN_IMAGE_PREFIX:-inventory-lan}-backend:${LAN_IMAGE_TAG:-local}
+    build:
+      context: ../../backend
+      dockerfile: ../deploy/lan/backend.Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    env_file:
+      - ${LAN_STATE_DIR}/secrets/backend
+    environment: &backend-environment
+      ENVIRONMENT: production
+      UPLOAD_DIR: /data/uploads
+      OCR_SERVICE_URL: http://ocr:8008
+      COOKIE_SECURE: "true"
+      # Liste come array JSON: pydantic-settings decodifica in JSON i campi List[str] letti
+      # dall'ambiente, quindi la forma "a,b,c" fa fallire l'avvio.
+      TRUSTED_HOSTS: '["${LAN_SERVER_NAME:?impostare LAN_SERVER_NAME in lan.conf}","localhost","127.0.0.1","backend"]'
+      CORS_ORIGINS: '["${LAN_PUBLIC_ORIGIN:?impostare LAN_PUBLIC_ORIGIN in lan.conf}"]'
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *default-logging
+
+  backend:
+    image: ${LAN_IMAGE_PREFIX:-inventory-lan}-backend:${LAN_IMAGE_TAG:-local}
+    build:
+      context: ../../backend
+      dockerfile: ../deploy/lan/backend.Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ${LAN_STATE_DIR}/secrets/backend
+    environment: *backend-environment
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    logging: *default-logging
+
+  web:
+    image: ${LAN_IMAGE_PREFIX:-inventory-lan}-web:${LAN_IMAGE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: deploy/lan/web.Dockerfile
+    restart: unless-stopped
+    environment:
+      LAN_SERVER_NAME: ${LAN_SERVER_NAME}
+      LAN_HTTPS_PORT: ${LAN_HTTPS_PORT:-443}
+    ports:
+      - "${LAN_BIND_ADDRESS:-0.0.0.0}:${LAN_HTTPS_PORT:-443}:443"
+      - "${LAN_BIND_ADDRESS:-0.0.0.0}:${LAN_HTTP_PORT:-80}:80"
+    volumes:
+      - ${LAN_CERT_DIR:-${LAN_STATE_DIR}/certs}:/etc/nginx/certs:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    logging: *default-logging
+
+  # Servizio OCR esterno (repository invapp-ocr-service): immagine costruita in quel repository.
+  # Nessuna porta pubblicata (R10): il backend lo raggiunge come http://ocr:8008.
+  ocr:
+    image: ${LAN_OCR_IMAGE:-invapp-ocr-service-ocr-service:latest}
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      PYTHONUNBUFFERED: "1"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    volumes:
+      - ocr-models:/home/appuser/.paddleocr
+    # Al primo avvio PaddleOCR scarica i modelli nel volume ocr-models (serve accesso in uscita):
+    # start_period lungo perché il download non renda il container "unhealthy".
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8008/health', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 600s
+      retries: 3
+    mem_limit: ${LAN_OCR_MEMORY:-4g}
+    logging: *default-logging
+
+volumes:
+  db-data:
+  uploads:
+  ocr-models:

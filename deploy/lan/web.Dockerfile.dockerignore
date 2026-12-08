@@ -1,0 +1,15 @@
+# Contesto: radice del repository. Entra solo ciò che serve alla build del frontend e a nginx.
+*
+!package.json
+!package-lock.json
+!index.html
+!vite.config.mts
+!tsconfig.json
+!postcss.config.cjs
+!tailwind.config.cjs
+!public
+!src
+!deploy/lan/nginx
+**/.env*
+**/*.test.ts
+**/*.test.tsx
