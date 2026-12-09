@@ -19,6 +19,17 @@ REV_011 = "011_review_document_fields"
 REV_012 = "012_db_constraints"
 
 
+def _head_revision() -> str:
+    """Head attuale della catena Alembic (dopo la 012 ne arrivano altre, es. 013 in PR-12a)."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    return ScriptDirectory.from_config(Config(str(BACKEND_DIR / "alembic.ini"))).get_current_head()
+
+
+REV_HEAD = _head_revision()
+
+
 def _run(database_url: str, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "DATABASE_URL": database_url, "ENVIRONMENT": "test",
            "JWT_SECRET": "test-secret-key-for-testing-only-32chars"}
@@ -55,8 +66,10 @@ async def _restore_head(database_url: str) -> None:
     """Svuota le tabelle (eventuali dati non validi) e riporta lo schema alla head."""
     from app.models import Base
 
-    if await _scalar("SELECT version_num FROM alembic_version") != REV_012:
-        tables = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)
+    if await _scalar("SELECT version_num FROM alembic_version") != REV_HEAD:
+        # Solo le tabelle che esistono alla revisione corrente (es. a 011 mancano quelle della 013).
+        existing = {r[0] for r in await _sql("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")}
+        tables = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables if t.name in existing)
         await _sql(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE")
         _ok(_alembic(database_url, "upgrade", "head"))
 
@@ -137,7 +150,7 @@ class TestMigration012:
                 await _insert_document(status)
             before = await _sql("SELECT id, quantity FROM movements ORDER BY id")
 
-            _ok(_alembic(migrated_database, "upgrade", "head"))
+            _ok(_alembic(migrated_database, "upgrade", REV_012))
 
             assert await _scalar("SELECT version_num FROM alembic_version") == REV_012
             assert await _quantity_type("movements") == "numeric"
@@ -183,7 +196,7 @@ class TestMigration012:
             assert "ESITO: 7 violazioni" in out
             assert "postgresql" not in out and "@" not in out  # nessun URL o credenziale
 
-            result = _alembic(migrated_database, "upgrade", "head")
+            result = _alembic(migrated_database, "upgrade", REV_012)
             assert result.returncode != 0
             assert "Migrazione 012 interrotta" in result.stderr
             for key in (
@@ -211,4 +224,4 @@ class TestMigration012:
         result = _run(migrated_database, "app.cli", "check-data")
         assert result.returncode == 0, result.stdout + result.stderr
         assert "ESITO: nessuna violazione. I vincoli della migrazione 012 sono già applicati" in result.stdout
-        assert f"revisione Alembic {REV_012}" in result.stdout
+        assert f"revisione Alembic {REV_HEAD}" in result.stdout
