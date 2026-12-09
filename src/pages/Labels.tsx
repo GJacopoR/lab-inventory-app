@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { db } from '../repositories/db';
 import { RecipePreparation } from '../domain/recipeTypes';
+import {
+  PreparationView,
+  describeApiError,
+  getPreparationBackend,
+  listPreparationsBackend,
+} from '../repositories/recipeBackendRepository';
 import { LabelPreviewModal } from '../components/ui/LabelPreviewModal';
 import { AnimatedPage } from '../components/ui/PageHeader';
 
@@ -19,39 +24,49 @@ const Labels: React.FC = () => {
   const searchParams = new URLSearchParams(location.search);
   const prepId = searchParams.get('prep');
 
-  const [preparations, setPreparations] = useState<RecipePreparation[]>([]);
+  const [preparations, setPreparations] = useState<PreparationView[]>([]);
   const [selectedPreparation, setSelectedPreparation] = useState<RecipePreparation | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  // Load all preparations on mount
+  // Archivio delle preparazioni dal backend (PR-12b), dalla più recente.
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setPreparations(await listPreparationsBackend());
+    } catch (err) {
+      setError(describeApiError(err, 'Impossibile caricare le etichette'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const load = async () => {
-      const allPreparations = await db.recipePreparations.toArray();
-      setPreparations(allPreparations);
-    };
     load();
   }, []);
 
   // Auto-open preview if prep ID is passed in URL - load the specific prep if needed
   useEffect(() => {
-    if (prepId && !selectedPreparation) {
+    if (prepId && !selectedPreparation && !loading) {
       // First check if already in loaded preparations
-      const existing = preparations.find(p => p.id === prepId);
+      const existing = preparations.find(p => String(p.id) === prepId);
       if (existing) {
-        setSelectedPreparation(existing);
+        setSelectedPreparation(existing.label);
         setShowPreview(true);
-      } else if (preparations.length > 0) {
-        // If list loaded but prep not found, try to load it directly
-        db.recipePreparations.get(prepId).then(prep => {
-          if (prep) {
-            setSelectedPreparation(prep);
+      } else if (/^\d+$/.test(prepId)) {
+        // Not in the list (e.g. list failed): load it directly
+        getPreparationBackend(Number(prepId))
+          .then(prep => {
+            setSelectedPreparation(prep.label);
             setShowPreview(true);
-          }
-        });
+          })
+          .catch(err => setError(describeApiError(err, 'Impossibile caricare l\'etichetta')));
       }
     }
-  }, [prepId, preparations, selectedPreparation]);
+  }, [prepId, preparations, selectedPreparation, loading]);
 
   // Auto-trigger print when preview opens via URL param (direct from recipe)
   useEffect(() => {
@@ -64,7 +79,7 @@ const Labels: React.FC = () => {
   }, [showPreview, prepId]);
 
   const filteredPreparations = preparations.filter(p =>
-    p.foodNameSnapshot.toLowerCase().includes(search.toLowerCase()) ||
+    p.label.foodNameSnapshot.toLowerCase().includes(search.toLowerCase()) ||
     p.lotCode.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -97,7 +112,14 @@ const Labels: React.FC = () => {
         </div>
 
         {/* Preparations list */}
-        {filteredPreparations.length === 0 ? (
+        {loading ? (
+          <p className="text-gray-600 dark:text-gray-400">Caricamento…</p>
+        ) : error ? (
+          <div role="alert" data-testid="labels-error" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
+            <p>{error}</p>
+            <button type="button" onClick={load} className="mt-2 underline">Riprova</button>
+          </div>
+        ) : filteredPreparations.length === 0 ? (
           <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-8 text-center">
             <p className="text-gray-600 dark:text-gray-400 text-lg">
               {search ? '🔍 Nessuna preparazione trovata.' : '📦 Nessuna preparazione presente.'}
@@ -108,9 +130,9 @@ const Labels: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredPreparations.map((prep) => (
+            {filteredPreparations.map(({ id, label: prep, voidedAt }) => (
               <div
-                key={prep.id}
+                key={id}
                 onClick={() => handlePreparationSelect(prep)}
                 className="border border-gray-200 dark:border-brand-600 rounded-xl p-4 hover:shadow-md cursor-pointer bg-white dark:bg-brand-800 transition-shadow"
               >
@@ -124,6 +146,7 @@ const Labels: React.FC = () => {
                   <div className="text-sm text-gray-600 dark:text-gray-400">
                     {prep.producedQuantity} {prep.producedUnit} • {formatDate(prep.producedAt)}
                   </div>
+                  {voidedAt && <div className="text-sm font-semibold text-red-600 dark:text-red-400">Annullata</div>}
                 </div>
               </div>
             ))}

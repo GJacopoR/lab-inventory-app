@@ -4,13 +4,15 @@ import { useRecipes } from '../hooks/useRecipes';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { NumberStepper } from '../components/ui/NumberStepper';
-import { listAggregatedItems, AggregatedItem } from '../repositories/inventoryRepository';
+import { listProductsFromBackend } from '../repositories/productRepository';
+import { createRecipeBackend, describeApiError } from '../repositories/recipeBackendRepository';
+import type { ProductListItem } from '../models';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
 
 /** Recipe list page with modal-based create form */
 const Recipes: React.FC = () => {
-  const { recipes, loading, refresh } = useRecipes();
+  const { recipes, loading, error, refresh } = useRecipes();
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(null);
@@ -45,6 +47,11 @@ const Recipes: React.FC = () => {
 
         {loading ? (
           <p className="text-gray-600 dark:text-gray-400">Caricamento…</p>
+        ) : error ? (
+          <div role="alert" data-testid="recipes-error" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
+            <p>{error}</p>
+            <Button type="button" variant="secondary" className="mt-2" onClick={refresh}>Riprova</Button>
+          </div>
         ) : filteredRecipes.length === 0 ? (
           <p className="text-gray-600 dark:text-gray-400">
             {search ? 'Nessuna ricetta trovata.' : 'Nessuna ricetta presente.'}
@@ -66,6 +73,7 @@ const Recipes: React.FC = () => {
           </div>
         )}
 
+        {showCreateModal && (
         <CreateRecipeModal
           open={showCreateModal}
           onClose={() => setShowCreateModal(false)}
@@ -74,6 +82,7 @@ const Recipes: React.FC = () => {
             refresh();
           }}
         />
+        )}
       </div>
     </AnimatedPage>
   );
@@ -92,18 +101,25 @@ function CreateRecipeModal({
   const [name, setName] = useState('');
   const [expectedYield, setExpectedYield] = useState(0);
   const [yieldUnit, setYieldUnit] = useState('');
-  const [ingredients, setIngredients] = useState<Array<{ inventoryItemId: string; quantity: number; unit: string }>>([]);
-  const [items, setItems] = useState<AggregatedItem[]>([]);
+  const [ingredients, setIngredients] = useState<Array<{ productId: string; quantity: number; unit: string }>>([]);
+  const [items, setItems] = useState<ProductListItem[]>([]);
+  const [productsError, setProductsError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
+  // Ingredienti = prodotti del magazzino (backend), non più gli articoli locali di Dexie.
   useEffect(() => {
     (async () => {
-      const agg = await listAggregatedItems();
-      setItems(agg);
+      try {
+        setItems(await listProductsFromBackend({ fetchAll: true }));
+      } catch (err) {
+        setProductsError(describeApiError(err, 'Impossibile caricare i prodotti'));
+      }
     })();
   }, []);
 
   const addIngredientLine = () => {
-    setIngredients((prev) => [...prev, { inventoryItemId: '', quantity: 0, unit: '' }]);
+    setIngredients((prev) => [...prev, { productId: '', quantity: 0, unit: '' }]);
   };
 
   const updateIngredient = (index: number, field: keyof typeof ingredients[0], value: string | number) => {
@@ -121,21 +137,27 @@ function CreateRecipeModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const validIngredients = ingredients.filter(
-      (ing) => ing.inventoryItemId && Number(ing.quantity) > 0 && ing.unit
+      (ing) => ing.productId && Number(ing.quantity) > 0 && ing.unit
     );
-    const { createRecipe } = await import('../repositories/recipeRepository.js');
-    await createRecipe({
-      name,
-      description: '',
-      expectedYield: Number(expectedYield),
-      yieldUnit,
-      ingredients: validIngredients.map((ing) => ({
-        inventoryItemId: ing.inventoryItemId,
-        quantity: Number(ing.quantity),
-        unit: ing.unit,
-      })),
-    });
-    onSaved();
+    setSaveError(null);
+    setSaving(true);
+    try {
+      await createRecipeBackend({
+        name,
+        expectedYield: Number(expectedYield),
+        yieldUnit,
+        ingredients: validIngredients.map((ing) => ({
+          productId: Number(ing.productId),
+          quantity: Number(ing.quantity),
+          unit: ing.unit,
+        })),
+      });
+      onSaved();
+    } catch (err) {
+      setSaveError(describeApiError(err, 'Impossibile creare la ricetta'));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -187,8 +209,9 @@ function CreateRecipeModal({
               {ingredients.map((ing, idx) => (
                 <div key={idx} className="flex gap-2 flex-wrap justify-between items-center">
                   <select
-                    value={ing.inventoryItemId}
-                    onChange={(e) => updateIngredient(idx, 'inventoryItemId', e.target.value)}
+                    value={ing.productId}
+                    onChange={(e) => updateIngredient(idx, 'productId', e.target.value)}
+                    aria-label={`Prodotto ingrediente ${idx + 1}`}
                     className="flex-1 px-2 py-1.5 border border-gray-300 dark:border-brand-600 rounded-lg bg-white dark:bg-brand-700 text-gray-900 dark:text-white text-sm"
                     required
                   >
@@ -227,12 +250,15 @@ function CreateRecipeModal({
           )}
         </div>
 
+        {productsError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{productsError}</p>}
+        {saveError && <p role="alert" data-testid="recipe-save-error" className="text-sm text-red-600 dark:text-red-400">{saveError}</p>}
+
         <div className="flex justify-end gap-2 pt-2">
           <Button type="button" variant="secondary" onClick={onClose}>
             Annulla
           </Button>
-          <Button type="submit" variant="primary">
-            Crea
+          <Button type="submit" variant="primary" disabled={saving}>
+            {saving ? 'Salvataggio…' : 'Crea'}
           </Button>
         </div>
       </form>
