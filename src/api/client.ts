@@ -26,8 +26,31 @@ const apiClient: AxiosInstance = axios.create({
 
 /** Track if we're currently refreshing to avoid multiple simultaneous refreshes */
 let isRefreshing = false;
-/** Queue of pending requests waiting for refresh */
-let pendingRequests: Array<(token: string) => void> = [];
+/** Queue of pending requests waiting for refresh (rejected if the refresh fails). */
+let pendingRequests: Array<{ resolve: (token: string) => void; reject: (error: unknown) => void }> = [];
+
+/**
+ * Stato di rete segnalato all'app (D14): `auth:offline` quando una richiesta non riceve risposta,
+ * `auth:online` alla prima risposta riuscita dopo. Un 401 non è mai "offline".
+ */
+let offlineSignaled = false;
+function signalOffline() {
+  offlineSignaled = true;
+  window.dispatchEvent(new CustomEvent('auth:offline'));
+}
+function signalOnline() {
+  if (offlineSignaled) {
+    offlineSignaled = false;
+    window.dispatchEvent(new CustomEvent('auth:online'));
+  }
+}
+/** Solo per i test. */
+export const __resetClientStateForTests = () => {
+  isRefreshing = false;
+  pendingRequests = [];
+  offlineSignaled = false;
+  accessTokenMemory = null;
+};
 
 /** Get access token from memory (set by useAuth) */
 let accessTokenMemory: string | null = null;
@@ -49,8 +72,12 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 
 /** Handle 401 responses with automatic token refresh */
 apiClient.interceptors.response.use(
-  (response: import('axios').AxiosResponse) => response,
+  (response: import('axios').AxiosResponse) => {
+    signalOnline();
+    return response;
+  },
   async (error: AxiosError) => {
+    if (error.response) signalOnline(); // il server ha risposto: la rete c'è
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
     // Only handle 401 on API calls (not on auth endpoints themselves)
@@ -68,13 +95,16 @@ apiClient.interceptors.response.use(
       originalRequest._retry = true;
 
       if (isRefreshing) {
-        // Wait for ongoing refresh
+        // Wait for ongoing refresh (a single refresh for concurrent 401s, no loop)
         return new Promise((resolve, reject) => {
-          pendingRequests.push((token: string) => {
-            if (originalRequest.headers) {
-              originalRequest.headers.Authorization = `Bearer ${token}`;
-            }
-            resolve(apiClient(originalRequest));
+          pendingRequests.push({
+            resolve: (token: string) => {
+              if (originalRequest.headers) {
+                originalRequest.headers.Authorization = `Bearer ${token}`;
+              }
+              resolve(apiClient(originalRequest));
+            },
+            reject,
           });
         });
       }
@@ -93,8 +123,9 @@ apiClient.interceptors.response.use(
         setAccessToken(newAccessToken);
 
         // Notify all waiting requests
-        pendingRequests.forEach((cb) => cb(newAccessToken));
+        pendingRequests.forEach((p) => p.resolve(newAccessToken));
         pendingRequests = [];
+        signalOnline();
 
         // Retry original request
         if (originalRequest.headers) {
@@ -102,23 +133,27 @@ apiClient.interceptors.response.use(
         }
         return apiClient(originalRequest);
       } catch (refreshError) {
-        // Refresh failed - clear token and redirect to login
-        setAccessToken(null);
-        pendingRequests.forEach((cb) => cb(''));
+        const refreshStatus = (refreshError as AxiosError)?.response?.status;
+        pendingRequests.forEach((p) => p.reject(refreshError));
         pendingRequests = [];
-
-        // Dispatch custom event for auth context to handle
-        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
-
+        if (refreshStatus === 401 || refreshStatus === 403) {
+          // Sessione davvero finita: token via e ritorno al login.
+          setAccessToken(null);
+          window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        } else {
+          // Rete assente o server in errore: NON è una sessione scaduta, l'utente resta dentro
+          // e la richiesta si potrà ripetere quando il server risponde.
+          signalOffline();
+        }
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;
       }
     }
 
-    // Network error - server unreachable
-    if (!error.response && error.code === 'ECONNABORTED' || error.message === 'Network Error') {
-      window.dispatchEvent(new CustomEvent('auth:offline'));
+    // Nessuna risposta (rete assente, timeout): server non raggiungibile
+    if (!error.response) {
+      signalOffline();
     }
 
     return Promise.reject(error);

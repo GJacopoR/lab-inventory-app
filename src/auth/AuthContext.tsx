@@ -51,7 +51,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // to login prematurely while the session is being restored from the refresh
   // token cookie. Once fetchMe() settles, children render with the correct user.
   if (auth.isLoading) {
-    return null;
+    // Non una pagina bianca (D14): la verifica dura al massimo ME_TIMEOUT_MS (10 s).
+    return (
+      <div className="min-h-screen flex items-center justify-center" role="status" data-testid="auth-loading">
+        <div className="flex items-center gap-3 text-gray-700 dark:text-gray-300">
+          <div className="animate-spin rounded-full h-5 w-5 border-2 border-primary-600 border-t-transparent" aria-hidden="true" />
+          <span>Verifica della sessione…</span>
+        </div>
+      </div>
+    );
   }
 
   const capabilitiesObj = capabilitiesArrayToObject(auth.capabilities);

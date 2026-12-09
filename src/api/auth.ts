@@ -46,9 +46,12 @@ export async function login(credentials: LoginRequest): Promise<LoginResponse> {
   return response.data;
 }
 
+/** Timeout della verifica di sessione: con un backend lento l'avvio non resta bloccato 30 s (D14). */
+export const ME_TIMEOUT_MS = 10000;
+
 /** Get current user info and capabilities */
 export async function me(): Promise<MeResponse> {
-  const response = await apiClient.get<MeResponse>('/auth/me');
+  const response = await apiClient.get<MeResponse>('/auth/me', { timeout: ME_TIMEOUT_MS });
   return response.data;
 }
 

@@ -4,12 +4,14 @@ import { SectionContainer } from '../components/ui/SectionContainer';
 import { Button } from '../components/ui/Button';
 import { useAuth } from '../auth/AuthContext';
 import { AnimatedPage } from '../components/ui/PageHeader';
+import { loginErrorMessage, SESSION_EXPIRED_MESSAGE } from '../api/authErrors';
 
 /**
  * Login screen with server-side authentication.
  */
 const Login: React.FC = () => {
-  const { login, isLoading: authLoading } = useAuth();
+  const { login, isLoading: authLoading, isOffline, connectionMessage, sessionExpired, retryConnection } = useAuth();
+  const [retrying, setRetrying] = useState(false);
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -26,19 +28,9 @@ const Login: React.FC = () => {
       await login({ username, password });
       navigate('/dashboard', { replace: true });
     } catch (err: any) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Backend returns structured errors
-      if (err?.response?.data?.detail) {
-        setError(err.response.data.detail);
-      } else if (err?.response?.status === 401) {
-        setError('Credenziali non valide');
-      } else if (err?.response?.status === 403) {
-        setError('Utente disattivato');
-      } else if (!err?.response) {
-        setError('Server non raggiungibile. Verifica la connessione e riprova.');
-      } else {
-        setError(msg);
-      }
+      // 401 credenziali, 403 utente disattivato, 429 troppi tentativi, rete, 5xx (D14):
+      // sempre una stringa comprensibile, mai il dettaglio grezzo del server.
+      setError(loginErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -66,6 +58,29 @@ const Login: React.FC = () => {
             Accedi con le tue credenziali.
           </p>
           <form onSubmit={handleLogin} className="space-y-4">
+            {sessionExpired && !error && (
+              <p className="text-amber-700 dark:text-amber-300 mb-2" role="status" data-testid="session-expired">{SESSION_EXPIRED_MESSAGE}</p>
+            )}
+            {isOffline && !error && (
+              <div className="text-amber-700 dark:text-amber-300 mb-2 flex items-center gap-2" role="status" data-testid="login-offline">
+                <span className="flex-1">{connectionMessage}</span>
+                <button
+                  type="button"
+                  className="underline font-medium disabled:opacity-50"
+                  disabled={retrying}
+                  onClick={async () => {
+                    setRetrying(true);
+                    try {
+                      await retryConnection();
+                    } finally {
+                      setRetrying(false);
+                    }
+                  }}
+                >
+                  {retrying ? 'Verifica…' : 'Riprova'}
+                </button>
+              </div>
+            )}
             {error && <p className="text-red-600 dark:text-red-400 mb-2" role="alert">{error}</p>}
             <div>
               <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
