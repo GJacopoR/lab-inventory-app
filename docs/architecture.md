@@ -118,7 +118,7 @@ PostgreSQL is the only source of truth; the `cache_*` tables are a read-only cac
 - **`fetchAll: true` without other filters** (all pages, `limit` 100, the backend maximum): the cache is aligned to the backend — rows whose id no longer exists in the backend are deleted, so the cache equals the backend total;
 - **default call** (one request, backend default 50 rows) or `fetchAll` with filters: upsert of the received rows only;
 - single create/update/get: upsert of that row; delete: removal of that row after the API answers 2xx;
-- `fetchAll` is opt-in: the Documents page uses it for its history and the migration for its comparison. The Movements page keeps one request per list (backend default 50 rows), so a page visit does not download the whole catalog and ledger; its product/supplier/lot dropdowns are still limited to the first 50 rows (known limitation, see the audit register).
+- `fetchAll` is opt-in: the Documents page uses it for its history and the migration for its comparison. The Movements page keeps one request per list (backend default 50 rows), so a page visit does not download the whole catalog and ledger; its product menus (filter and new movement) search the backend instead (`ProductSearchSelect`, D31: `GET /products?search=…&limit=20` with a 300 ms debounce), as does the product matching of the document review; the supplier and lot dropdowns and the product names in the movements table are still limited to the first 50 rows (known limitation, see the audit register).
 
 The legacy tables keep the pre-backend local data for the migration page and the JSON backup. Decision record: `docs/decisions/006-dexie-backend-cache.md`.
 
