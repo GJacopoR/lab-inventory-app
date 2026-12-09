@@ -1,0 +1,165 @@
+/**
+ * E2E PR-12b: Ricette ed Etichette dal backend (API di PR-12a).
+ *
+ * Stack E2E isolato (PostgreSQL 55433, backend 8010, frontend 5174). Credenziali dell'admin E2E
+ * lette a runtime da .env.e2e (mai stampate), come negli altri spec.
+ *
+ *  (a) crea ricetta dall'interfaccia (ingrediente = prodotto del magazzino) → prepara →
+ *      anteprima dell'etichetta con codice lotto del server, ingredienti e allergeni;
+ *  (b) modifica nome in etichetta e allergeni del prodotto dal dettaglio ricetta → la nuova
+ *      preparazione li riporta in etichetta.
+ */
+import { test, expect } from '@playwright/test';
+const path = require('path');
+
+const E2E_ADMIN_EMAIL = process.env.E2E_ADMIN_EMAIL || 'e2e-admin@local.test';
+
+function loadEnvPassword(): string | undefined {
+  const fs = require('fs');
+  const envPath = path.join(__dirname, '../../.env.e2e');
+  if (!fs.existsSync(envPath)) return undefined;
+  const m = fs.readFileSync(envPath, 'utf8').match(/^E2E_ADMIN_PASSWORD=(.*)$/m);
+  return m ? m[1] : undefined;
+}
+
+const E2E_ADMIN_PASSWORD = loadEnvPassword() || process.env.E2E_ADMIN_PASSWORD;
+if (!E2E_ADMIN_PASSWORD) {
+  throw new Error('E2E_ADMIN_PASSWORD non impostato: npm run e2e:env:up (scrive .env.e2e).');
+}
+
+const FRONTEND_BASE = 'http://localhost:5174';
+const BACKEND_BASE = 'http://localhost:8010';
+
+async function login(page) {
+  await page.goto(`${FRONTEND_BASE}/`);
+  await page.waitForTimeout(500);
+  if (!page.url().includes('/dashboard')) {
+    await page.fill('input[type="text"]', E2E_ADMIN_EMAIL);
+    await page.fill('input[type="password"]', E2E_ADMIN_PASSWORD);
+    await page.click('button:has-text("Entra")');
+    await expect(page).toHaveURL(/.*\/dashboard/, { timeout: 15000 });
+  }
+}
+
+/** Navigazione client-side (il token di accesso vive in memoria). */
+async function goTo(page, p: string) {
+  await page.evaluate((url) => {
+    window.history.pushState({}, '', url);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, p);
+}
+
+async function api(p: string, { method = 'GET', body, token }: { method?: string; body?: unknown; token?: string } = {}) {
+  const res = await fetch(`${BACKEND_BASE}${p}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return res;
+}
+
+async function token(): Promise<string> {
+  const res = await api('/api/v1/auth/login', { method: 'POST', body: { username: E2E_ADMIN_EMAIL, password: E2E_ADMIN_PASSWORD } });
+  expect(res.status).toBe(200);
+  return (await res.json()).access_token;
+}
+
+async function createProduct(t: string, name: string, extra: Record<string, unknown> = {}): Promise<number> {
+  const res = await api('/api/v1/products', { method: 'POST', token: t, body: { name, default_unit: 'kg', ...extra } });
+  expect(res.status).toBe(201);
+  return (await res.json()).id;
+}
+
+/** Prepara dalla pagina della ricetta e restituisce la modale di anteprima su /labels?prep=. */
+async function prepareFromDetail(page) {
+  await page.getByRole('button', { name: 'Prepara e stampa etichetta' }).click();
+  await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+  await expect(page).toHaveURL(/\/labels\?prep=\d+$/, { timeout: 15000 });
+  const preview = page.locator('.print-none.border-2');
+  await expect(preview).toBeVisible({ timeout: 15000 });
+  return preview;
+}
+
+test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
+  test.beforeEach(async ({ page }) => {
+    // La pagina Etichette aperta con ?prep= stampa dopo 500 ms: niente dialogo di stampa nel test.
+    await page.addInitScript(() => {
+      window.print = () => undefined;
+    });
+    await page.context().clearCookies();
+    await login(page);
+  });
+
+  test('(a) crea ricetta -> prepara -> anteprima etichetta', async ({ page }) => {
+    const stamp = Date.now().toString();
+    const t = await token();
+    const productName = `E2E-REC Farina ${stamp}`;
+    await createProduct(t, productName, { label_name: `farina e2e ${stamp}`, allergens: ['cereals_containing_gluten'] });
+    const recipeName = `E2E Ricetta ${stamp}`;
+
+    await goTo(page, '/recipes');
+    await page.getByRole('button', { name: 'Nuova ricetta' }).click();
+    const modal = page.locator('form').filter({ hasText: 'Ingredienti' });
+    await modal.locator('input').first().fill(recipeName);
+    await modal.getByLabel('Value').first().fill('5');
+    await modal.locator('select').first().selectOption('kg');
+    await modal.getByRole('button', { name: 'Aggiungi' }).click();
+    const productSelect = modal.getByLabel('Prodotto ingrediente 1');
+    await expect(productSelect.locator(`option:has-text("${productName}")`)).toHaveCount(1, { timeout: 30000 });
+    await productSelect.selectOption({ label: productName });
+    await modal.getByLabel('Value').nth(1).fill('3');
+    await modal.locator('select').nth(2).selectOption('kg');
+    await modal.getByRole('button', { name: 'Crea' }).click();
+
+    await page.getByRole('link', { name: recipeName }).click();
+    await expect(page.locator('h1', { hasText: recipeName })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('table').getByText(productName)).toBeVisible();
+
+    const preview = await prepareFromDetail(page);
+    await expect(preview.locator('.print-title')).toHaveText(recipeName);
+    const today = new Date();
+    const ymd = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`;
+    await expect(preview.locator('.print-lot')).toHaveText(new RegExp(`^L${ymd}-\\d{2,}$`));
+    await expect(preview).toContainText(`farina e2e ${stamp}`);
+    await expect(preview).toContainText('Cereali contenenti glutine');
+    await expect(preview.locator('.print-info')).toContainText(E2E_ADMIN_EMAIL);
+
+    // La preparazione è nel backend con lo stesso codice lotto.
+    const prepId = Number(new URL(page.url()).searchParams.get('prep'));
+    const saved = await (await api(`/api/v1/preparations/${prepId}`, { token: t })).json();
+    await expect(preview.locator('.print-lot')).toHaveText(saved.lot_code);
+  });
+
+  test('(b) allergeni modificati sul prodotto compaiono nell\'etichetta', async ({ page }) => {
+    const stamp = Date.now().toString();
+    const t = await token();
+    const productName = `E2E-REC Crema ${stamp}`;
+    const productId = await createProduct(t, productName);
+    const res = await api('/api/v1/recipes', {
+      method: 'POST', token: t,
+      body: { name: `E2E Ricetta allergeni ${stamp}`, expected_yield: 2, yield_unit: 'kg',
+        ingredients: [{ product_id: productId, quantity: 1, unit: 'kg' }] },
+    });
+    expect(res.status).toBe(201);
+    const recipeId = (await res.json()).id;
+
+    await goTo(page, `/recipes/${recipeId}`);
+    await expect(page.locator('table').getByText(productName)).toBeVisible({ timeout: 15000 });
+    await page.locator('table').getByRole('button', { name: 'Allergeni' }).click();
+    await page.getByLabel('Nome in etichetta').fill(`crema e2e ${stamp}`);
+    await page.getByLabel('Contiene Uova').check();
+    await page.getByLabel('Contiene Latte').check();
+    await page.getByLabel('Può contenere Noci').check();
+    await page.getByRole('button', { name: 'Salva' }).click();
+    await expect(page.getByLabel('Contiene Uova')).toHaveCount(0);
+
+    const product = await (await api(`/api/v1/products/${productId}`, { token: t })).json();
+    expect(product.allergens).toEqual(['eggs', 'milk']);
+    expect(product.may_contain).toEqual(['nuts']);
+    expect(product.label_name).toBe(`crema e2e ${stamp}`);
+
+    const preview = await prepareFromDetail(page);
+    await expect(preview).toContainText(`crema e2e ${stamp}`);
+    await expect(preview).toContainText('(Uova, Latte)');
+  });
+});
