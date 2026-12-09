@@ -112,3 +112,61 @@ class PreparationOut(BaseModel):
     created_at: datetime
     # Dati dell'etichetta nella forma di RecipePreparation del frontend (immutabili).
     label: Dict[str, Any]
+
+
+# --- Import una tantum dai browser (PR-12c, pagina Migrazione) -----------------------------------
+class ImportIngredientIn(BaseModel):
+    """Riga di una ricetta locale: il prodotto si abbina per nome esatto lato server."""
+    product_name: str = Field(..., min_length=1, max_length=200)
+    quantity: Quantity = Field(..., gt=0)
+    unit: str = Field(..., min_length=1, max_length=20)
+
+
+class ImportRecipeIn(BaseModel):
+    legacy_id: str = Field(..., min_length=1, max_length=64, description="Id della ricetta in Dexie")
+    name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = Field(None, max_length=5000)
+    expected_yield: Quantity = Field(..., gt=0)
+    yield_unit: str = Field(..., min_length=1, max_length=20)
+    ingredients: List[ImportIngredientIn] = Field(default_factory=list, max_length=200)
+
+
+class ImportPreparationIn(BaseModel):
+    legacy_id: str = Field(..., min_length=1, max_length=64, description="Id della preparazione in Dexie")
+    recipe_legacy_id: str = Field(..., min_length=1, max_length=64)
+    lot_code: str = Field(..., min_length=1, max_length=30)
+    produced_at: date
+    expires_at: date
+    produced_quantity: Quantity = Field(..., gt=0)
+    produced_unit: str = Field(..., min_length=1, max_length=20)
+    net_quantity_label: Optional[str] = Field(None, max_length=100)
+    shelf_life_preset: ShelfLifePreset
+    date_type: LabelDateType
+    storage_condition: StorageCondition
+    operator_name: str = Field("", max_length=200)
+    plant_code: str = Field("", max_length=50)
+    created_at: Optional[datetime] = None
+    snapshot: Dict[str, Any] = Field(..., description="Etichetta locale (RecipePreparation) così come stampata")
+
+    @field_validator("snapshot")
+    @classmethod
+    def label_shape(cls, v: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(v.get("foodNameSnapshot"), str) or not isinstance(v.get("ingredientSnapshot"), list):
+            raise ValueError("Snapshot dell'etichetta non valido (foodNameSnapshot, ingredientSnapshot)")
+        return v
+
+
+class ImportIn(BaseModel):
+    recipes: List[ImportRecipeIn] = Field(default_factory=list, max_length=1000)
+    preparations: List[ImportPreparationIn] = Field(default_factory=list, max_length=500)
+
+
+class ImportReport(BaseModel):
+    recipes_created: int = 0
+    recipes_existing: int = 0
+    recipes_renamed: List[Dict[str, str]] = Field(default_factory=list)
+    ingredients_unmatched: List[Dict[str, str]] = Field(default_factory=list)
+    preparations_created: int = 0
+    preparations_existing: int = 0
+    preparations_without_recipe: List[str] = Field(default_factory=list)
+    lot_codes_renamed: List[Dict[str, str]] = Field(default_factory=list)
