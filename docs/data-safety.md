@@ -35,6 +35,7 @@ Metadata: `version` ('1.0'), `exportedAt` (ISO timestamp).
 - Document binaries not included
 - Device-local data (no sync)
 - Legacy `lots`/`movements` tables not backed up
+- Since PR-12b/PR-12c recipes and preparations live in PostgreSQL (server backup); the local recipe tables in this JSON backup are legacy data, imported into the backend from the Migration page
 - Backend data (PostgreSQL) and uploaded documents are not part of this backup: they are covered by the server backup (LAN release: `scripts/lan-backup.sh`, see below)
 
 ## Server Backup (LAN release, PR-10c)

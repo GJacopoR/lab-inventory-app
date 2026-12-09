@@ -64,6 +64,17 @@ comparison test (`LabelPreviewModal.compare.test.tsx`) renders the label from th
 function and from the real backend serializer output and requires identical markup. No offline
 reprint: without the backend the Labels page shows an error.
 
+**Import of local data (PR-12c)**: the Migration page (admin) has a "Ricette ed etichette" section
+(`src/repositories/recipeImportRepository.ts`). It reads the local `recipes`, `recipeIngredients`,
+`inventoryItems` and `recipePreparations` tables read-only and calls `POST /api/v1/recipes/import`
+(`canAccessSettings`) in chunks of 200, recipes first. The endpoint is idempotent on the local id
+(`legacy_id`), matches ingredients to backend products by exact name (unmatched or ambiguous names
+are reported and the line is skipped), renames a recipe whose name is used by an active recipe to
+"<name> (importata)", gives a lot code already present the suffix `-dev<n>` (also in the snapshot)
+and keeps the local label snapshot as printed. Run it once per device that has local recipes,
+after the product migration. The local tables are legacy data: no page writes them any more; they
+stay in the JSON backup.
+
 ## OCR Flow
 
 OCR runs only on the server side, in the external service `invapp-ocr-service` (PaddleOCR, separate repository), through the backend proxy. The browser never calls the OCR service directly.
