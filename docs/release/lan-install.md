@@ -61,7 +61,7 @@ La **cartella di stato** (default `deploy/lan/state/`, esclusa da git; altriment
 
 | Percorso | Contenuto | Permessi |
 |---|---|---|
-| `lan.conf` | Impostazioni senza segreti: `COMPOSE_PROJECT_NAME`, `LAN_STATE_DIR`, `LAN_SERVER_NAME`, `LAN_PUBLIC_ORIGIN`, `LAN_HTTPS_PORT`, `LAN_HTTP_PORT`, `LAN_BIND_ADDRESS`, `LAN_IMAGE_PREFIX`, `LAN_IMAGE_TAG`, `LAN_OCR_IMAGE`, `LAN_OCR_MEMORY`, opzionale `LAN_CERT_DIR`; backup `LAN_BACKUP_*` (§8.2) | 644 |
+| `lan.conf` | Impostazioni senza segreti: `COMPOSE_PROJECT_NAME`, `LAN_STATE_DIR`, `LAN_SERVER_NAME`, `LAN_PUBLIC_ORIGIN`, `LAN_HTTPS_PORT`, `LAN_HTTP_PORT`, `LAN_BIND_ADDRESS`, `LAN_IMAGE_PREFIX`, `LAN_IMAGE_TAG`, `LAN_OCR_IMAGE`, `LAN_OCR_MEMORY`, opzionale `LAN_CERT_DIR`; backup `LAN_BACKUP_*` (§8.2); etichette `LAN_LABEL_PLANT_CODE` (codice stabilimento in etichetta, default vuoto) e `LAN_LOT_CODE_PREFIX` (prefisso dei codici lotto, default `L`), passate al backend come `LABEL_PLANT_CODE` e `LOT_CODE_PREFIX` (dopo una modifica: `scripts/lan-compose.sh up -d backend`) | 644 |
 | `secrets/db` | `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD` | 600 |
 | `secrets/backend` | `DATABASE_URL`, `JWT_SECRET` | 600 |
 | `certs/fullchain.pem`, `certs/privkey.pem` | Certificato e chiave per nginx (se `LAN_CERT_DIR` non è impostata) | 644 / 600 |
