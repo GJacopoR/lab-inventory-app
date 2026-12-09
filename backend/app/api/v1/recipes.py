@@ -27,6 +27,8 @@ from app.models import (
     User,
 )
 from app.schemas.recipe import (
+    ImportIn,
+    ImportReport,
     PreparationIn,
     PreparationOut,
     PreparationVoidIn,
@@ -319,6 +321,106 @@ async def create_recipe(
     db.add(recipe)
     await db.commit()
     return await _recipe_out(db, await _load_recipe(db, recipe.id))
+
+
+@router.post("/import", response_model=ImportReport)
+async def import_local_recipes(
+    data: ImportIn,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_ACCESS_SETTINGS)),
+    db: AsyncSession = Depends(get_db),
+) -> ImportReport:
+    """Import una tantum di ricette e preparazioni salvate nei browser (PR-12c, solo admin).
+
+    Idempotente sull'id locale (`legacy_id`): una seconda esecuzione non crea nulla. In una sola
+    transazione per richiesta. Gli ingredienti si abbinano ai prodotti per nome esatto: i nomi
+    senza corrispondenza unica restano nel rapporto e la riga non si importa. Un nome già usato
+    da una ricetta attiva diventa "<nome> (importata)". Un codice lotto già presente riceve il
+    suffisso -dev<n>, anche nello snapshot. Lo snapshot dell'etichetta si conserva com'è
+    stampato. Nessun dato esistente viene modificato.
+    """
+    report = ImportReport()
+
+    for item in data.recipes:
+        if (await db.execute(select(Recipe.id).where(Recipe.legacy_id == item.legacy_id))).first():
+            report.recipes_existing += 1
+            continue
+        name, n = item.name.strip(), 1
+        while (await db.execute(
+            select(Recipe.id).where(func.lower(Recipe.name) == name.lower(), Recipe.archived_at.is_(None)).limit(1)
+        )).first():
+            name = f"{item.name.strip()} (importata{'' if n == 1 else f' {n}'})"
+            n += 1
+        if name != item.name.strip():
+            report.recipes_renamed.append({"legacy_id": item.legacy_id, "from": item.name, "to": name})
+        recipe = Recipe(
+            name=name,
+            description=item.description,
+            expected_yield=item.expected_yield,
+            yield_unit=item.yield_unit,
+            created_by=current_user.id,
+            legacy_id=item.legacy_id,
+            ingredients=[],
+        )
+        used = set()
+        for ing in item.ingredients:
+            ids = (await db.execute(select(Product.id).where(Product.name == ing.product_name))).scalars().all()
+            reason = None
+            if not ids:
+                reason = "nessun prodotto con questo nome"
+            elif len(ids) > 1:
+                reason = "più prodotti con questo nome"
+            elif ids[0] in used:
+                reason = "prodotto già presente nella ricetta"
+            if reason:
+                report.ingredients_unmatched.append({"recipe": name, "product_name": ing.product_name, "reason": reason})
+                continue
+            used.add(ids[0])
+            recipe.ingredients.append(RecipeIngredient(
+                product_id=ids[0], quantity=ing.quantity, unit=ing.unit, position=len(recipe.ingredients),
+            ))
+        db.add(recipe)
+        await db.flush()
+        report.recipes_created += 1
+
+    for item in data.preparations:
+        if (await db.execute(select(RecipePreparation.id).where(RecipePreparation.legacy_id == item.legacy_id))).first():
+            report.preparations_existing += 1
+            continue
+        recipe_id = (await db.execute(select(Recipe.id).where(Recipe.legacy_id == item.recipe_legacy_id))).scalar_one_or_none()
+        if recipe_id is None:
+            report.preparations_without_recipe.append(item.legacy_id)
+            continue
+        lot_code, n = item.lot_code, 1
+        while (await db.execute(select(RecipePreparation.id).where(RecipePreparation.lot_code == lot_code).limit(1))).first():
+            lot_code = f"{item.lot_code}-dev{n}"
+            n += 1
+        snapshot = dict(item.snapshot)
+        if lot_code != item.lot_code:
+            report.lot_codes_renamed.append({"from": item.lot_code, "to": lot_code})
+            snapshot["lotCode"] = lot_code
+        db.add(RecipePreparation(
+            recipe_id=recipe_id,
+            lot_code=lot_code,
+            produced_at=item.produced_at,
+            produced_quantity=item.produced_quantity,
+            produced_unit=item.produced_unit,
+            net_quantity_label=item.net_quantity_label,
+            shelf_life_preset=item.shelf_life_preset,
+            date_type=item.date_type,
+            storage_condition=item.storage_condition,
+            expires_at=item.expires_at,
+            operator_user_id=None,
+            operator_name=item.operator_name,
+            plant_code=item.plant_code,
+            snapshot=snapshot,
+            legacy_id=item.legacy_id,
+            created_at=item.created_at or datetime.now(timezone.utc),
+        ))
+        await db.flush()
+        report.preparations_created += 1
+
+    await db.commit()
+    return report
 
 
 @router.put("/{recipe_id}", response_model=RecipeOut)
