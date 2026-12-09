@@ -8,6 +8,7 @@ from app.api.v1.lots import router as lots_router
 from app.api.v1.movements import router as movements_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.products import router as products_router
+from app.api.v1.recipes import preparations_router, router as recipes_router
 from app.api.v1.suppliers import router as suppliers_router
 
 api_router = APIRouter(prefix="/api/v1")
@@ -19,3 +20,5 @@ api_router.include_router(lots_router)
 api_router.include_router(movements_router)
 api_router.include_router(documents_router)
 api_router.include_router(inventory_router)
+api_router.include_router(recipes_router)
+api_router.include_router(preparations_router)

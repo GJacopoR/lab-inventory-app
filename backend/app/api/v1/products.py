@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Lot, Movement, Product, Supplier
+from app.models import CapabilityEnum, Lot, Movement, Product, RecipeIngredient, Supplier
 from app.schemas.product import (
     ProductCreate,
     ProductListItem,
@@ -75,6 +75,9 @@ async def create_product(
         sku=product_in.sku,
         default_unit=product_in.default_unit,
         default_supplier_id=product_in.default_supplier_id,
+        label_name=product_in.label_name,
+        allergens=product_in.allergens,
+        may_contain=product_in.may_contain,
     )
     db.add(product)
     await db.commit()
@@ -106,6 +109,8 @@ async def update_product(
 
     update_data = product_in.model_dump(exclude_unset=True)
     for field, value in update_data.items():
+        if field in ("allergens", "may_contain") and value is None:
+            value = []  # null esplicito = nessun allergene (colonne NOT NULL, PR-12a)
         setattr(product, field, value)
 
     await db.commit()
@@ -131,12 +136,16 @@ async def delete_product(
     has_movements = (
         await db.execute(select(Movement.id).where(Movement.product_id == product_id).limit(1))
     ).first()
-    if has_lots or has_movements:
+    # Anche le righe delle ricette lo referenziano (FK RESTRICT, PR-12a).
+    in_recipes = (
+        await db.execute(select(RecipeIngredient.id).where(RecipeIngredient.product_id == product_id).limit(1))
+    ).first()
+    if has_lots or has_movements or in_recipes:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "code": "product_in_use",
-                "message": "Impossibile eliminare il prodotto: ha lotti o movimenti collegati.",
+                "message": "Impossibile eliminare il prodotto: ha lotti, movimenti o ricette collegati.",
             },
         )
 
