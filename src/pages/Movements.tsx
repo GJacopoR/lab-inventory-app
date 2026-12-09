@@ -11,6 +11,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
+import { ProductSearchSelect } from '../components/ui/ProductSearchSelect';
 import { PageHeader, AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
 import { apiErrorMessage } from '../util/online';
@@ -59,6 +60,7 @@ export const MovementsPage: React.FC = () => {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createProductId, setCreateProductId] = useState<number | undefined>();
+  const [createProductName, setCreateProductName] = useState<string | undefined>();
   const [createLotId, setCreateLotId] = useState<number | undefined>();
   const [createSupplierId, setCreateSupplierId] = useState<number | undefined>();
   const [createType, setCreateType] = useState<'IN' | 'OUT'>('IN');
@@ -119,7 +121,11 @@ export const MovementsPage: React.FC = () => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!createProductId || !createType || !createQuantity) return;
+    if (!createProductId) {
+      setError('Seleziona un prodotto.');
+      return;
+    }
+    if (!createType || !createQuantity) return;
     const qty = Number(createQuantity);
     if (!Number.isFinite(qty) || qty <= 0) {
       setError('La quantità deve essere un numero maggiore di zero.');
@@ -227,25 +233,16 @@ export const MovementsPage: React.FC = () => {
           <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
             Prodotto
           </label>
-          <select
-            name="filter_product"
-            value={filterProduct ?? ''}
-            onChange={(e) => {
-              const v = e.target.value;
-              setFilterProduct(v === '' ? undefined : Number(v));
-            }}
-            className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-          >
-            <option value="">Tutti</option>
-            {filterProduct !== undefined && !products.some((p) => p.id === filterProduct) && (
-              <option value={filterProduct}>Prodotto #{filterProduct}</option>
-            )}
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          {/* Ricerca lato server (D31): non solo i primi 50 prodotti. Senza scelta = tutti. */}
+          <ProductSearchSelect
+            label="Filtra per prodotto"
+            placeholder="Tutti (cerca per filtrare)"
+            testId="filter-product"
+            value={filterProduct ?? null}
+            selectedName={products.find((p) => p.id === filterProduct)?.name}
+            clearLabel="Tutti"
+            onChange={(p) => setFilterProduct(p ? p.id : undefined)}
+          />
         </div>
         <div>
           <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
@@ -419,19 +416,17 @@ export const MovementsPage: React.FC = () => {
             <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
               Prodotto *
             </label>
-            <select
-              value={createProductId ?? ''}
-              onChange={(e) => setCreateProductId(e.target.value ? Number(e.target.value) : undefined)}
-              className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-              required
-            >
-              <option value="">Seleziona prodotto</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            <ProductSearchSelect
+              label="Prodotto del movimento"
+              placeholder="Cerca prodotto…"
+              testId="create-product"
+              value={createProductId ?? null}
+              selectedName={createProductName}
+              onChange={(p) => {
+                setCreateProductId(p ? p.id : undefined);
+                setCreateProductName(p ? p.name : undefined);
+              }}
+            />
           </div>
           <div>
             <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">

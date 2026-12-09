@@ -19,7 +19,7 @@ import {
   type ReviewLineItem,
 } from '../../repositories/documentOcrRepository';
 import { listProductsFromBackend } from '../../repositories/productRepository';
-import type { ProductListItem } from '../../models';
+import { ProductSearchSelect, PRODUCT_SEARCH_LIMIT } from './ProductSearchSelect';
 
 const VALID_UNITS = ['kg', 'g', 'l', 'ml', 'pz'] as const;
 
@@ -45,8 +45,12 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   documentId,
 }) => {
   const [matchedItems, setMatchedItems] = useState<MatchedItem[]>([]);
-  const [products, setProducts] = useState<ProductListItem[]>([]);
-  const [isLoadingProducts, setIsLoadingProducts] = useState(false);
+  // Abbinamento OCR → prodotto con ricerca lato server (D31), un risultato per nome normalizzato:
+  // undefined = da cercare, null = nessuna corrispondenza.
+  const [suggestions, setSuggestions] = useState<Record<string, { productId: number; name: string; unit: string } | null>>({});
+  const [matching, setMatching] = useState(false);
+  // Nomi dei prodotti scelti, per mostrarli nella riga.
+  const [productNames, setProductNames] = useState<Record<number, string>>({});
   const [isCreatingLots, setIsCreatingLots] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [globalMessage, setGlobalMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -79,49 +83,47 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   const matchProduct = useCallback(
     (productName: string): { productId: number | null; name: string; unit: string } | null => {
       if (!productName) return null;
-      const normalized = normalizeName(productName);
-      for (const product of products) {
-        if (normalizeName(product.name) === normalized) {
-          return { productId: product.id, name: product.name, unit: product.defaultUnit };
-        }
-      }
-      for (const product of products) {
-        if (
-          normalizeName(product.name).includes(normalized) ||
-          normalized.includes(normalizeName(product.name))
-        ) {
-          return { productId: product.id, name: product.name, unit: product.defaultUnit };
-        }
-      }
-      return null;
+      return suggestions[normalizeName(productName)] ?? null;
     },
-    [products]
+    [suggestions]
   );
 
-  const loadProducts = useCallback(async () => {
-    setIsLoadingProducts(true);
-    try {
-      const loaded = await listProductsFromBackend();
-      setProducts(loaded);
-      setMatchedItems((items) =>
-        items.map((item) => {
-          const match = matchProduct(item.productName);
-          if (match && !item.productId && !item.newProductName) {
-            return { ...item, productId: match.productId };
-          }
-          return item;
-        })
-      );
-    } catch {
-      // Non blocca il flusso
-    } finally {
-      setIsLoadingProducts(false);
-    }
-  }, [matchProduct]);
-
+  // Per ogni nome OCR non ancora cercato: GET /products?search=<nome> (tutto il catalogo, non
+  // solo le prime 50 righe). Prima il nome identico, poi il primo che lo contiene.
+  // Solo i nomi OCR: modificare lotto, quantità o scadenza di una riga non rilancia le ricerche.
+  const productNamesKey = JSON.stringify(Array.from(new Set(matchedItems.map((i) => i.productName))).sort());
   useEffect(() => {
-    loadProducts();
-  }, [documentId, loadProducts]);
+    const names: string[] = JSON.parse(productNamesKey);
+    const pending = names.filter((n) => n && !(normalizeName(n) in suggestions));
+    if (pending.length === 0) return;
+    let active = true;
+    setMatching(true);
+    (async () => {
+      const found: Record<string, { productId: number; name: string; unit: string } | null> = {};
+      for (const rawName of pending) {
+        const normalized = normalizeName(rawName);
+        try {
+          const results = await listProductsFromBackend({ search: rawName.trim(), limit: PRODUCT_SEARCH_LIMIT });
+          const best =
+            results.find((p) => normalizeName(p.name) === normalized) ??
+            results.find((p) => normalizeName(p.name).includes(normalized)) ??
+            null;
+          found[normalized] = best ? { productId: best.id, name: best.name, unit: best.defaultUnit } : null;
+        } catch {
+          found[normalized] = null; // non blocca: si può cercare a mano o creare il prodotto
+        }
+      }
+      if (!active) return;
+      setSuggestions((prev) => ({ ...prev, ...found }));
+      setMatching(false);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [productNamesKey, suggestions]);
+
+  /** Dopo la creazione dei lotti (nuovi prodotti) gli abbinamenti si ricalcolano. */
+  const refreshMatches = useCallback(() => setSuggestions({}), []);
 
   const handleRunOcr = useCallback(async () => {
     clearMessages();
@@ -303,6 +305,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   const handleSelectProduct = useCallback(
     (lineIndex: number, match: { productId: number; name: string; unit: string }) => {
       clearMessages();
+      setProductNames((prev) => ({ ...prev, [match.productId]: match.name }));
       setMatchedItems((items) =>
         items.map((i) =>
           i.lineIndex === lineIndex
@@ -424,11 +427,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       await createLots(documentId, { items: itemsPayload });
       setStatus('linked');
       // Ricarica catalogo prodotti dal backend per includere i nuovi prodotti creati (cache prodotti aggiornata).
-      try {
-        await loadProducts();
-      } catch {
-        // Non blocca il flusso: i lotti sono già stati creati.
-      }
+      refreshMatches();
       setGlobalMessage({
         text: 'I lotti sono stati creati sul server. La vista Inventario locale si allineerà con la sincronizzazione (task successivo).',
         type: 'success',
@@ -465,7 +464,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         setError(apiErrorMessage(err, 'Errore durante la creazione dei lotti.'));
       }
     }
-  }, [documentId, matchedItems, validateAllItems, clearMessages, loadProducts]);
+  }, [documentId, matchedItems, validateAllItems, clearMessages, refreshMatches]);
 
   // ---------- Render item row ----------
   const renderItemRow = (item: MatchedItem) => {
@@ -480,19 +479,12 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             </label>
             <div className="flex items-center gap-2">
               {item.productId ? (
-                <span className="bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 rounded px-2 py-1 text-xs text-emerald-700 dark:text-emerald-300">
-                  {match?.name ?? item.productName}
+                <span className="bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 rounded px-2 py-1 text-xs text-emerald-700 dark:text-emerald-300" data-testid={`review-product-${item.lineIndex}`}>
+                  {productNames[item.productId] ?? match?.name ?? item.productName}
                   <button
                     type="button"
-                    onClick={() => {
-                      if (match && match.productId !== null) {
-                        handleSelectProduct(item.lineIndex, {
-                          productId: match.productId,
-                          name: match.name,
-                          unit: match.unit,
-                        });
-                      }
-                    }}
+                    onClick={() => handleUpdateItem(item.lineIndex, 'productId', null)}
+                    disabled={isCreatingLots}
                     className="ml-2 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
                   >
                     Modifica
@@ -500,6 +492,20 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                 </span>
               ) : (
                 <>
+                  {!item.newProductName && (
+                    <div className="w-full mb-2">
+                      <ProductSearchSelect
+                        label={`Cerca prodotto esistente, riga ${item.lineIndex + 1}`}
+                        placeholder="Cerca prodotto esistente…"
+                        testId={`review-search-${item.lineIndex}`}
+                        value={null}
+                        disabled={isCreatingLots}
+                        onChange={(p) =>
+                          p && handleSelectProduct(item.lineIndex, { productId: p.id, name: p.name, unit: p.defaultUnit })
+                        }
+                      />
+                    </div>
+                  )}
                   <input
                     type="text"
                     value={item.newProductName ?? ''}
@@ -540,7 +546,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                   </Button>
                 </>
               )}
-              {!item.productId && !item.newProductName && (
+              {!item.productId && !item.newProductName && match && (
                 <button
                   type="button"
                   onClick={() => {
@@ -779,10 +785,10 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
           <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
             Assegna ogni riga a un prodotto esistente o creane uno nuovo.
           </p>
-          {isLoadingProducts && (
-            <div className="flex items-center gap-2 mb-4">
+          {matching && (
+            <div className="flex items-center gap-2 mb-4" role="status">
               <div className="animate-spin rounded-full h-4 w-4 border-2 border-primary-600 border-t-transparent" />
-              <span className="text-gray-700 dark:text-gray-300">Caricamento prodotti…</span>
+              <span className="text-gray-700 dark:text-gray-300">Ricerca dei prodotti corrispondenti…</span>
             </div>
           )}
           {matchedItems.map((item) => renderItemRow(item))}
