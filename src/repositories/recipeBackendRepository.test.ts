@@ -1,0 +1,138 @@
+// PR-12b: chiamate alle API di ricette, preparazioni ed etichette e messaggi d'errore.
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../api/client', () => ({ default: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }));
+
+import apiClient from '../api/client';
+import backendPreparation from '../test/fixtures/backendPreparation.json';
+import {
+  createPreparationBackend,
+  createRecipeBackend,
+  describeApiError,
+  getPreparationBackend,
+  getProductLabelBackend,
+  getRecipeBackend,
+  listPreparationsBackend,
+  listRecipesBackend,
+  toLocalDisplayDate,
+  updateProductLabelBackend,
+} from './recipeBackendRepository';
+
+const get = vi.mocked(apiClient.get);
+const post = vi.mocked(apiClient.post);
+const patch = vi.mocked(apiClient.patch);
+
+const recipeDetail = {
+  id: 7, name: 'Pane al latte', description: null, expected_yield: 5, yield_unit: 'kg', ingredient_count: 1,
+  archived_at: null, created_at: 'x', updated_at: 'x', preparation_count: 2,
+  ingredients: [{ id: 1, product_id: 11, product_name: 'Farina 00', quantity: 3, unit: 'kg', position: 0,
+    available_quantity: 7, product_unit: 'kg' }],
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+});
+
+describe('ricette', () => {
+  it('lista: tutte le pagine di /recipes, campi mappati', async () => {
+    const page = Array.from({ length: 100 }, (_, i) => ({ ...recipeDetail, id: i + 1 }));
+    get.mockResolvedValueOnce({ data: page } as never).mockResolvedValueOnce({ data: [recipeDetail] } as never);
+    const list = await listRecipesBackend();
+    expect(list).toHaveLength(101);
+    expect(list[100]).toEqual({ id: 7, name: 'Pane al latte', description: undefined, expectedYield: 5, yieldUnit: 'kg', ingredientCount: 1 });
+    expect(get).toHaveBeenNthCalledWith(2, '/recipes', { params: { skip: 100, limit: 100 } });
+  });
+
+  it('dettaglio: righe con prodotto e giacenza', async () => {
+    get.mockResolvedValue({ data: recipeDetail } as never);
+    const detail = await getRecipeBackend(7);
+    expect(get).toHaveBeenCalledWith('/recipes/7');
+    expect(detail.preparationCount).toBe(2);
+    expect(detail.ingredients[0]).toEqual({ id: 1, productId: 11, productName: 'Farina 00', quantity: 3, unit: 'kg',
+      availableQuantity: 7, productUnit: 'kg' });
+  });
+
+  it('creazione: corpo nel formato del backend, ingredienti come prodotti', async () => {
+    post.mockResolvedValue({ data: recipeDetail } as never);
+    await createRecipeBackend({ name: 'Pane al latte', expectedYield: 5, yieldUnit: 'kg',
+      ingredients: [{ productId: 11, quantity: 3, unit: 'kg' }] });
+    expect(post).toHaveBeenCalledWith('/recipes', {
+      name: 'Pane al latte', description: null, expected_yield: 5, yield_unit: 'kg',
+      ingredients: [{ product_id: 11, quantity: 3, unit: 'kg' }],
+    });
+  });
+});
+
+describe('preparazioni', () => {
+  it('creazione: nessun campo calcolato dal server nel corpo; etichetta pronta per il modale', async () => {
+    post.mockResolvedValue({ data: backendPreparation } as never);
+    const prep = await createPreparationBackend(7, {
+      producedQuantity: 5, producedUnit: 'kg', shelfLifePreset: '3_days', dateType: 'use_by', storageCondition: 'refrigerated',
+    });
+    expect(post).toHaveBeenCalledWith('/recipes/7/preparations', {
+      produced_quantity: 5, produced_unit: 'kg', shelf_life_preset: '3_days', date_type: 'use_by', storage_condition: 'refrigerated',
+    });
+    expect(prep.id).toBe(42);
+    expect(prep.label.lotCode).toBe('L20260310-01');
+    expect(prep.label.expiresAt).toBe('2026-03-13T12:00:00');
+    expect(prep.label.operatorName).toBe('operatore@example.it');
+  });
+
+  it('lista per ricetta e dettaglio', async () => {
+    get.mockResolvedValueOnce({ data: [backendPreparation] } as never);
+    const list = await listPreparationsBackend(7);
+    expect(get).toHaveBeenCalledWith('/preparations', { params: { recipe_id: 7, skip: 0, limit: 100 } });
+    expect(list[0].voidedAt).toBeNull();
+    get.mockResolvedValueOnce({ data: { ...backendPreparation, voided_at: '2026-03-11T08:00:00Z' } } as never);
+    expect((await getPreparationBackend(42)).voidedAt).toBe('2026-03-11T08:00:00Z');
+    expect(get).toHaveBeenLastCalledWith('/preparations/42');
+  });
+
+  it('date senza ora → mezzogiorno locale (giorno giusto in ogni fuso); le altre restano', () => {
+    expect(toLocalDisplayDate('2026-03-13')).toBe('2026-03-13T12:00:00');
+    expect(new Date(toLocalDisplayDate('2026-03-13')).getDate()).toBe(13);
+    expect(toLocalDisplayDate('2026-03-13T09:00:00.000Z')).toBe('2026-03-13T09:00:00.000Z');
+  });
+});
+
+describe('etichetta del prodotto', () => {
+  it('lettura e salvataggio di nome in etichetta e allergeni', async () => {
+    const product = { id: 11, name: 'Farina 00', label_name: null, allergens: ['cereals_containing_gluten'], may_contain: [] };
+    get.mockResolvedValue({ data: product } as never);
+    expect(await getProductLabelBackend(11)).toEqual({ id: 11, name: 'Farina 00', labelName: '',
+      allergens: ['cereals_containing_gluten'], mayContain: [] });
+    patch.mockResolvedValue({ data: { ...product, label_name: 'farina 00', allergens: ['eggs'] } } as never);
+    const saved = await updateProductLabelBackend(11, { labelName: '  ', allergens: ['eggs'], mayContain: ['nuts'] });
+    expect(patch).toHaveBeenCalledWith('/products/11', { label_name: null, allergens: ['eggs'], may_contain: ['nuts'] });
+    expect(saved.labelName).toBe('farina 00');
+  });
+});
+
+describe('describeApiError', () => {
+  const err = (status: number, detail?: unknown) => ({ response: { status, data: { detail } } });
+
+  it('401, 403 e 404', () => {
+    expect(describeApiError(err(401, 'Token mancante'), 'x')).toBe('Sessione scaduta: accedi di nuovo.');
+    expect(describeApiError(err(403, 'Permesso richiesto: canCreate'), 'x')).toBe('Non hai i permessi per questa operazione.');
+    expect(describeApiError(err(404, 'Ricetta non trovata'), 'x')).toBe('Ricetta non trovata');
+  });
+
+  it('409 con il messaggio del server (dettaglio strutturato)', () => {
+    expect(describeApiError(err(409, { code: 'recipe_name_exists', message: 'Esiste già una ricetta attiva chiamata "Pane".' }), 'x'))
+      .toBe('Esiste già una ricetta attiva chiamata "Pane".');
+    expect(describeApiError(err(409), 'x')).toBe('Operazione in conflitto con i dati esistenti.');
+  });
+
+  it('422: errori di validazione di FastAPI e dettaglio strutturato', () => {
+    expect(describeApiError(err(422, [{ msg: 'Value error, Lo stesso prodotto compare più volte tra gli ingredienti' }]), 'x'))
+      .toBe('Dati non validi: Lo stesso prodotto compare più volte tra gli ingredienti');
+    expect(describeApiError(err(422, { code: 'product_not_found', message: 'Prodotti inesistenti negli ingredienti' }), 'x'))
+      .toBe('Dati non validi: Prodotti inesistenti negli ingredienti');
+  });
+
+  it('500 e backend irraggiungibile', () => {
+    expect(describeApiError(err(500), 'Impossibile caricare le ricette')).toBe('Impossibile caricare le ricette (errore del server 500).');
+    expect(describeApiError(new Error('Network Error'), 'Impossibile caricare le ricette'))
+      .toBe('Impossibile caricare le ricette: backend non raggiungibile.');
+  });
+});

@@ -1,0 +1,74 @@
+{
+  "id": 42,
+  "recipe_id": 7,
+  "lot_code": "L20260310-01",
+  "produced_at": "2026-03-10",
+  "expires_at": "2026-03-13",
+  "produced_quantity": 5.0,
+  "produced_unit": "kg",
+  "operator_name": "operatore@example.it",
+  "plant_code": "IT 1234 CE",
+  "voided_at": null,
+  "void_reason": null,
+  "created_at": "2026-03-10T09:00:00+00:00",
+  "label": {
+    "id": "42",
+    "recipeId": "7",
+    "recipeNameSnapshot": "Pane al latte",
+    "foodNameSnapshot": "Pane al latte",
+    "producedAt": "2026-03-10",
+    "producedQuantity": 5.0,
+    "producedUnit": "kg",
+    "lotCode": "L20260310-01",
+    "shelfLifePreset": "3_days",
+    "dateType": "use_by",
+    "expiresAt": "2026-03-13",
+    "storageCondition": "refrigerated",
+    "operatorName": "operatore@example.it",
+    "plantCode": "IT 1234 CE",
+    "ingredientSnapshot": [
+      {
+        "itemId": "11",
+        "itemName": "Farina 00",
+        "labelName": "farina di grano tenero tipo 00",
+        "quantity": 3.0,
+        "unit": "kg",
+        "allergenTags": [
+          "cereals_containing_gluten"
+        ],
+        "mayContain": []
+      },
+      {
+        "itemId": "12",
+        "itemName": "Latte intero",
+        "labelName": "Latte intero",
+        "quantity": 1.5,
+        "unit": "l",
+        "allergenTags": [
+          "milk"
+        ],
+        "mayContain": [
+          "nuts"
+        ]
+      },
+      {
+        "itemId": "13",
+        "itemName": "Sale fino",
+        "labelName": "Sale fino",
+        "quantity": 0.05,
+        "unit": "kg",
+        "allergenTags": [],
+        "mayContain": []
+      }
+    ],
+    "allergenSnapshot": [
+      "cereals_containing_gluten",
+      "milk"
+    ],
+    "mayContainSnapshot": [
+      "nuts"
+    ],
+    "createdAt": "2026-03-10T09:00:00+00:00",
+    "updatedAt": "2026-03-10T09:00:00+00:00"
+  }
+}
