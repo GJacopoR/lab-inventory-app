@@ -17,7 +17,7 @@ import { Button } from './Button';
  * - Logout / Logout-all with server sync
  */
 export const AuthenticatedShell: React.FC = () => {
-  const { user, logout, logoutAll, isLoading: authLoading, isOffline } = useAuth();
+  const { user, logout, logoutAll, isLoading: authLoading, isOffline, connectionMessage, retryConnection } = useAuth();
   const capabilities = useCapabilities();
   const navigate = useNavigate();
   const location = useLocation();
@@ -262,9 +262,12 @@ export const AuthenticatedShell: React.FC = () => {
       {/* Main content */}
       <main className="flex-1 p-4 md:p-6 mt-16 overflow-y-auto">
         {isOffline && (
-          <div className="mb-4 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-200 text-sm flex items-center gap-2" role="alert">
+          <div className="mb-4 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-200 text-sm flex items-center gap-2" role="alert" data-testid="connection-banner">
             <span aria-hidden="true">⚠️</span>
-            <span>Server non raggiungibile. Alcune funzioni potrebbero non essere disponibili.</span>
+            <span className="flex-1">{connectionMessage ?? 'Server non raggiungibile.'} Alcune funzioni potrebbero non essere disponibili; la sessione resta attiva.</span>
+            <button type="button" onClick={() => retryConnection()} className="underline font-medium">
+              Riprova
+            </button>
           </div>
         )}
         <OfflineIndicator />
