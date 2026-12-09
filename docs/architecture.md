@@ -44,16 +44,25 @@ src/
 
 ## Label/Recipe/Flow
 
-1. **RecipeDetail**: View recipe, click "Prepara e stampa etichetta"
+1. **RecipeDetail**: View recipe (from `GET /api/v1/recipes/{id}`), click "Prepara e stampa etichetta"
 2. **Modal**: Enter quantity, shelf life, storage
-3. **Create**: Saves `RecipePreparation` to IndexedDB via `createRecipePreparation`
-4. **Redirect**: Navigate to `/labels?prep=<id>`
+3. **Create**: `POST /api/v1/recipes/{id}/preparations` (`recipeBackendRepository.createPreparationBackend`); the server computes lot code, expiry, operator, plant code and the label snapshot (PR-12b; before PR-12b the preparation was saved in IndexedDB)
+4. **Redirect**: Navigate to `/labels?prep=<id>` (backend preparation id)
 5. **Labels page**: Auto-opens preview modal, triggers `window.print()` after 500ms delay
 6. **Print**: User clicks "Stampa etichetta" or uses browser print
 
 Two preview paths:
 - Inline modal on RecipeDetail for past preparations
 - Auto-preview on Labels page when arriving via `?prep=` URL param
+
+Since PR-12b the Recipes, RecipeDetail and Labels pages read and write only through the backend
+(`src/repositories/recipeBackendRepository.ts`, no Dexie writes and no new cache): ingredients are
+warehouse products, label name and allergens are edited on the product (`ProductLabelModal`, `canEdit`).
+`LabelPreviewModal` is unchanged and receives the server snapshot as is; date-only values
+(`AAAA-MM-GG`) are passed as local noon so the printed day is the same in every time zone. A
+comparison test (`LabelPreviewModal.compare.test.tsx`) renders the label from the legacy local
+function and from the real backend serializer output and requires identical markup. No offline
+reprint: without the backend the Labels page shows an error.
 
 ## OCR Flow
 
@@ -125,8 +134,8 @@ The legacy tables keep the pre-backend local data for the migration page and the
 ## Backend: recipes, preparations and labels (PR-12a)
 
 Design: `docs/design/recipes-labels-backend.md` (option A, approved 2026-12-09). Since PR-12a the
-backend stores recipes, ingredient lines (warehouse products) and preparations; **the Recipes and
-Labels pages still use Dexie until PR-12b**.
+backend stores recipes, ingredient lines (warehouse products) and preparations; since PR-12b the
+Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
 
 - Migration 013: `products.label_name`, `products.allergens`, `products.may_contain` (codes of
   the 14 EU allergens, check constraint); tables `recipes` (archivable, active names unique

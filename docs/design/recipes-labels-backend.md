@@ -2,7 +2,9 @@
 
 Stato: **approvata dall'utente il 2026-12-09: opzione A con tutti i default di §7** (Q-R1…Q-R9).
 L'implementazione segue il piano di §6 (PR-12a, PR-12b, PR-12c), una PR alla volta: PR-12a
-(backend, migrazione 013, API) è in revisione; l'interfaccia passa al backend con PR-12b. La PR-12d (consumo FEFO) non è nel piano finché non viene decisa a parte (Q-R1).
+(backend, migrazione 013, API) è unita; PR-12b (interfaccia sul backend) è in revisione con un
+perimetro ridotto deciso dall'utente: nessuna modifica a `db.ts`, nessuna cache Dexie nuova e
+nessuna ristampa offline (la cache `cache_preparations` di §5 e Q-R5 è rimandata). La PR-12d (consumo FEFO) non è nel piano finché non viene decisa a parte (Q-R1).
 Riferimenti: audit [`docs/audit/product-audit.md`](../audit/product-audit.md), voce D06 (resto)
 e roadmap PR-12 (14F); decisione Q2 (PostgreSQL unica fonte di verità, Dexie cache in sola lettura).
 

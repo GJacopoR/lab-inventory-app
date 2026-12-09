@@ -1,84 +1,77 @@
 import { useEffect, useState, useCallback } from 'react';
-import { listRecipes, getRecipeWithIngredients, computeRecipeAvailability, prepareRecipe, createRecipePreparation, listPreparations, getPreparation } from '../repositories/recipeRepository';
-import { Recipe, RecipeIngredient, RecipePreparation, LabelDateType, ShelfLifePreset, StorageCondition } from '../domain/recipeTypes';
-import { AggregatedItem, listAggregatedItems } from '../repositories/inventoryRepository';
-import { db } from '../repositories/db';
+import {
+  RecipeDetailView,
+  RecipeSummary,
+  NewPreparationInput,
+  createPreparationBackend,
+  describeApiError,
+  getRecipeBackend,
+  listPreparationsBackend,
+  listRecipesBackend,
+} from '../repositories/recipeBackendRepository';
+import { RecipePreparation } from '../domain/recipeTypes';
 
-/** Hook for recipe list and detail handling */
+/** Lista delle ricette e dettaglio di una ricetta, dal backend (PR-12b). */
 export function useRecipes() {
-  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [detail, setDetail] = useState<{
-    recipe: Recipe;
-    ingredients: (RecipeIngredient & { itemName?: string })[];
-    availability: any[];
-  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<RecipeDetailView | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
 
   const loadRecipes = useCallback(async () => {
     setLoading(true);
-    const data = await listRecipes();
-    setRecipes(data);
-    setLoading(false);
+    setError(null);
+    try {
+      setRecipes(await listRecipesBackend());
+    } catch (err) {
+      setError(describeApiError(err, 'Impossibile caricare le ricette'));
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
     loadRecipes();
   }, [loadRecipes]);
 
-  const loadDetail = async (id: string) => {
-    const { recipe, ingredients } = await getRecipeWithIngredients(id);
-    const availability = await computeRecipeAvailability(id);
-    // Resolve item names for ingredients
-    const itemIds = ingredients.map(i => i.inventoryItemId);
-    const items = await db.inventoryItems.where('id').anyOf(itemIds).toArray();
-    const itemMap = new Map(items.map(item => [item.id, item.name]));
-    const ingredientsWithNames = ingredients.map(i => ({
-      ...i,
-      itemName: itemMap.get(i.inventoryItemId) || i.inventoryItemId,
-    }));
-    setDetail({ recipe, ingredients: ingredientsWithNames, availability });
-  };
+  const loadDetail = useCallback(async (id: number) => {
+    setDetailError(null);
+    try {
+      setDetail(await getRecipeBackend(id));
+    } catch (err) {
+      setDetail(null);
+      setDetailError(describeApiError(err, 'Impossibile caricare la ricetta'));
+    }
+  }, []);
 
-  const prepare = async (recipeId: string, batches: number) => {
-    await prepareRecipe({ recipeId, batches });
-    // reload detail to reflect new inventory state
-    await loadDetail(recipeId);
-  };
-
-  return { recipes, loading, loadDetail, detail, prepare, refresh: loadRecipes };
+  return { recipes, loading, error, loadDetail, detail, detailError, refresh: loadRecipes };
 }
 
-/** Hook for preparation management */
+/** Preparazioni di una ricetta (etichette), dal backend (PR-12b). */
 export function usePreparations() {
   const [preparations, setPreparations] = useState<RecipePreparation[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const loadPreparations = useCallback(async (recipeId?: string) => {
+  const loadPreparations = useCallback(async (recipeId?: number) => {
     setLoading(true);
-    const data = await listPreparations(recipeId);
-    setPreparations(data);
-    setLoading(false);
+    setError(null);
+    try {
+      setPreparations((await listPreparationsBackend(recipeId)).map((p) => p.label));
+    } catch (err) {
+      setError(describeApiError(err, 'Impossibile caricare le preparazioni'));
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const createPreparation = async (params: {
-    recipeId: string;
-    producedQuantity: number;
-    producedUnit: string;
-    netQuantityLabel?: string;
-    shelfLifePreset: ShelfLifePreset;
-    dateType: LabelDateType;
-    storageCondition: StorageCondition;
-    operatorName?: string;
-    plantCode?: string;
-  }) => {
-    const preparation = await createRecipePreparation(params);
-    setPreparations(prev => [preparation, ...prev]);
+  /** Crea la preparazione sul server; gli errori (409, 422, 401…) arrivano al chiamante. */
+  const createPreparation = async (recipeId: number, input: NewPreparationInput): Promise<RecipePreparation> => {
+    const preparation = (await createPreparationBackend(recipeId, input)).label;
+    setPreparations((prev) => [preparation, ...prev]);
     return preparation;
   };
 
-  const loadPreparation = async (id: string) => {
-    return getPreparation(id);
-  };
-
-  return { preparations, loading, loadPreparations, createPreparation, loadPreparation, refresh: loadPreparations };
+  return { preparations, loading, error, loadPreparations, createPreparation, refresh: loadPreparations };
 }

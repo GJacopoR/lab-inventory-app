@@ -8,13 +8,17 @@ import { NumberStepper } from '../components/ui/NumberStepper';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { RecipePreparation } from '../domain/recipeTypes';
 import { useCapabilities } from '../auth/AuthContext';
+import { ProductLabelModal } from '../components/ProductLabelModal';
+import { describeApiError } from '../repositories/recipeBackendRepository';
 
 /** Detailed view of a single recipe with availability and production */
 const RecipeDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { loadDetail, detail } = useRecipes();
-  const { preparations, loadPreparations, createPreparation } = usePreparations();
+  const { loadDetail, detail, detailError } = useRecipes();
+  const { preparations, loadPreparations, createPreparation, error: preparationsError } = usePreparations();
+  const [labelProductId, setLabelProductId] = useState<number | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showPrepModal, setShowPrepModal] = useState(false);
   const [prepQuantity, setPrepQuantity] = useState(0);
@@ -23,19 +27,19 @@ const RecipeDetail: React.FC = () => {
   const [storageCond, setStorageCond] = useState<'refrigerated' | 'dry_place'>('refrigerated');
   const [showLabelModal, setShowLabelModal] = useState(false);
   const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<RecipePreparation | null>(null);
-  const { canCreate } = useCapabilities();
+  const { canCreate, canEdit } = useCapabilities();
 
   // Set initial quantity when recipe loads
   useEffect(() => {
-    if (detail?.recipe && prepQuantity === 0) {
-      setPrepQuantity(detail.recipe.expectedYield);
+    if (detail && prepQuantity === 0) {
+      setPrepQuantity(detail.expectedYield);
     }
-  }, [detail?.recipe, prepQuantity]);
+  }, [detail, prepQuantity]);
 
   useEffect(() => {
     if (id) {
-      loadDetail(id);
-      loadPreparations(id);
+      loadDetail(Number(id));
+      loadPreparations(Number(id));
     }
   }, [id, loadDetail, loadPreparations]);
 
@@ -44,20 +48,22 @@ const RecipeDetail: React.FC = () => {
     e.preventDefault();
     setError(null);
     if (!detail) return;
+    setSubmitting(true);
     try {
-      const prep = await createPreparation({
-        recipeId: detail.recipe.id,
-        producedQuantity: prepQuantity || detail.recipe.expectedYield,
-        producedUnit: detail.recipe.yieldUnit,
+      // Scadenza, codice lotto, operatore, stabilimento e snapshot li calcola il server.
+      const prep = await createPreparation(detail.id, {
+        producedQuantity: prepQuantity || detail.expectedYield,
+        producedUnit: detail.yieldUnit,
         shelfLifePreset: shelfLife,
         dateType: dateType,
         storageCondition: storageCond,
       });
       // Navigate to Labels page with preparation ID for preview
       navigate(`/labels?prep=${prep.id}`);
-      loadPreparations(id!);
     } catch (err: any) {
-      setError(err.message || 'Errore nella creazione preparazione');
+      setError(describeApiError(err, 'Errore nella creazione della preparazione'));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -80,6 +86,19 @@ const RecipeDetail: React.FC = () => {
     }
   };
 
+  if (detailError) {
+    return (
+      <AnimatedPage>
+        <div className="space-y-4 p-4">
+          <div role="alert" data-testid="recipe-error" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
+            {detailError}
+          </div>
+          <Button type="button" variant="secondary" onClick={() => navigate('/recipes')}>Torna alle ricette</Button>
+        </div>
+      </AnimatedPage>
+    );
+  }
+
   if (!detail) {
     return (
       <AnimatedPage>
@@ -90,7 +109,15 @@ const RecipeDetail: React.FC = () => {
     );
   }
 
-  const { recipe, ingredients, availability } = detail;
+  const recipe = detail;
+  const { ingredients } = detail;
+  // Giacenza del prodotto (solo informativa): confrontabile solo se l'unità coincide.
+  const availabilityText = (ing: (typeof ingredients)[number]) =>
+    ing.availableQuantity === null ? '—' : `${ing.availableQuantity} ${ing.productUnit ?? ''}`.trim();
+  const sufficiency = (ing: (typeof ingredients)[number]) =>
+    ing.availableQuantity === null || ing.productUnit !== ing.unit
+      ? null
+      : ing.availableQuantity >= ing.quantity;
 
   return (
     <AnimatedPage>
@@ -112,19 +139,24 @@ const RecipeDetail: React.FC = () => {
           {/* Mobile card view */}
           <div className="block md:hidden space-y-3 mt-2">
             {ingredients.map((ing) => {
-              const avail = availability.find((a) => a.ingredient.id === ing.id);
+              const ok = sufficiency(ing);
               return (
                 <div key={ing.id} className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4">
-                  <div className="font-medium text-gray-900 dark:text-white">{ing.itemName || ing.inventoryItemId}</div>
+                  <div className="font-medium text-gray-900 dark:text-white">{ing.productName}</div>
                   <div className="text-sm text-gray-600 dark:text-gray-300 mt-1">
                     Quantità richiesta: {ing.quantity} {ing.unit}
                   </div>
                   <div className="text-sm text-gray-600 dark:text-gray-300">
-                    Disponibilità: {avail?.totalAvailable ?? 0}
+                    Disponibilità: {availabilityText(ing)}
                   </div>
                   <div className="text-sm text-gray-600 dark:text-gray-300">
-                    {avail?.sufficient ? 'Sufficiente ✓' : 'Insufficiente ✗'}
+                    {ok === null ? 'Unità diversa: confronto non disponibile' : ok ? 'Sufficiente ✓' : 'Insufficiente ✗'}
                   </div>
+                  {canEdit && (
+                    <Button type="button" variant="secondary" className="mt-2 text-xs py-1 px-2" onClick={() => setLabelProductId(ing.productId)}>
+                      Allergeni
+                    </Button>
+                  )}
                 </div>
               );
             })}
@@ -138,18 +170,28 @@ const RecipeDetail: React.FC = () => {
                 <th className="p-2 text-left text-gray-900 dark:text-white">Unità</th>
                 <th className="p-2 text-left text-gray-900 dark:text-white">Disponibilità</th>
                 <th className="p-2 text-left text-gray-900 dark:text-white">Sufficiente</th>
+                {canEdit && <th className="p-2 text-left text-gray-900 dark:text-white">Etichetta</th>}
               </tr>
             </thead>
             <tbody>
               {ingredients.map((ing) => {
-                const avail = availability.find((a) => a.ingredient.id === ing.id);
+                const ok = sufficiency(ing);
                 return (
                   <tr key={ing.id} className="border-t border-gray-200 dark:border-brand-700">
-                    <td className="p-2 text-gray-900 dark:text-white">{ing.itemName || ing.inventoryItemId}</td>
+                    <td className="p-2 text-gray-900 dark:text-white">{ing.productName}</td>
                     <td className="p-2 text-right text-gray-600 dark:text-gray-300">{ing.quantity}</td>
                     <td className="p-2 text-gray-600 dark:text-gray-300">{ing.unit}</td>
-                    <td className="p-2 text-gray-600 dark:text-gray-300">{avail?.totalAvailable ?? 0}</td>
-                    <td className="p-2 text-gray-600 dark:text-gray-300">{avail?.sufficient ? '✓' : '✗'}</td>
+                    <td className="p-2 text-gray-600 dark:text-gray-300">{availabilityText(ing)}</td>
+                    <td className="p-2 text-gray-600 dark:text-gray-300" title={ok === null ? 'Unità diversa: confronto non disponibile' : undefined}>
+                      {ok === null ? '—' : ok ? '✓' : '✗'}
+                    </td>
+                    {canEdit && (
+                      <td className="p-2">
+                        <Button type="button" variant="secondary" className="text-xs py-1 px-2" onClick={() => setLabelProductId(ing.productId)}>
+                          Allergeni
+                        </Button>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -168,6 +210,10 @@ const RecipeDetail: React.FC = () => {
           </Button>
           {error && <p className="text-red-600 dark:text-red-400 mt-2">{error}</p>}
         </section>
+        )}
+
+        {preparationsError && (
+          <p role="alert" className="text-red-600 dark:text-red-400 mt-4">{preparationsError}</p>
         )}
 
         {/* Preparations history */}
@@ -243,7 +289,7 @@ const RecipeDetail: React.FC = () => {
                   <option value="refrigerated">Refrigerato</option>
                   <option value="dry_place">Luogo aspro e secco</option>
                 </select>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Produttore: Produttore • Stabilimento: IT 0000</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Operatore (utente collegato), stabilimento, scadenza e codice lotto sono impostati dal server.</p>
               </div>
             </div>
 
@@ -253,12 +299,23 @@ const RecipeDetail: React.FC = () => {
               <Button type="button" variant="secondary" onClick={() => setShowPrepModal(false)}>
                 Annulla
               </Button>
-              <Button type="submit" variant="primary">
-                Prepara etichetta
+              <Button type="submit" variant="primary" disabled={submitting}>
+                {submitting ? 'Creazione…' : 'Prepara etichetta'}
               </Button>
             </div>
           </form>
         </Modal>
+
+        {labelProductId !== null && (
+          <ProductLabelModal
+            productId={labelProductId}
+            onClose={() => setLabelProductId(null)}
+            onSaved={() => {
+              setLabelProductId(null);
+              loadDetail(recipe.id);
+            }}
+          />
+        )}
 
         {/* Shared Label Preview Modal for past preparations */}
         <LabelPreviewModal
