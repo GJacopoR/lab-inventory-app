@@ -1,0 +1,492 @@
+"""Ricette, preparazioni ed etichette (PR-12a, docs/design/recipes-labels-backend.md).
+
+Le ricette usano i prodotti del magazzino come ingredienti. Una preparazione salva lo snapshot
+immutabile dell'etichetta (forma di RecipePreparation del frontend) con un codice lotto generato
+dal server, univoco per installazione. Le preparazioni non scaricano il magazzino (Q-R1).
+Ricette con preparazioni si archiviano invece di cancellarsi; le preparazioni si annullano.
+"""
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, Iterable, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import case, delete, func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.auth.dependencies import require_capability
+from app.config import settings
+from app.database import get_db
+from app.models import (
+    ALLERGEN_CODES,
+    CapabilityEnum,
+    Movement,
+    Product,
+    Recipe,
+    RecipeIngredient,
+    RecipePreparation,
+    User,
+)
+from app.schemas.recipe import (
+    PreparationIn,
+    PreparationOut,
+    PreparationVoidIn,
+    RecipeIn,
+    RecipeIngredientOut,
+    RecipeListItem,
+    RecipeOut,
+)
+
+router = APIRouter(prefix="/recipes", tags=["recipes"])
+preparations_router = APIRouter(prefix="/preparations", tags=["preparations"])
+
+# Tentativi massimi per trovare un codice lotto libero (collisioni solo con codici importati).
+MAX_LOT_CODE_ATTEMPTS = 1000
+
+
+def conflict(code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": code, "message": message})
+
+
+def not_found(what: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{what} non trovata")
+
+
+# --- Funzioni di supporto -----------------------------------------------------------------------
+async def _stock_by_product(db: AsyncSession, product_ids: Iterable[int]) -> Dict[int, float]:
+    """Giacenza (IN - OUT del ledger) per prodotto, nella sua unità."""
+    ids = list(set(product_ids))
+    if not ids:
+        return {}
+    signed = case((Movement.type == "IN", Movement.quantity), else_=-Movement.quantity)
+    rows = await db.execute(
+        select(Movement.product_id, func.coalesce(func.sum(signed), 0.0))
+        .where(Movement.product_id.in_(ids))
+        .group_by(Movement.product_id)
+    )
+    stock = {pid: 0.0 for pid in ids}
+    stock.update({pid: round(float(q), 3) for pid, q in rows.all()})
+    return stock
+
+
+async def _load_recipe(db: AsyncSession, recipe_id: int, for_update: bool = False) -> Recipe:
+    stmt = (
+        select(Recipe)
+        .where(Recipe.id == recipe_id)
+        .options(selectinload(Recipe.ingredients).selectinload(RecipeIngredient.product))
+    )
+    if for_update:
+        stmt = stmt.with_for_update(of=Recipe)
+    recipe = (await db.execute(stmt)).scalar_one_or_none()
+    if recipe is None:
+        raise not_found("Ricetta")
+    return recipe
+
+
+async def _check_products(db: AsyncSession, product_ids: List[int]) -> None:
+    if not product_ids:
+        return
+    found = set((await db.execute(select(Product.id).where(Product.id.in_(product_ids)))).scalars().all())
+    missing = sorted(set(product_ids) - found)
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "product_not_found", "message": "Prodotti inesistenti negli ingredienti", "product_ids": missing},
+        )
+
+
+async def _check_name_free(db: AsyncSession, name: str, exclude_id: Optional[int] = None) -> None:
+    stmt = select(Recipe.id).where(func.lower(Recipe.name) == name.lower(), Recipe.archived_at.is_(None))
+    if exclude_id is not None:
+        stmt = stmt.where(Recipe.id != exclude_id)
+    if (await db.execute(stmt.limit(1))).first():
+        raise conflict("recipe_name_exists", f"Esiste già una ricetta attiva chiamata \"{name}\".")
+
+
+def _replace_ingredients(recipe: Recipe, data: RecipeIn) -> None:
+    recipe.ingredients.clear()
+    for position, ing in enumerate(data.ingredients):
+        recipe.ingredients.append(
+            RecipeIngredient(product_id=ing.product_id, quantity=ing.quantity, unit=ing.unit, position=position)
+        )
+
+
+async def _recipe_out(db: AsyncSession, recipe: Recipe) -> RecipeOut:
+    stock = await _stock_by_product(db, [i.product_id for i in recipe.ingredients])
+    prep_count = (
+        await db.execute(select(func.count(RecipePreparation.id)).where(RecipePreparation.recipe_id == recipe.id))
+    ).scalar_one()
+    return RecipeOut(
+        id=recipe.id,
+        name=recipe.name,
+        description=recipe.description,
+        expected_yield=recipe.expected_yield,
+        yield_unit=recipe.yield_unit,
+        ingredient_count=len(recipe.ingredients),
+        archived_at=recipe.archived_at,
+        created_at=recipe.created_at,
+        updated_at=recipe.updated_at,
+        preparation_count=prep_count,
+        ingredients=[
+            RecipeIngredientOut(
+                id=i.id,
+                product_id=i.product_id,
+                product_name=i.product.name,
+                quantity=i.quantity,
+                unit=i.unit,
+                position=i.position,
+                available_quantity=stock.get(i.product_id),
+                product_unit=i.product.default_unit,
+            )
+            for i in recipe.ingredients
+        ],
+    )
+
+
+def expiry_date(produced_at: date, preset: str) -> date:
+    """Scadenza dal preset, come nel frontend: +3 giorni, +7 giorni o +2 anni (29/2 → 28/2)."""
+    if preset == "3_days":
+        return produced_at + timedelta(days=3)
+    if preset == "7_days":
+        return produced_at + timedelta(days=7)
+    try:
+        return produced_at.replace(year=produced_at.year + 2)
+    except ValueError:
+        return produced_at.replace(year=produced_at.year + 2, day=28)
+
+
+async def next_lot_code(db: AsyncSession, day: date) -> str:
+    """Codice lotto <prefisso>AAAAMMGG-NN, numerazione giornaliera per installazione (Q-R4).
+
+    L'upsert sul contatore blocca la riga del giorno fino alla fine della transazione: due
+    preparazioni contemporanee ottengono numeri diversi. I codici già presenti (es. importati
+    dai browser in PR-12c) vengono saltati.
+    """
+    prefix = settings.lot_code_prefix
+    for _ in range(MAX_LOT_CODE_ATTEMPTS):
+        value = (
+            await db.execute(
+                text(
+                    "INSERT INTO lot_code_counters (day, last_value) VALUES (:day, 1) "
+                    "ON CONFLICT (day) DO UPDATE SET last_value = lot_code_counters.last_value + 1 "
+                    "RETURNING last_value"
+                ),
+                {"day": day},
+            )
+        ).scalar_one()
+        code = f"{prefix}{day:%Y%m%d}-{value:02d}"
+        taken = await db.execute(select(RecipePreparation.id).where(RecipePreparation.lot_code == code).limit(1))
+        if not taken.first():
+            return code
+    raise conflict("lot_code_exhausted", "Nessun codice lotto libero per questa data.")
+
+
+def _ordered(codes: Iterable[str]) -> List[str]:
+    present = set(codes)
+    return [c for c in ALLERGEN_CODES if c in present]
+
+
+def build_label_snapshot(
+    prep: RecipePreparation, recipe: Recipe, nutrition: Optional[Dict[str, float]], now: datetime
+) -> dict:
+    """Dati dell'etichetta nella forma di RecipePreparation (src/domain/recipeTypes.ts)."""
+    ingredients = sorted(
+        (
+            {
+                "itemId": str(i.product_id),
+                "itemName": i.product.name,
+                "labelName": i.product.label_name or i.product.name,
+                "quantity": i.quantity,
+                "unit": i.unit,
+                "allergenTags": _ordered(i.product.allergens or []),
+                "mayContain": _ordered(i.product.may_contain or []),
+            }
+            for i in recipe.ingredients
+        ),
+        key=lambda x: -x["quantity"],
+    )
+    allergens = _ordered(tag for ing in ingredients for tag in ing["allergenTags"])
+    may_contain = [c for c in _ordered(tag for ing in ingredients for tag in ing["mayContain"]) if c not in allergens]
+    snapshot = {
+        "id": str(prep.id),
+        "recipeId": str(recipe.id),
+        "recipeNameSnapshot": recipe.name,
+        "foodNameSnapshot": recipe.name,
+        "producedAt": prep.produced_at.isoformat(),
+        "producedQuantity": prep.produced_quantity,
+        "producedUnit": prep.produced_unit,
+        "lotCode": prep.lot_code,
+        "shelfLifePreset": prep.shelf_life_preset,
+        "dateType": prep.date_type,
+        "expiresAt": prep.expires_at.isoformat(),
+        "storageCondition": prep.storage_condition,
+        "operatorName": prep.operator_name,
+        "plantCode": prep.plant_code,
+        "ingredientSnapshot": ingredients,
+        "allergenSnapshot": allergens,
+        "mayContainSnapshot": may_contain,
+        "createdAt": now.isoformat(),
+        "updatedAt": now.isoformat(),
+    }
+    if prep.net_quantity_label:
+        snapshot["netQuantityLabel"] = prep.net_quantity_label
+    if nutrition:
+        snapshot["nutritionSnapshot"] = nutrition
+    return snapshot
+
+
+def _preparation_out(prep: RecipePreparation) -> PreparationOut:
+    return PreparationOut(
+        id=prep.id,
+        recipe_id=prep.recipe_id,
+        lot_code=prep.lot_code,
+        produced_at=prep.produced_at,
+        expires_at=prep.expires_at,
+        produced_quantity=prep.produced_quantity,
+        produced_unit=prep.produced_unit,
+        operator_name=prep.operator_name,
+        plant_code=prep.plant_code,
+        voided_at=prep.voided_at,
+        void_reason=prep.void_reason,
+        created_at=prep.created_at,
+        label=prep.snapshot,
+    )
+
+
+# --- Ricette ------------------------------------------------------------------------------------
+@router.get("", response_model=List[RecipeListItem])
+async def list_recipes(
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_READ)),
+    db: AsyncSession = Depends(get_db),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    search: Optional[str] = Query(None, max_length=200),
+    include_archived: bool = Query(False),
+) -> List[RecipeListItem]:
+    count = (
+        select(func.count(RecipeIngredient.id))
+        .where(RecipeIngredient.recipe_id == Recipe.id)
+        .correlate(Recipe)
+        .scalar_subquery()
+    )
+    stmt = select(Recipe, count.label("n"))
+    if not include_archived:
+        stmt = stmt.where(Recipe.archived_at.is_(None))
+    if search:
+        stmt = stmt.where(Recipe.name.ilike(f"%{search}%"))
+    rows = (await db.execute(stmt.order_by(Recipe.id).offset(skip).limit(limit))).all()
+    return [
+        RecipeListItem(
+            id=r.id,
+            name=r.name,
+            description=r.description,
+            expected_yield=r.expected_yield,
+            yield_unit=r.yield_unit,
+            ingredient_count=n,
+            archived_at=r.archived_at,
+            created_at=r.created_at,
+            updated_at=r.updated_at,
+        )
+        for r, n in rows
+    ]
+
+
+@router.get("/{recipe_id}", response_model=RecipeOut)
+async def get_recipe(
+    recipe_id: int,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_READ)),
+    db: AsyncSession = Depends(get_db),
+) -> RecipeOut:
+    return await _recipe_out(db, await _load_recipe(db, recipe_id))
+
+
+@router.post("", response_model=RecipeOut, status_code=status.HTTP_201_CREATED)
+async def create_recipe(
+    data: RecipeIn,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> RecipeOut:
+    await _check_products(db, [i.product_id for i in data.ingredients])
+    await _check_name_free(db, data.name)
+    recipe = Recipe(
+        name=data.name,
+        description=data.description,
+        expected_yield=data.expected_yield,
+        yield_unit=data.yield_unit,
+        created_by=current_user.id,
+        ingredients=[],
+    )
+    _replace_ingredients(recipe, data)
+    db.add(recipe)
+    await db.commit()
+    return await _recipe_out(db, await _load_recipe(db, recipe.id))
+
+
+@router.put("/{recipe_id}", response_model=RecipeOut)
+async def update_recipe(
+    recipe_id: int,
+    data: RecipeIn,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_EDIT)),
+    db: AsyncSession = Depends(get_db),
+) -> RecipeOut:
+    """Sostituisce campi e righe della ricetta in una transazione. Le preparazioni già
+    create non cambiano: hanno il loro snapshot."""
+    recipe = await _load_recipe(db, recipe_id, for_update=True)
+    if recipe.archived_at is not None:
+        raise conflict("recipe_archived", "La ricetta è archiviata: ripristinala prima di modificarla.")
+    await _check_products(db, [i.product_id for i in data.ingredients])
+    await _check_name_free(db, data.name, exclude_id=recipe_id)
+    recipe.name = data.name
+    recipe.description = data.description
+    recipe.expected_yield = data.expected_yield
+    recipe.yield_unit = data.yield_unit
+    recipe.updated_at = datetime.now(timezone.utc)
+    # Prima si cancellano le righe vecchie, poi si inseriscono le nuove: nel flush SQLAlchemy
+    # farebbe gli INSERT prima dei DELETE e reinserire lo stesso prodotto violerebbe
+    # uq_recipe_ingredients_recipe_product.
+    await db.execute(delete(RecipeIngredient).where(RecipeIngredient.recipe_id == recipe_id))
+    for position, ing in enumerate(data.ingredients):
+        db.add(RecipeIngredient(recipe_id=recipe_id, product_id=ing.product_id, quantity=ing.quantity,
+                                unit=ing.unit, position=position))
+    await db.commit()
+    db.expire_all()
+    return await _recipe_out(db, await _load_recipe(db, recipe_id))
+
+
+@router.post("/{recipe_id}/archive", response_model=RecipeOut)
+async def archive_recipe(
+    recipe_id: int,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_DELETE)),
+    db: AsyncSession = Depends(get_db),
+) -> RecipeOut:
+    recipe = await _load_recipe(db, recipe_id, for_update=True)
+    if recipe.archived_at is None:
+        recipe.archived_at = datetime.now(timezone.utc)
+        await db.commit()
+    return await _recipe_out(db, await _load_recipe(db, recipe_id))
+
+
+@router.post("/{recipe_id}/restore", response_model=RecipeOut)
+async def restore_recipe(
+    recipe_id: int,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_DELETE)),
+    db: AsyncSession = Depends(get_db),
+) -> RecipeOut:
+    recipe = await _load_recipe(db, recipe_id, for_update=True)
+    if recipe.archived_at is not None:
+        await _check_name_free(db, recipe.name, exclude_id=recipe_id)
+        recipe.archived_at = None
+        await db.commit()
+    return await _recipe_out(db, await _load_recipe(db, recipe_id))
+
+
+@router.delete("/{recipe_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_recipe(
+    recipe_id: int,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_DELETE)),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    recipe = await _load_recipe(db, recipe_id, for_update=True)
+    has_preps = (
+        await db.execute(select(RecipePreparation.id).where(RecipePreparation.recipe_id == recipe_id).limit(1))
+    ).first()
+    if has_preps:
+        raise conflict(
+            "recipe_has_preparations",
+            "La ricetta ha preparazioni (etichette stampate): si può solo archiviare.",
+        )
+    await db.delete(recipe)
+    await db.commit()
+
+
+@router.post("/{recipe_id}/preparations", response_model=PreparationOut, status_code=status.HTTP_201_CREATED)
+async def create_preparation(
+    recipe_id: int,
+    data: PreparationIn,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> PreparationOut:
+    """Crea una preparazione: scadenza, codice lotto, operatore (utente autenticato),
+    stabilimento (LABEL_PLANT_CODE) e snapshot dell'etichetta sono calcolati dal server."""
+    recipe = await _load_recipe(db, recipe_id)
+    if recipe.archived_at is not None:
+        raise conflict("recipe_archived", "La ricetta è archiviata: non si possono creare preparazioni.")
+    now = datetime.now(timezone.utc)
+    produced_at = data.produced_at or now.date()
+    prep = RecipePreparation(
+        recipe_id=recipe.id,
+        lot_code=await next_lot_code(db, produced_at),
+        produced_at=produced_at,
+        produced_quantity=data.produced_quantity,
+        produced_unit=data.produced_unit or recipe.yield_unit,
+        net_quantity_label=data.net_quantity_label,
+        shelf_life_preset=data.shelf_life_preset,
+        date_type=data.date_type,
+        storage_condition=data.storage_condition,
+        expires_at=expiry_date(produced_at, data.shelf_life_preset),
+        operator_user_id=current_user.id,
+        operator_name=current_user.username,
+        plant_code=settings.label_plant_code,
+        snapshot={},
+        created_at=now,
+    )
+    db.add(prep)
+    await db.flush()
+    prep.snapshot = build_label_snapshot(prep, recipe, data.nutrition, now)
+    await db.commit()
+    await db.refresh(prep)
+    return _preparation_out(prep)
+
+
+# --- Preparazioni (archivio e ristampa delle etichette) -----------------------------------------
+@preparations_router.get("", response_model=List[PreparationOut])
+async def list_preparations(
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_READ)),
+    db: AsyncSession = Depends(get_db),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    recipe_id: Optional[int] = Query(None),
+    include_voided: bool = Query(True),
+) -> List[PreparationOut]:
+    """Dalla più recente (id decrescente, ordine stabile per la paginazione)."""
+    stmt = select(RecipePreparation)
+    if recipe_id is not None:
+        stmt = stmt.where(RecipePreparation.recipe_id == recipe_id)
+    if not include_voided:
+        stmt = stmt.where(RecipePreparation.voided_at.is_(None))
+    rows = (await db.execute(stmt.order_by(RecipePreparation.id.desc()).offset(skip).limit(limit))).scalars().all()
+    return [_preparation_out(p) for p in rows]
+
+
+@preparations_router.get("/{preparation_id}", response_model=PreparationOut)
+async def get_preparation(
+    preparation_id: int,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_READ)),
+    db: AsyncSession = Depends(get_db),
+) -> PreparationOut:
+    prep = await db.get(RecipePreparation, preparation_id)
+    if prep is None:
+        raise not_found("Preparazione")
+    return _preparation_out(prep)
+
+
+@preparations_router.post("/{preparation_id}/void", response_model=PreparationOut)
+async def void_preparation(
+    preparation_id: int,
+    data: PreparationVoidIn,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_DELETE)),
+    db: AsyncSession = Depends(get_db),
+) -> PreparationOut:
+    """Annulla una preparazione (Q-R7): resta consultabile, con data, motivo e autore."""
+    prep = (
+        await db.execute(select(RecipePreparation).where(RecipePreparation.id == preparation_id).with_for_update())
+    ).scalar_one_or_none()
+    if prep is None:
+        raise not_found("Preparazione")
+    if prep.voided_at is not None:
+        raise conflict("preparation_voided", "La preparazione è già annullata.")
+    prep.voided_at = datetime.now(timezone.utc)
+    prep.void_reason = data.reason.strip()
+    prep.voided_by = current_user.id
+    await db.commit()
+    await db.refresh(prep)
+    return _preparation_out(prep)

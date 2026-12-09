@@ -52,6 +52,9 @@ services:
       # dall'ambiente, quindi la forma "a,b,c" fa fallire l'avvio.
       TRUSTED_HOSTS: '["${LAN_SERVER_NAME:?impostare LAN_SERVER_NAME in lan.conf}","localhost","127.0.0.1","backend"]'
       CORS_ORIGINS: '["${LAN_PUBLIC_ORIGIN:?impostare LAN_PUBLIC_ORIGIN in lan.conf}"]'
+      # Etichette delle preparazioni (PR-12a): codice stabilimento e prefisso dei codici lotto.
+      LABEL_PLANT_CODE: ${LAN_LABEL_PLANT_CODE:-}
+      LOT_CODE_PREFIX: ${LAN_LOT_CODE_PREFIX:-L}
     depends_on:
       db:
         condition: service_healthy

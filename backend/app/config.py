@@ -43,6 +43,17 @@ class Settings(BaseSettings):
     login_failure_window_seconds: int = Field(
         default=900, description="Finestra dei login falliti, in secondi"
     )
+    # Etichette delle preparazioni (PR-12a, Q-R4/Q-R8): impostazioni dell'installazione.
+    label_plant_code: str = Field(
+        default="", max_length=50, description="Codice dello stabilimento stampato in etichetta"
+    )
+    lot_code_prefix: str = Field(
+        default="L",
+        max_length=10,
+        pattern=r"^[A-Za-z0-9-]*$",
+        description="Prefisso dei codici lotto delle preparazioni (<prefisso>AAAAMMGG-NN)",
+    )
+
     # Tolleranza per refresh concorrenti da più schede (PR-11, audit D28): un refresh token
     # appena ruotato, ripresentato entro questi secondi, non attiva la revoca di tutte le sessioni.
     refresh_reuse_grace_seconds: int = Field(
