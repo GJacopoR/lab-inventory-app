@@ -3,6 +3,8 @@ import { Button } from '../components/ui/Button';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { useAuth } from '../auth/AuthContext';
 import { runMigration, getLastMigrationReport, clearMigrationReport, type MigrationReport } from '../repositories/migrationRepository';
+import { importLocalRecipes, type RecipeImportReport } from '../repositories/recipeImportRepository';
+import { describeApiError } from '../repositories/recipeBackendRepository';
 
 /**
  * MigrationPage – admin-only page to migrate Dexie (IndexedDB) suppliers
@@ -153,6 +155,8 @@ const MigrationPage: React.FC = () => {
                 Nessun report disponibile. Esegui la migrazione per generarne uno.
               </p>
             )}
+
+            <RecipeImportSection />
           </>
         ) : (
           <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-6">
@@ -169,6 +173,82 @@ const MigrationPage: React.FC = () => {
     </AnimatedPage>
   );
 };
+
+/**
+ * Import una tantum di ricette e preparazioni salvate in questo browser (PR-12c).
+ * Idempotente: si può ripetere su ogni dispositivo senza creare duplicati.
+ */
+function RecipeImportSection() {
+  const [running, setRunning] = useState(false);
+  const [report, setReport] = useState<RecipeImportReport | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  const handleImport = async () => {
+    setRunning(true);
+    setImportError(null);
+    setReport(null);
+    try {
+      setReport(await importLocalRecipes());
+    } catch (err) {
+      setImportError(describeApiError(err, "Errore durante l'import di ricette e preparazioni"));
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <section className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-6" data-testid="recipe-import">
+      <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">Ricette ed etichette</h2>
+      <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+        Copia nel backend le ricette e le preparazioni (etichette) salvate in questo browser. Gli
+        ingredienti si abbinano ai prodotti del magazzino per nome esatto: conviene eseguire prima la
+        migrazione dei prodotti qui sopra. Le etichette restano come sono state stampate. Operazione
+        idempotente, da ripetere su ogni dispositivo che ha ricette locali; i dati locali non vengono
+        modificati.
+      </p>
+      <Button variant="primary" onClick={handleImport} disabled={running} className="w-auto">
+        {running ? 'Import in corso…' : 'Importa ricette ed etichette'}
+      </Button>
+      {importError && <p role="alert" className="text-red-600 dark:text-red-400 mt-3">{importError}</p>}
+      {report && (
+        <div className="mt-4 space-y-4" data-testid="recipe-import-report">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatTile label="Ricette locali" value={report.localRecipes} />
+            <StatTile label="Ricette importate" value={report.recipesCreated} className="text-green-700 dark:text-green-400" />
+            <StatTile label="Ricette già importate" value={report.recipesExisting} className="text-blue-700 dark:text-blue-400" />
+            <StatTile label="Ingredienti non abbinati" value={report.ingredientsUnmatched.length} className="text-amber-700 dark:text-amber-400" />
+            <StatTile label="Preparazioni locali" value={report.localPreparations} />
+            <StatTile label="Preparazioni importate" value={report.preparationsCreated} className="text-green-700 dark:text-green-400" />
+            <StatTile label="Preparazioni già importate" value={report.preparationsExisting} className="text-blue-700 dark:text-blue-400" />
+            <StatTile label="Scartate" value={report.skipped.length + report.preparationsWithoutRecipe.length} className="text-red-700 dark:text-red-400" />
+          </div>
+          <ImportList title="Ingredienti non abbinati (riga non importata)"
+            items={report.ingredientsUnmatched.map((u) => `${u.recipe}: «${u.productName}» – ${u.reason}`)} />
+          <ImportList title="Ricette rinominate (nome già usato)"
+            items={report.recipesRenamed.map((r) => `«${r.from}» → «${r.to}»`)} />
+          <ImportList title="Codici lotto rinominati (già presenti nel backend)"
+            items={report.lotCodesRenamed.map((l) => `${l.from} → ${l.to}`)} />
+          <ImportList title="Preparazioni senza ricetta locale"
+            items={report.preparationsWithoutRecipe} />
+          <ImportList title="Elementi locali scartati"
+            items={report.skipped.map((x) => `${x.kind} ${x.name}: ${x.reason}`)} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ImportList({ title, items }: { title: string; items: string[] }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
+      <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-300 mb-2">{title}</h3>
+      <ul className="text-sm text-amber-700 dark:text-amber-200 space-y-1 list-disc list-inside">
+        {items.map((text, i) => <li key={i}>{text}</li>)}
+      </ul>
+    </div>
+  );
+}
 
 function StatTile({ label, value, className }: { label: string; value: number; className?: string }) {
   return (
