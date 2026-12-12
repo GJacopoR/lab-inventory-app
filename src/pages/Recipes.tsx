@@ -1,12 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useRecipes } from '../hooks/useRecipes';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { NumberStepper } from '../components/ui/NumberStepper';
-import { listProductsFromBackend } from '../repositories/productRepository';
+import { ProductSearchSelect } from '../components/ui/ProductSearchSelect';
 import { createRecipeBackend, describeApiError } from '../repositories/recipeBackendRepository';
-import type { ProductListItem } from '../models';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
 
@@ -101,25 +100,14 @@ function CreateRecipeModal({
   const [name, setName] = useState('');
   const [expectedYield, setExpectedYield] = useState(0);
   const [yieldUnit, setYieldUnit] = useState('');
-  const [ingredients, setIngredients] = useState<Array<{ productId: string; quantity: number; unit: string }>>([]);
-  const [items, setItems] = useState<ProductListItem[]>([]);
-  const [productsError, setProductsError] = useState<string | null>(null);
+  const [ingredients, setIngredients] = useState<Array<{ productId: string; productName: string; quantity: number; unit: string }>>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Ingredienti = prodotti del magazzino (backend), non più gli articoli locali di Dexie.
-  useEffect(() => {
-    (async () => {
-      try {
-        setItems(await listProductsFromBackend({ fetchAll: true }));
-      } catch (err) {
-        setProductsError(describeApiError(err, 'Impossibile caricare i prodotti'));
-      }
-    })();
-  }, []);
-
+  // Ingredienti = prodotti del magazzino, cercati nel backend riga per riga (D31): non si
+  // scarica più l'intero catalogo all'apertura della finestra.
   const addIngredientLine = () => {
-    setIngredients((prev) => [...prev, { productId: '', quantity: 0, unit: '' }]);
+    setIngredients((prev) => [...prev, { productId: '', productName: '', quantity: 0, unit: '' }]);
   };
 
   const updateIngredient = (index: number, field: keyof typeof ingredients[0], value: string | number) => {
@@ -208,20 +196,21 @@ function CreateRecipeModal({
             <div className="space-y-2">
               {ingredients.map((ing, idx) => (
                 <div key={idx} className="flex gap-2 flex-wrap justify-between items-center">
-                  <select
-                    value={ing.productId}
-                    onChange={(e) => updateIngredient(idx, 'productId', e.target.value)}
-                    aria-label={`Prodotto ingrediente ${idx + 1}`}
-                    className="flex-1 px-2 py-1.5 border border-gray-300 dark:border-brand-600 rounded-lg bg-white dark:bg-brand-700 text-gray-900 dark:text-white text-sm"
-                    required
-                  >
-                    <option value="">Seleziona prodotto</option>
-                    {items.map((it) => (
-                      <option key={it.id} value={it.id}>
-                        {it.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex-1 min-w-[12rem]">
+                    <ProductSearchSelect
+                      label={`Prodotto ingrediente ${idx + 1}`}
+                      testId={`ingredient-product-${idx + 1}`}
+                      value={ing.productId ? Number(ing.productId) : null}
+                      selectedName={ing.productName || undefined}
+                      onChange={(p) => {
+                        updateIngredient(idx, 'productId', p ? String(p.id) : '');
+                        updateIngredient(idx, 'productName', p ? p.name : '');
+                        if (p && !ing.unit && ['kg', 'g', 'l', 'ml', 'pz'].includes(p.defaultUnit)) {
+                          updateIngredient(idx, 'unit', p.defaultUnit);
+                        }
+                      }}
+                    />
+                  </div>
                   <NumberStepper value={ing.quantity} onChange={(v) => updateIngredient(idx, 'quantity', v)} unit={ing.unit} />
                   <select
                     value={ing.unit}
@@ -250,7 +239,6 @@ function CreateRecipeModal({
           )}
         </div>
 
-        {productsError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{productsError}</p>}
         {saveError && <p role="alert" data-testid="recipe-save-error" className="text-sm text-red-600 dark:text-red-400">{saveError}</p>}
 
         <div className="flex justify-end gap-2 pt-2">
