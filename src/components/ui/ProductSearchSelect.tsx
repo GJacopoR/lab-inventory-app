@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import { getProductFromBackend, listProductsFromBackend } from '../../repositories/productRepository';
-import type { ProductListItem } from '../../models';
+import { getSupplierFromBackend, listSuppliersFromBackend } from '../../repositories/supplierRepository';
+import { getLotFromBackend, listLotsFromBackend } from '../../repositories/lotRepository';
+import { RemoteSearchSelect, REMOTE_SEARCH_DEBOUNCE_MS, REMOTE_SEARCH_LIMIT, type RemoteOption } from './RemoteSearchSelect';
 
 /** Attesa dopo l'ultimo tasto prima di interrogare il backend. */
-export const PRODUCT_SEARCH_DEBOUNCE_MS = 300;
+export const PRODUCT_SEARCH_DEBOUNCE_MS = REMOTE_SEARCH_DEBOUNCE_MS;
 /** Risultati per ricerca: si raffina scrivendo, senza scaricare tutto il catalogo. */
-export const PRODUCT_SEARCH_LIMIT = 20;
+export const PRODUCT_SEARCH_LIMIT = REMOTE_SEARCH_LIMIT;
 
 export interface ProductOption {
   id: number;
@@ -13,13 +15,10 @@ export interface ProductOption {
   defaultUnit: string;
 }
 
-interface ProductSearchSelectProps {
-  /** Prodotto scelto (id) o null. */
+interface CommonProps {
   value: number | null;
-  /** Nome del prodotto scelto, se già noto (evita una richiesta). */
+  /** Nome del valore scelto, se già noto (evita una richiesta). */
   selectedName?: string;
-  onChange: (product: ProductOption | null) => void;
-  /** Etichetta accessibile del campo di ricerca. */
   label: string;
   placeholder?: string;
   /** Testo del pulsante che toglie la scelta (es. "Tutti" nei filtri). */
@@ -28,148 +27,116 @@ interface ProductSearchSelectProps {
   testId?: string;
 }
 
+// Funzioni stabili (fuori dai componenti): RemoteSearchSelect le usa come dipendenze.
+async function searchProducts(query: string): Promise<RemoteOption<ProductOption>[]> {
+  const items = await listProductsFromBackend({ search: query || undefined, limit: PRODUCT_SEARCH_LIMIT });
+  return items.map((p) => ({ id: p.id, label: p.name, hint: p.defaultUnit, data: { id: p.id, name: p.name, defaultUnit: p.defaultUnit } }));
+}
+async function productName(id: number): Promise<string> {
+  try {
+    return (await getProductFromBackend(id)).name;
+  } catch {
+    return `Prodotto #${id}`;
+  }
+}
+
 /**
  * Scelta di un prodotto con ricerca lato server (D31): `GET /products?search=…&limit=20`
  * dopo una pausa di digitazione, invece delle sole prime 50 righe caricate in pagina.
- * Le risposte di una ricerca superata vengono ignorate.
  */
-export const ProductSearchSelect: React.FC<ProductSearchSelectProps> = ({
-  value,
+export const ProductSearchSelect: React.FC<CommonProps & { onChange: (product: ProductOption | null) => void }> = ({
   selectedName,
   onChange,
-  label,
   placeholder = 'Cerca prodotto…',
-  clearLabel = 'Cambia',
-  disabled,
-  testId,
-}) => {
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
-  const [results, setResults] = useState<ProductOption[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [resolvedName, setResolvedName] = useState<string | null>(null);
-  const seq = useRef(0);
+  ...rest
+}) => (
+  <RemoteSearchSelect<ProductOption>
+    {...rest}
+    selectedLabel={selectedName}
+    placeholder={placeholder}
+    emptyText="Nessun prodotto trovato."
+    search={searchProducts}
+    resolveLabel={productName}
+    onChange={(o) => onChange(o ? o.data : null)}
+  />
+);
 
-  // Nome del prodotto scelto quando arriva solo l'id (es. filtro da ?product_id=).
-  useEffect(() => {
-    if (value === null || selectedName) {
-      setResolvedName(null);
-      return;
-    }
-    let active = true;
-    getProductFromBackend(value)
-      .then((p) => active && setResolvedName(p.name))
-      .catch(() => active && setResolvedName(`Prodotto #${value}`));
-    return () => {
-      active = false;
-    };
-  }, [value, selectedName]);
+export interface SupplierOption {
+  id: number;
+  name: string;
+}
 
-  // Ricerca con debounce mentre il menu è aperto.
-  useEffect(() => {
-    if (!open) return;
-    const mySeq = ++seq.current;
-    setLoading(true);
-    setError(null);
-    const timer = setTimeout(async () => {
-      try {
-        const items: ProductListItem[] = await listProductsFromBackend({
-          search: query.trim() || undefined,
-          limit: PRODUCT_SEARCH_LIMIT,
-        });
-        if (mySeq !== seq.current) return;
-        setResults(items.map((p) => ({ id: p.id, name: p.name, defaultUnit: p.defaultUnit })));
-      } catch (err: any) {
-        if (mySeq !== seq.current) return;
-        const status = err?.response?.status;
-        setError(
-          status === 401
-            ? 'Sessione scaduta: accedi di nuovo.'
-            : err?.response
-              ? `Ricerca non riuscita (HTTP ${status}).`
-              : 'Ricerca non riuscita: backend non raggiungibile.',
-        );
-        setResults([]);
-      } finally {
-        if (mySeq === seq.current) setLoading(false);
-      }
-    }, PRODUCT_SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [query, open]);
-
-  const choose = (p: ProductOption | null) => {
-    onChange(p);
-    setOpen(false);
-    setQuery('');
-  };
-
-  const name = selectedName ?? resolvedName;
-  if (value !== null && !open) {
-    return (
-      <div className="flex items-center gap-2" data-testid={testId}>
-        <span className="flex-1 px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-gray-50 dark:bg-brand-700 text-gray-900 dark:text-white text-sm" data-testid={testId ? `${testId}-selected` : undefined}>
-          {name ?? '…'}
-        </span>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => choose(null)}
-          className="text-xs text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
-        >
-          {clearLabel}
-        </button>
-      </div>
-    );
+async function searchSuppliers(query: string): Promise<RemoteOption<SupplierOption>[]> {
+  const items = await listSuppliersFromBackend({ search: query || undefined, limit: REMOTE_SEARCH_LIMIT });
+  return items.map((s) => ({ id: s.id, label: s.name, data: { id: s.id, name: s.name } }));
+}
+async function supplierName(id: number): Promise<string> {
+  try {
+    return (await getSupplierFromBackend(id)).name;
+  } catch {
+    return `Fornitore #${id}`;
   }
+}
 
-  return (
-    <div className="relative" data-testid={testId}>
-      <input
-        type="search"
-        aria-label={label}
-        value={query}
-        placeholder={placeholder}
-        disabled={disabled}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setOpen(true);
-        }}
-        onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
-        className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
-      />
-      {open && (
-        <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto rounded-xl border border-gray-200 dark:border-brand-600 bg-white dark:bg-brand-800 shadow-lg">
-          {loading && <p className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400" role="status">Ricerca…</p>}
-          {!loading && error && <p className="px-3 py-2 text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
-          {!loading && !error && results.length === 0 && (
-            <p className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400">Nessun prodotto trovato.</p>
-          )}
-          {!loading && !error && results.length > 0 && (
-            <ul role="listbox" aria-label={label}>
-              {results.map((p) => (
-                <li key={p.id} role="option" aria-selected={p.id === value}>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => choose(p)}
-                    className="w-full text-left px-3 py-2 text-sm text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-brand-700"
-                  >
-                    {p.name} <span className="text-gray-500 dark:text-gray-400">({p.defaultUnit})</span>
-                  </button>
-                </li>
-              ))}
-              {results.length === PRODUCT_SEARCH_LIMIT && (
-                <li className="px-3 py-2 text-xs text-gray-500 dark:text-gray-400">
-                  Primi {PRODUCT_SEARCH_LIMIT} risultati: scrivi di più per restringere.
-                </li>
-              )}
-            </ul>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};
+/** Scelta di un fornitore con ricerca lato server (D31): `GET /suppliers?search=…&limit=20`. */
+export const SupplierSearchSelect: React.FC<CommonProps & { onChange: (supplier: SupplierOption | null) => void }> = ({
+  selectedName,
+  onChange,
+  placeholder = 'Cerca fornitore…',
+  ...rest
+}) => (
+  <RemoteSearchSelect<SupplierOption>
+    {...rest}
+    selectedLabel={selectedName}
+    placeholder={placeholder}
+    emptyText="Nessun fornitore trovato."
+    search={searchSuppliers}
+    resolveLabel={supplierName}
+    onChange={(o) => onChange(o ? o.data : null)}
+  />
+);
+
+export interface LotOption {
+  id: number;
+  lotNumber: string;
+  productId: number;
+}
+
+async function lotNumber(id: number): Promise<string> {
+  try {
+    return (await getLotFromBackend(id)).lot_number;
+  } catch {
+    return `Lotto #${id}`;
+  }
+}
+
+/**
+ * Scelta di un lotto con ricerca lato server (D31): `GET /lots?search=<numero>&product_id=…&limit=20`.
+ * Con `productId` mostra solo i lotti di quel prodotto.
+ */
+export const LotSearchSelect: React.FC<CommonProps & { productId?: number; onChange: (lot: LotOption | null) => void }> = ({
+  selectedName,
+  onChange,
+  productId,
+  placeholder = 'Cerca numero di lotto…',
+  ...rest
+}) => (
+  <RemoteSearchSelect<LotOption>
+    {...rest}
+    selectedLabel={selectedName}
+    placeholder={placeholder}
+    emptyText="Nessun lotto trovato."
+    scopeKey={productId ?? 'tutti'}
+    search={async (query) => {
+      const items = await listLotsFromBackend({ search: query || undefined, product_id: productId, limit: REMOTE_SEARCH_LIMIT });
+      return items.map((l) => ({
+        id: l.id,
+        label: l.lot_number,
+        hint: l.expiry_date ? `scad. ${new Date(l.expiry_date).toLocaleDateString('it-IT')}` : undefined,
+        data: { id: l.id, lotNumber: l.lot_number, productId: l.product_id },
+      }));
+    }}
+    resolveLabel={lotNumber}
+    onChange={(o) => onChange(o ? o.data : null)}
+  />
+);
