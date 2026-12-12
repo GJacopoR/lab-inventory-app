@@ -293,6 +293,43 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     expect(meCallsAfterLogin.length, `chiamate /auth/me dopo il login: ${meCallsAfterLogin.length}`).toBeLessThanOrEqual(2);
   });
 
+  test('E2E-MOV-UI-08. Filtro fornitore con ricerca lato server e nome del prodotto oltre la prima pagina', async ({ page }) => {
+    // D31: il fornitore si cerca nel backend; il prodotto (id oltre le prime 50 righe del
+    // catalogo E2E) compare per nome nella tabella, non come "Prodotto #id".
+    const stamp = Date.now().toString();
+    const supplierRes = await apiFetch('/api/v1/suppliers', {
+      method: 'POST',
+      token,
+      body: { name: `Fornitore D31 ${stamp}` },
+    });
+    expect(supplierRes.status).toBe(201);
+    const supplierId = (await supplierRes.json()).id;
+    const productId = await createProduct(token);
+    const productName = (await (await apiFetch(`/api/v1/products/${productId}`, { token })).json()).name;
+    const mov = await apiFetch('/api/v1/movements', {
+      method: 'POST',
+      token,
+      body: { product_id: productId, supplier_id: supplierId, type: 'IN', quantity: 2.5 },
+    });
+    expect(mov.status).toBe(201);
+
+    await login(page);
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/movements');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await expect(page.locator('h1:has-text("Movimenti di magazzino")').first()).toBeVisible({ timeout: 10000 });
+
+    await page.getByLabel('Filtra per fornitore').fill(`Fornitore D31 ${stamp}`);
+    await page.getByRole('button', { name: `Fornitore D31 ${stamp}` }).click();
+    await expect(page.getByTestId('filter-supplier-selected')).toHaveText(`Fornitore D31 ${stamp}`);
+
+    const rows = page.locator('[data-testid="movement-row"]');
+    await expect(rows).toHaveCount(1, { timeout: 15000 });
+    await expect(rows.first()).toContainText(productName, { timeout: 15000 });
+    expect(requestedUrls.some((u) => u.includes('/suppliers?') && u.includes('search='))).toBe(true);
+  });
+
   test('E2E-MOV-UI-06. 401 per API non autenticate', async () => {
     const res = await apiFetch('/api/v1/movements');
     expect(res.status).toBe(401);

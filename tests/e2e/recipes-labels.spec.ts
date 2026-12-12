@@ -104,11 +104,12 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await modal.getByLabel('Value').first().fill('5');
     await modal.locator('select').first().selectOption('kg');
     await modal.getByRole('button', { name: 'Aggiungi' }).click();
-    const productSelect = modal.getByLabel('Prodotto ingrediente 1');
-    await expect(productSelect.locator(`option:has-text("${productName}")`)).toHaveCount(1, { timeout: 30000 });
-    await productSelect.selectOption({ label: productName });
+    // Ingrediente cercato nel backend (D31), non scelto da un elenco precaricato.
+    await modal.getByLabel('Prodotto ingrediente 1').fill(productName);
+    await modal.getByRole('button', { name: new RegExp(productName) }).click();
+    await expect(modal.getByTestId('ingredient-product-1-selected')).toHaveText(productName);
     await modal.getByLabel('Value').nth(1).fill('3');
-    await modal.locator('select').nth(2).selectOption('kg');
+    await modal.locator('select').nth(1).selectOption('kg');
     await modal.getByRole('button', { name: 'Crea' }).click();
 
     await page.getByRole('link', { name: recipeName }).click();
