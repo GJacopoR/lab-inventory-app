@@ -23,8 +23,8 @@ import { useAuth } from './auth/AuthContext';
  * Root component – sets up auth provider and routing.
  */
 const PublicRoute: React.FC = () => {
-  const { isAuthenticated, isLoading, user } = useAuth();
-  console.log('[PublicRoute] isAuthenticated:', isAuthenticated, 'isLoading:', isLoading, 'user:', user);
+  // Nessun log dell'utente in console (email e dati personali).
+  const { isAuthenticated } = useAuth();
   return isAuthenticated ? <Navigate to="/dashboard" replace /> : <Login />;
 };
 
