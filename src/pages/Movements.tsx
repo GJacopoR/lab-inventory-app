@@ -11,7 +11,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
-import { ProductSearchSelect } from '../components/ui/ProductSearchSelect';
+import { LotSearchSelect, ProductSearchSelect, SupplierSearchSelect } from '../components/ui/ProductSearchSelect';
+import { useProductNames } from '../hooks/useProductNames';
 import { PageHeader, AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
 import { apiErrorMessage } from '../util/online';
@@ -62,7 +63,9 @@ export const MovementsPage: React.FC = () => {
   const [createProductId, setCreateProductId] = useState<number | undefined>();
   const [createProductName, setCreateProductName] = useState<string | undefined>();
   const [createLotId, setCreateLotId] = useState<number | undefined>();
+  const [createLotNumber, setCreateLotNumber] = useState<string | undefined>();
   const [createSupplierId, setCreateSupplierId] = useState<number | undefined>();
+  const [createSupplierName, setCreateSupplierName] = useState<string | undefined>();
   const [createType, setCreateType] = useState<'IN' | 'OUT'>('IN');
   const [createQuantity, setCreateQuantity] = useState('');
   const [createNote, setCreateNote] = useState('');
@@ -70,6 +73,12 @@ export const MovementsPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [stockError, setStockError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // Nomi dei prodotti dei movimenti, anche oltre la prima pagina di prodotti (D31).
+  const productNames = useProductNames(
+    movements.map((m) => m.product_id),
+    Object.fromEntries(products.map((p) => [p.id, p.name])),
+  );
 
   /** Load reference data and movements from the backend. */
   const loadData = useCallback(async () => {
@@ -248,41 +257,30 @@ export const MovementsPage: React.FC = () => {
           <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
             Fornitore
           </label>
-          <select
-            value={filterSupplier ?? ''}
-            onChange={(e) => {
-              const v = e.target.value;
-              setFilterSupplier(v === '' ? undefined : Number(v));
-            }}
-            className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-          >
-            <option value="">Tutti</option>
-            {suppliers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+          <SupplierSearchSelect
+            label="Filtra per fornitore"
+            placeholder="Tutti (cerca per filtrare)"
+            testId="filter-supplier"
+            value={filterSupplier ?? null}
+            selectedName={suppliers.find((s) => s.id === filterSupplier)?.name}
+            clearLabel="Tutti"
+            onChange={(s) => setFilterSupplier(s ? s.id : undefined)}
+          />
         </div>
         <div>
           <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
             Lotto
           </label>
-          <select
-            value={filterLot ?? ''}
-            onChange={(e) => {
-              const v = e.target.value;
-              setFilterLot(v === '' ? undefined : Number(v));
-            }}
-            className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-          >
-            <option value="">Tutti</option>
-            {lots.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.lot_number}
-              </option>
-            ))}
-          </select>
+          <LotSearchSelect
+            label="Filtra per lotto"
+            placeholder="Tutti (cerca numero di lotto)"
+            testId="filter-lot"
+            productId={filterProduct}
+            value={filterLot ?? null}
+            selectedName={lots.find((l) => l.id === filterLot)?.lot_number}
+            clearLabel="Tutti"
+            onChange={(l) => setFilterLot(l ? l.id : undefined)}
+          />
         </div>
         <div>
           <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
@@ -348,7 +346,7 @@ export const MovementsPage: React.FC = () => {
             </thead>
             <tbody className="bg-white dark:bg-brand-800 divide-y divide-gray-200 dark:divide-brand-700">
               {movements.map((m) => {
-                const prod = products.find((p) => p.id === m.product_id);
+                const prodName = productNames[m.product_id];
                 const lot = lots.find((l) => l.id === m.lot_id);
                 const sup = suppliers.find((s) => s.id === m.supplier_id);
                 const typeLabel =
@@ -356,7 +354,7 @@ export const MovementsPage: React.FC = () => {
                 return (
                   <tr key={m.id} data-testid="movement-row" className="hover:bg-gray-50/50 dark:hover:bg-brand-700/50">
                     <td className="p-3 text-gray-900 dark:text-white">
-                      {prod?.name ?? `Prodotto #${m.product_id}`}
+                      {prodName ?? `Prodotto #${m.product_id}`}
                     </td>
                     <td className="p-3 text-gray-600 dark:text-gray-300">
                       {lot?.lot_number ?? '-'}
@@ -425,6 +423,8 @@ export const MovementsPage: React.FC = () => {
               onChange={(p) => {
                 setCreateProductId(p ? p.id : undefined);
                 setCreateProductName(p ? p.name : undefined);
+                setCreateLotId(undefined);
+                setCreateLotNumber(undefined);
               }}
             />
           </div>
@@ -464,35 +464,36 @@ export const MovementsPage: React.FC = () => {
             <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
               Lotto (opzionale)
             </label>
-            <select
-              value={createLotId ?? ''}
-              onChange={(e) => setCreateLotId(e.target.value ? Number(e.target.value) : undefined)}
-              className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-            >
-              <option value="">Nessun lotto</option>
-              {lots.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.lot_number}
-                </option>
-              ))}
-            </select>
+            <LotSearchSelect
+              label="Lotto del movimento"
+              placeholder="Nessun lotto (cerca per scegliere)"
+              testId="create-lot"
+              productId={createProductId}
+              value={createLotId ?? null}
+              selectedName={createLotNumber}
+              clearLabel="Nessun lotto"
+              onChange={(l) => {
+                setCreateLotId(l ? l.id : undefined);
+                setCreateLotNumber(l ? l.lotNumber : undefined);
+              }}
+            />
           </div>
           <div>
             <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
               Fornitore (opzionale)
             </label>
-            <select
-              value={createSupplierId ?? ''}
-              onChange={(e) => setCreateSupplierId(e.target.value ? Number(e.target.value) : undefined)}
-              className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-            >
-              <option value="">Nessun fornitore</option>
-              {suppliers.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+            <SupplierSearchSelect
+              label="Fornitore del movimento"
+              placeholder="Nessun fornitore (cerca per scegliere)"
+              testId="create-supplier"
+              value={createSupplierId ?? null}
+              selectedName={createSupplierName}
+              clearLabel="Nessun fornitore"
+              onChange={(s) => {
+                setCreateSupplierId(s ? s.id : undefined);
+                setCreateSupplierName(s ? s.name : undefined);
+              }}
+            />
           </div>
           <div>
             <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">

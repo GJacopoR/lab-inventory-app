@@ -55,7 +55,8 @@ const Documents: React.FC = () => {
     } catch (err: any) {
       const message = err?.response?.data?.detail || err?.message || 'Errore durante il caricamento del documento.';
       setUploadError(message);
-      console.error('Upload documento fallito:', err);
+      // Solo il codice HTTP: l'errore axios completo contiene gli header (token) e i dati inviati.
+      console.error('Upload documento fallito', err?.response?.status ?? 'senza risposta');
     } finally {
       setUploadLoading(false);
     }

@@ -49,10 +49,17 @@ async function cacheSupplier(supplier: SupplierListItem): Promise<void> {
  *   to the full backend list.
  */
 export async function listSuppliersFromBackend(
-  filter?: { fetchAll?: boolean }
+  filter?: { fetchAll?: boolean; search?: string; limit?: number }
 ): Promise<SupplierListItem[]> {
   if (!filter?.fetchAll) {
-    const response = await apiClient.get<SupplierListItem[]>(API_BASE);
+    // Ricerca lato server (D31): search e limit solo se indicati, altrimenti come prima.
+    const params: Record<string, string | number> = {};
+    if (filter?.search) params.search = filter.search;
+    if (filter?.limit !== undefined) params.limit = filter.limit;
+    const response = await apiClient.get<SupplierListItem[]>(
+      API_BASE,
+      Object.keys(params).length ? { params } : undefined,
+    );
     const items = response.data.map(mapSupplierListItem);
     await upsertCache(db.cache_suppliers, items.map(toCacheRow));
     return items;
