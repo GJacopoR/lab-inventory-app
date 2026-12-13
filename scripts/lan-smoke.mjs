@@ -81,6 +81,33 @@ function expectStatus(res, expected) {
   if (res.status !== expected) throw new Error(`HTTP ${res.status}, atteso ${expected}`);
 }
 
+/** Elenchi del backend (GET "" dei router v1): devono rispondere senza cicli di redirect. */
+const LIST_ENDPOINTS = ['documents', 'inventory', 'lots', 'movements', 'preparations', 'products', 'recipes', 'suppliers'];
+// nginx limita /api/ a 100 richieste/minuto per IP (burst 20): i 16 controlli vanno distanziati.
+const LIST_PAUSE_MS = 650;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Segue i redirect a mano (al più `max`), con il token a ogni passo. Ogni Location deve restare in
+ * HTTPS sullo stesso host della base: un redirect verso http:// o altro host è un errore (proxy
+ * che non passa Host o X-Forwarded-Proto).
+ */
+async function followManually(p, max) {
+  const origin = new URL(BASE).origin;
+  const hops = [];
+  let url = `${BASE}${p}`;
+  for (;;) {
+    const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, redirect: 'manual' });
+    if (res.status < 300 || res.status >= 400) return { res, hops };
+    const loc = res.headers.get('location') || '';
+    const next = new URL(loc, url);
+    hops.push(`${res.status} ${next.pathname}${next.search}`);
+    if (next.origin !== origin) throw new Error(`redirect fuori origine: ${res.status} ${loc}`);
+    if (hops.length > max) throw new Error(`ciclo di redirect: ${hops.join(' → ')}`);
+    url = next.href;
+  }
+}
+
 function pngBuffer(size) {
   // Firma PNG + riempimento: basta al backend, che controlla tipo MIME e dimensione.
   const buf = Buffer.alloc(size, 0);
@@ -152,13 +179,21 @@ const loggedIn = await check('POST /api/v1/auth/login = 200, cookie Secure e Htt
 
 if (loggedIn) {
   await check('GET /api/v1/auth/me = 200', async () => expectStatus(await api('/api/v1/auth/me'), 200));
-  // Elenco documenti senza barra finale (pagina Documenti): 200 diretto, nessun redirect
-  // (prima nginx 301 → /documents/ e backend 307 → /documents, in ciclo).
-  await check('GET /api/v1/documents = 200 senza redirect', async () => {
-    const res = await api('/api/v1/documents?limit=1', { redirect: 'manual' });
-    expectStatus(res, 200);
-    if (!Array.isArray(await res.json())) throw new Error('risposta non è un elenco');
-  });
+  // Tutti gli elenchi, con e senza barra finale, seguendo i redirect a mano (lan-install.md §7).
+  // Senza barra (forma usata dal client): 200 diretto. Con barra: al più un redirect del backend,
+  // verso la forma senza barra, in HTTPS e sullo stesso host, poi 200. Mai cicli.
+  for (const list of LIST_ENDPOINTS) {
+    for (const slash of ['', '/']) {
+      await check(`GET /api/v1/${list}${slash} = 200 ${slash ? 'con al più 1 redirect' : 'senza redirect'}`, async () => {
+        const { res, hops } = await followManually(`/api/v1/${list}${slash}?limit=1`, 3);
+        expectStatus(res, 200);
+        if (!Array.isArray(await res.json())) throw new Error('risposta non è un elenco');
+        if (hops.length > (slash ? 1 : 0)) throw new Error(`redirect: ${hops.join(' → ')}`);
+        return hops.length ? hops.join(' → ') : 'diretto';
+      });
+      await sleep(LIST_PAUSE_MS);
+    }
+  }
 
   if (!args.skipUpload) {
     await check('Upload 20 MB attraverso nginx = 201, poi eliminato', async () => {
