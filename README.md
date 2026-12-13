@@ -10,6 +10,24 @@ A local-first Progressive Web App for kitchen/lab inventory and recipe managemen
 - **React Router v6** for navigation
 - **vite-plugin-pwa** for service worker and manifest
 
+## Avvio rapido (rilascio in LAN)
+
+Sul server (Docker attivo, checkout su un tag di rilascio), un solo punto d'ingresso:
+
+```bash
+./inventory install --server-name <nome o IP>   # solo la prima volta
+./inventory start                               # avvia, aspetta /ready, stampa URL e versione
+./inventory status                              # salute, versione, URL, ultimo backup, disco
+./inventory doctor                              # IP, porte, memoria Docker, umask, certificato, restart policy
+./inventory logs backend                        # log di un servizio
+./inventory backup                              # backup adesso
+./inventory update v1.2.0                       # update con backup, check-data, migrazione e rollback automatico
+./inventory stop
+```
+
+Cartella di stato fuori dal checkout: `echo <cartella> > .inventory-state` (o `--state-dir`).
+Guida completa: [`docs/release/lan-install.md`](docs/release/lan-install.md) §0.
+
 ## Development
 
 ```bash

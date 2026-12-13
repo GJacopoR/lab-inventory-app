@@ -8,6 +8,22 @@ See `README.md` for all commands. Quick reference:
 - `npm run e2e:backend:test` - Backend pytest on the dedicated `inventory_test` database (see `docs/runbook-m1b.md` §9)
 - `npm run e2e:db:check` - Read-only data check on `inventory_e2e` before applying migration 012 (see `docs/runbook-m1b.md` §7)
 
+## Avvio rapido (LAN release)
+
+On the LAN server everything goes through `./inventory` (details and checks:
+[`docs/release/lan-install.md`](release/lan-install.md) §0):
+
+- `./inventory start` - prerequisites, start, wait for `/ready`, print URL and version (idempotent)
+- `./inventory status` - containers, health, version, URL, last backup (date and outcome), disk
+- `./inventory doctor` - stable IP, ports, Docker memory, umask, disk, certificate, restart policy; exit 1 on problems
+- `./inventory logs [service] [-n N] [-f]`, `./inventory backup`, `./inventory restore <backup|latest> <mode>`
+- `./inventory update <tag>` - then `./inventory restore latest --check` (the update backup replaces the same-day one, audit D35)
+- `./inventory stop`
+
+Smoke after an update on an installation with real data: `./inventory smoke --skip-upload`
+(login, `/auth/me`, every list with and without trailing slash, logout; no test data written),
+with `LAN_SMOKE_USER` and `LAN_SMOKE_PASSWORD` set in the shell, then a label preview from the UI.
+
 ## Release/Deploy Checklist
 
 - [ ] `npm run quality` passes

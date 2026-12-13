@@ -45,6 +45,8 @@ echo "Lab Inventory - stato del progetto $PROJECT ($(date '+%Y-%m-%d %H:%M:%S'))
 echo
 echo "Versione"
 ok "in esercizio" "${TAG:-local} (LAN_IMAGE_TAG)"
+URL="$(lb_conf_get "$CONF" LAN_PUBLIC_ORIGIN)"
+ok "URL" "${URL:-https://$(lb_conf_get "$CONF" LAN_SERVER_NAME)}/"
 if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   ok "checkout" "$(git -C "$ROOT" describe --tags --always 2>/dev/null) ($(git -C "$ROOT" rev-parse --short HEAD))"
   [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ] || warn "checkout" "modifiche ai file tracciati: l'update le rifiuterà"
@@ -110,7 +112,10 @@ else
   epoch="$(date -u -d "${d:0:4}-${d:4:2}-${d:6:2} ${d:9:2}:${d:11:2}:${d:13:2}" +%s 2>/dev/null \
     || date -u -j -f '%Y%m%dT%H%M%SZ' "$d" +%s 2>/dev/null || echo 0)"
   age_h=$(( ($(date +%s) - epoch) / 3600 ))
-  if [ "$age_h" -le "$MAX_AGE_H" ]; then ok "ultimo backup" "$last ($age_h h fa)"; else bad "ultimo backup" "$last ($age_h h fa, oltre $MAX_AGE_H h)"; fi
+  when="${d:0:4}-${d:4:2}-${d:6:2} ${d:9:2}:${d:11:2} UTC"
+  if [ "$age_h" -le "$MAX_AGE_H" ]; then ok "ultimo backup" "$last ($when, $age_h h fa)"; else bad "ultimo backup" "$last ($when, $age_h h fa, oltre $MAX_AGE_H h)"; fi
+  # Un backup fallito è già segnalato sopra (BACKUP_FAILED) come problema.
+  [ -f "$BDIR/BACKUP_FAILED" ] || ok "esito ultimo backup" "OK"
   ok "backup conservati" "$(lb_list_valid "$BDIR" | wc -l | tr -d ' ') in $BDIR"
 fi
 if [ -f "$BDIR/LAST_RESTORE_CHECK" ]; then ok "prova di restore" "$(cat "$BDIR/LAST_RESTORE_CHECK")"; else warn "prova di restore" "mai eseguita (scripts/lan-restore.sh latest --check)"; fi

@@ -1,0 +1,508 @@
+#!/usr/bin/env bash
+# Lab Inventory - punto d'ingresso unico del rilascio in LAN (README "Avvio rapido",
+# docs/release/lan-install.md §0). Richiama gli script esistenti in scripts/ senza duplicarli.
+#
+# Uso: ./inventory [--state-dir DIR] <comando> [argomenti]
+#
+# Comandi:
+#   start [--timeout S]        Controlla i prerequisiti, avvia lo stack, aspetta /ready e stampa
+#                              URL e versione. Idempotente: se è già avviato non cambia nulla.
+#   stop                       Ferma i container (dati, volumi e immagini restano).
+#   status                     Container, salute, versione, URL, ultimo backup, spazio disco
+#                              (scripts/lan-status.sh). Esito 1 se c'è un problema.
+#   logs [servizio] [-n N] [-f]  Ultime N righe (default 100) dei log: db, migrate, backend, web, ocr.
+#   backup [opzioni]           Backup adesso (scripts/lan-backup.sh; --list, --verify).
+#   restore <backup|latest> <--check|--target-db NOME|--replace-live> [opzioni]
+#                              Restore (scripts/lan-restore.sh).
+#   update <tag> [opzioni]     Update a un tag di rilascio con backup, check-data, migrazione e
+#                              rollback automatico (scripts/lan-update.sh).
+#   doctor                     Controlla IP, porte, memoria di Docker, umask e permessi, spazio
+#                              disco, certificato e restart policy, con cosa correggere.
+#   install [opzioni]          Prima installazione (scripts/lan-install.sh --help).
+#   smoke [opzioni]            Smoke test attraverso nginx (scripts/lan-smoke.mjs; credenziali in
+#                              LAN_SMOKE_USER e LAN_SMOKE_PASSWORD).
+#   help                       Questo aiuto.
+#
+# Cartella di stato (lan.conf, secrets/, certs/), in ordine: --state-dir, variabile LAN_STATE_DIR,
+# percorso scritto nel file .inventory-state accanto a questo script (una riga, ignorato da git),
+# altrimenti deploy/lan/state.
+#
+# Tutti i comandi girano con umask 022: i file che creano nel checkout (git checkout di update,
+# esportazioni per la build) restano leggibili dai container. La cartella di stato e i backup
+# impostano da sé i propri permessi privati (700/600).
+set -euo pipefail
+
+ORIG_UMASK="$(umask)"
+umask 022
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPTS="$ROOT/scripts"
+# shellcheck source=scripts/lib/lan-backup-lib.sh
+. "$SCRIPTS/lib/lan-backup-lib.sh"
+
+SERVICES="db migrate backend web ocr"
+
+usage() { sed -n '2,32p' "$ROOT/inventory" | sed 's/^# \{0,1\}//'; }
+die() { echo "Errore: $*" >&2; exit 1; }
+die_usage() { echo "Errore: $*" >&2; echo "Aiuto: ./inventory help" >&2; exit 2; }
+
+# --- Cartella di stato ----------------------------------------------------------------------
+STATE_DIR=""
+if [ "${1:-}" = "--state-dir" ]; then
+  [ -n "${2:-}" ] || die_usage "--state-dir richiede una cartella."
+  STATE_DIR="$2"; shift 2
+fi
+if [ -z "$STATE_DIR" ] && [ -n "${LAN_STATE_DIR:-}" ]; then STATE_DIR="$LAN_STATE_DIR"; fi
+if [ -z "$STATE_DIR" ] && [ -f "$ROOT/.inventory-state" ]; then
+  STATE_DIR="$(sed -n '1{s/[[:space:]]*$//;p;}' "$ROOT/.inventory-state")"
+  [ -n "$STATE_DIR" ] || die "$ROOT/.inventory-state è vuoto: scrivici il percorso della cartella di stato."
+fi
+[ -n "$STATE_DIR" ] || STATE_DIR="$ROOT/deploy/lan/state"
+CONF="$STATE_DIR/lan.conf"
+
+conf() { lb_conf_get "$CONF" "$1"; }
+compose() { "$SCRIPTS/lan-compose.sh" --state-dir "$STATE_DIR" "$@"; }
+
+require_conf() {
+  [ -f "$CONF" ] && return 0
+  echo "Errore: nessuna installazione trovata ($CONF non esiste)." >&2
+  echo "  Prima installazione: ./inventory install --server-name <nome o IP del server>" >&2
+  echo "  Installazione con la cartella di stato altrove: ./inventory --state-dir <cartella> $CMD" >&2
+  echo "  (oppure scrivi il percorso in $ROOT/.inventory-state)" >&2
+  exit 1
+}
+
+docker_ready() {
+  command -v docker >/dev/null 2>&1 || die "docker non trovato: installa Docker (Engine con il plugin compose, o Docker Desktop)."
+  docker compose version >/dev/null 2>&1 || die "'docker compose' (v2) non disponibile."
+  if ! docker info >/dev/null 2>&1; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+      die "Docker non è avviato: apri Docker Desktop (open -a Docker), aspetta che sia pronto e riprova."
+    fi
+    die "il demone Docker non risponde: sudo systemctl start docker (e 'sudo systemctl enable docker' per l'avvio automatico)."
+  fi
+}
+
+public_url() {
+  local origin
+  origin="$(conf LAN_PUBLIC_ORIGIN)"
+  [ -n "$origin" ] || origin="https://$(conf LAN_SERVER_NAME)"
+  echo "$origin/"
+}
+
+local_host() {
+  local h
+  h="$(conf LAN_BIND_ADDRESS)"; h="${h:-127.0.0.1}"
+  [ "$h" != "0.0.0.0" ] || h="127.0.0.1"
+  echo "$h"
+}
+
+version_line() {
+  local tag commit
+  tag="$(conf LAN_IMAGE_TAG)"; tag="${tag:-local}"
+  commit="$(lb_conf_get "$STATE_DIR/release.current" commit)"
+  [ -n "$commit" ] || commit="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+  echo "$tag${commit:+ (commit ${commit:0:8})}"
+}
+
+# 0 se la porta è pubblicata dal container web di questo progetto.
+port_ours() {
+  local cid
+  cid="$(compose ps -q web 2>/dev/null || true)"
+  [ -n "$cid" ] && docker port "$cid" 2>/dev/null | grep -q ":$1\$"
+}
+
+# 0 se qualcosa ascolta sulla porta TCP locale.
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+https_port() { local p; p="$(conf LAN_HTTPS_PORT)"; echo "${p:-443}"; }
+ready_code() { curl -sk --max-time 5 -o /dev/null -w '%{http_code}' "https://$(local_host):$(https_port)/ready" 2>/dev/null || true; }
+
+# --- start ----------------------------------------------------------------------------------
+cmd_start() {
+  local timeout=180 port problems=0 code waited ocr_image body
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --timeout) [ -n "${2:-}" ] && lb_is_uint "$2" || die_usage "--timeout richiede i secondi."; timeout="$2"; shift 2 ;;
+      *) die_usage "opzione sconosciuta per start: $1" ;;
+    esac
+  done
+  require_conf
+  echo "==> Prerequisiti"
+  docker_ready
+  command -v curl >/dev/null 2>&1 || die "curl non trovato (serve per controllare /ready)."
+  [ -f "$STATE_DIR/secrets/db" ] && [ -f "$STATE_DIR/secrets/backend" ] \
+    || die "segreti mancanti in $STATE_DIR/secrets: ripristinali dalla copia della cartella di stato (non vengono rigenerati qui)."
+  local cert_dir
+  cert_dir="$(conf LAN_CERT_DIR)"; cert_dir="${cert_dir:-$STATE_DIR/certs}"
+  [ -f "$cert_dir/fullchain.pem" ] && [ -f "$cert_dir/privkey.pem" ] \
+    || die "certificati mancanti in $cert_dir (fullchain.pem, privkey.pem): docs/release/lan-install.md §4."
+  local http_port
+  http_port="$(conf LAN_HTTP_PORT)"
+  for port in "$(https_port)" "${http_port:-80}"; do
+    if ! port_ours "$port" && port_busy "$port"; then
+      echo "Errore: la porta $port è occupata da un altro programma. Trovalo con: lsof -nP -iTCP:$port -sTCP:LISTEN" >&2
+      problems=1
+    fi
+  done
+  [ "$problems" = "0" ] || exit 1
+  "$SCRIPTS/lan-install.sh" --check-permissions >/dev/null 2>&1 \
+    || echo "Attenzione: umask o permessi del checkout da correggere (dettagli: ./inventory doctor). L'avvio prosegue."
+  ocr_image="$(conf LAN_OCR_IMAGE)"; ocr_image="${ocr_image:-invapp-ocr-service-ocr-service:latest}"
+  echo "Docker attivo, configurazione $CONF, segreti e certificati presenti, porte libere."
+
+  echo "==> Avvio dello stack (progetto $(conf COMPOSE_PROJECT_NAME))"
+  compose up -d --wait --wait-timeout "$timeout" db migrate backend web \
+    || die "lo stack non è diventato sano entro $timeout s. Log: ./inventory logs backend"
+  if docker image inspect "$ocr_image" >/dev/null 2>&1; then
+    compose up -d ocr || echo "Attenzione: l'OCR non è partito (./inventory logs ocr); il resto funziona."
+  else
+    echo "Attenzione: immagine OCR $ocr_image assente: l'estrazione dei documenti non funzionerà (lan-install.md §2)."
+  fi
+
+  echo "==> Attesa di /ready attraverso nginx (massimo $timeout s)"
+  waited=0
+  code="$(ready_code)"
+  while [ "$code" != "200" ] && [ "$waited" -lt "$timeout" ]; do
+    sleep 2; waited=$((waited + 2))
+    code="$(ready_code)"
+  done
+  [ "$code" = "200" ] || die "/ready ha risposto '${code:-nessuna risposta}' dopo $timeout s. Controlla: ./inventory status, ./inventory logs web"
+  body="$(curl -sk --max-time 5 "https://$(local_host):$(https_port)/ready" 2>/dev/null || true)"
+  echo
+  echo "Lab Inventory pronto"
+  echo "  URL       $(public_url)"
+  echo "  versione  $(version_line)"
+  echo "  /ready    $body"
+  case "$body" in *'"ocr":true'*|*'"ocr": true'*) ;; *) echo "  nota      OCR non ancora pronto (al primo avvio scarica i modelli)." ;; esac
+}
+
+# --- stop -----------------------------------------------------------------------------------
+cmd_stop() {
+  [ $# -eq 0 ] || die_usage "stop non accetta argomenti."
+  require_conf
+  docker_ready
+  compose stop
+  echo "Stack fermato: dati, volumi e immagini restano. Riavvio: ./inventory start"
+  echo "Nota: i container fermati a mano non ripartono da soli al riavvio del computer."
+}
+
+# --- status ---------------------------------------------------------------------------------
+cmd_status() {
+  [ $# -eq 0 ] || die_usage "status non accetta argomenti."
+  require_conf
+  docker_ready
+  "$SCRIPTS/lan-status.sh" --state-dir "$STATE_DIR"
+}
+
+# --- logs -----------------------------------------------------------------------------------
+cmd_logs() {
+  local service="" lines=100 follow=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -n|--tail) [ -n "${2:-}" ] && lb_is_uint "$2" || die_usage "$1 richiede un numero di righe."; lines="$2"; shift 2 ;;
+      -f|--follow) follow="--follow"; shift ;;
+      -*) die_usage "opzione sconosciuta per logs: $1" ;;
+      *)
+        [ -z "$service" ] || die_usage "un solo servizio per volta."
+        case " $SERVICES " in *" $1 "*) service="$1" ;; *) die_usage "servizio sconosciuto: $1 (uno tra: $SERVICES)." ;; esac
+        shift ;;
+    esac
+  done
+  require_conf
+  docker_ready
+  # shellcheck disable=SC2086
+  compose logs --tail "$lines" $follow $service
+}
+
+# --- backup, restore, update, install, smoke --------------------------------------------------
+cmd_backup() { require_conf; docker_ready; "$SCRIPTS/lan-backup.sh" --state-dir "$STATE_DIR" "$@"; }
+
+cmd_restore() {
+  if [ $# -eq 0 ]; then
+    sed -n '4,30p' "$SCRIPTS/lan-restore.sh" | sed 's/^# \{0,1\}//' >&2
+    die_usage "indica il backup (nome o latest) e la modalità, es. ./inventory restore latest --check"
+  fi
+  require_conf; docker_ready
+  "$SCRIPTS/lan-restore.sh" --state-dir "$STATE_DIR" "$@"
+}
+
+cmd_update() {
+  [ $# -gt 0 ] && [ "${1#-}" = "$1" ] || die_usage "indica il tag di rilascio, es. ./inventory update v1.2.0 (tag disponibili: git tag --list 'v*')."
+  require_conf; docker_ready
+  "$SCRIPTS/lan-update.sh" --state-dir "$STATE_DIR" "$@"
+  echo
+  echo "URL: $(public_url)  versione: $(version_line)"
+}
+
+cmd_install() { "$SCRIPTS/lan-install.sh" --state-dir "$STATE_DIR" "$@"; }
+
+cmd_smoke() {
+  require_conf
+  command -v node >/dev/null 2>&1 || die "node non trovato (serve per scripts/lan-smoke.mjs)."
+  local http_base http_port
+  http_port="$(conf LAN_HTTP_PORT)"
+  http_base="http://$(conf LAN_SERVER_NAME)"
+  [ -z "$http_port" ] || [ "$http_port" = "80" ] || http_base="$http_base:$http_port"
+  node "$SCRIPTS/lan-smoke.mjs" --base "$(public_url | sed 's#/$##')" --http-base "$http_base" "$@"
+}
+
+# --- doctor ---------------------------------------------------------------------------------
+D_BAD=0
+D_WARN=0
+d_ok() { printf '  OK         %-20s %s\n' "$1" "$2"; }
+d_warn() { printf '  ATTENZIONE %-20s %s\n' "$1" "$2"; D_WARN=$((D_WARN + 1)); }
+d_bad() { printf '  PROBLEMA   %-20s %s\n' "$1" "$2"; D_BAD=$((D_BAD + 1)); }
+d_fix() { printf '  %-31s -> %s\n' "" "$1"; }
+
+# Byte da una quantità Docker (4g, 3500m, 512k, 1073741824).
+to_bytes() {
+  local v="$1" n
+  n="${v%[bBkKmMgG]}"
+  lb_is_uint "$n" || { echo 0; return; }
+  case "$v" in
+    *[gG]) echo $((n * 1073741824)) ;;
+    *[mM]) echo $((n * 1048576)) ;;
+    *[kK]) echo $((n * 1024)) ;;
+    *) echo "$n" ;;
+  esac
+}
+gib() { awk -v b="$1" 'BEGIN { printf "%.1f GB", b / 1073741824 }'; }
+
+is_ipv4() { echo "$1" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
+
+# Interfaccia locale che ha l'IPv4 $1 (vuoto se nessuna).
+iface_of_ip() {
+  if command -v ip >/dev/null 2>&1; then
+    ip -o -4 addr show 2>/dev/null | awk -v ip="$1" '{ split($4, a, "/"); if (a[1] == ip) { print $2; exit } }'
+  else
+    ifconfig 2>/dev/null | awk -v ip="$1" '/^[a-z]/ { i = $1; sub(":$", "", i) } $1 == "inet" && $2 == ip { print i; exit }'
+  fi
+}
+
+# 0 se l'indirizzo $1 dell'interfaccia $2 è assegnato via DHCP.
+ip_is_dhcp() {
+  if command -v ip >/dev/null 2>&1; then
+    ip -o -4 addr show dev "$2" 2>/dev/null | grep -F " $1/" | grep -q dynamic
+  elif command -v ipconfig >/dev/null 2>&1; then
+    [ -n "$(ipconfig getoption "$2" server_identifier 2>/dev/null || true)" ]
+  else
+    return 1
+  fi
+}
+
+resolve_name() {
+  if command -v getent >/dev/null 2>&1; then
+    getent ahostsv4 "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'
+  elif command -v dscacheutil >/dev/null 2>&1; then
+    dscacheutil -q host -a name "$1" 2>/dev/null | awk '/^ip_address:/ { print $2; exit }'
+  fi
+}
+
+doctor_network() {
+  local name ip iface
+  name="$(conf LAN_SERVER_NAME)"
+  echo "Rete e indirizzo"
+  case "$name" in
+    "") d_bad "nome del server" "LAN_SERVER_NAME vuoto in lan.conf"; return ;;
+    localhost|127.*) d_warn "nome del server" "$name: raggiungibile solo da questo computer"
+                     d_fix "per gli altri dispositivi usa un nome DNS o un IP fisso della LAN (lan.conf, poi ./inventory start)"; return ;;
+  esac
+  if is_ipv4 "$name"; then ip="$name"; else
+    ip="$(resolve_name "$name")"
+    if [ -z "$ip" ]; then
+      d_bad "nome del server" "$name non si risolve da questo computer"
+      d_fix "aggiungi il nome al DNS aziendale (o al file hosts dei dispositivi)"; return
+    fi
+    d_ok "nome del server" "$name -> $ip"
+  fi
+  iface="$(iface_of_ip "$ip")"
+  if [ -z "$iface" ]; then
+    d_bad "IP del server" "$ip non è assegnato a questo computer (indirizzo cambiato?)"
+    d_fix "controlla l'IP attuale (ifconfig / ip addr), prenota l'IP sul router e aggiorna LAN_SERVER_NAME e LAN_PUBLIC_ORIGIN in lan.conf"
+  elif ip_is_dhcp "$ip" "$iface"; then
+    d_warn "IP stabile" "$ip su $iface assegnato via DHCP: può cambiare dopo un riavvio"
+    d_fix "prenota $ip per questo computer nel router (prenotazione DHCP) o imposta un IP statico; meglio ancora un nome DNS"
+  else
+    d_ok "IP stabile" "$ip su $iface (statico)"
+  fi
+}
+
+doctor_ports() {
+  local port label key
+  echo "Porte"
+  for label in https http; do
+    if [ "$label" = https ]; then key=LAN_HTTPS_PORT; port="$(conf $key)"; port="${port:-443}"; else key=LAN_HTTP_PORT; port="$(conf $key)"; port="${port:-80}"; fi
+    if port_ours "$port"; then d_ok "porta $label $port" "pubblicata dal container web"
+    elif port_busy "$port"; then d_bad "porta $label $port" "occupata da un altro programma"
+                                 d_fix "lsof -nP -iTCP:$port -sTCP:LISTEN per trovarlo; fermalo o cambia $key in lan.conf"
+    else d_ok "porta $label $port" "libera (stack fermo)"; fi
+  done
+}
+
+doctor_docker() {
+  local mem ocr need min settings
+  echo "Docker"
+  if ! command -v docker >/dev/null 2>&1; then d_bad "docker" "non installato"; return 1; fi
+  if ! docker compose version >/dev/null 2>&1; then d_bad "docker compose" "plugin v2 assente"; fi
+  if ! docker info >/dev/null 2>&1; then
+    d_bad "demone" "non risponde"
+    if [ "$(uname -s)" = "Darwin" ]; then d_fix "apri Docker Desktop (open -a Docker)"; else d_fix "sudo systemctl enable --now docker"; fi
+    return 1
+  fi
+  d_ok "demone" "attivo ($(docker info --format '{{.OperatingSystem}}' 2>/dev/null || echo '?'))"
+  mem="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
+  ocr="$(to_bytes "$(conf LAN_OCR_MEMORY)")"; [ "$ocr" -gt 0 ] || ocr=$((4 * 1073741824))
+  min=$((ocr + 1073741824)); need=$((ocr + 2 * 1073741824))
+  if [ "$mem" -lt "$min" ]; then
+    d_bad "memoria" "$(gib "$mem") a Docker, servono almeno $(gib "$need") (OCR $(gib "$ocr") + DB, backend, web)"
+    d_fix "Docker Desktop > Settings > Resources > Memory, oppure abbassa LAN_OCR_MEMORY in lan.conf"
+  elif [ "$mem" -lt "$need" ]; then
+    d_warn "memoria" "$(gib "$mem") a Docker, consigliati $(gib "$need")"
+    d_fix "Docker Desktop > Settings > Resources > Memory"
+  else
+    d_ok "memoria" "$(gib "$mem") a Docker (OCR limitato a $(gib "$ocr"))"
+  fi
+  if [ "$(uname -s)" = "Darwin" ]; then
+    settings="${INVENTORY_DOCKER_SETTINGS:-$HOME/Library/Group Containers/group.com.docker/settings-store.json}"
+    if [ -f "$settings" ] && grep -Eq '"AutoStart"[[:space:]]*:[[:space:]]*true' "$settings"; then
+      d_ok "avvio di Docker" "Docker Desktop parte all'accesso dell'utente"
+    else
+      d_warn "avvio di Docker" "Docker Desktop non risulta avviato all'accesso"
+      d_fix "Docker Desktop > Settings > General > Start Docker Desktop when you sign in (e accesso automatico dell'utente)"
+    fi
+  elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    if [ "$(systemctl is-enabled docker 2>/dev/null || true)" = "enabled" ]; then d_ok "avvio di Docker" "servizio docker abilitato al boot"
+    else d_warn "avvio di Docker" "servizio docker non abilitato al boot"; d_fix "sudo systemctl enable docker"; fi
+  fi
+}
+
+doctor_containers() {
+  local s cid policy status expected found=0
+  echo "Container e riavvio automatico"
+  for s in $SERVICES; do
+    cid="$(compose ps -a -q "$s" 2>/dev/null || true)"
+    [ -n "$cid" ] || continue
+    found=1
+    policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$cid" 2>/dev/null || echo '?')"
+    status="$(docker inspect -f '{{.State.Status}}' "$cid" 2>/dev/null || echo '?')"
+    if [ "$s" = migrate ]; then expected="no"; else expected="unless-stopped"; fi
+    if [ "$policy" = "$expected" ]; then
+      if [ "$s" = migrate ]; then d_ok "$s" "restart $policy (una tantum, $status)"; else d_ok "$s" "restart $policy ($status)"; fi
+    else
+      d_bad "$s" "restart '$policy' invece di '$expected': dopo un riavvio non si comporterebbe come previsto"
+      d_fix "ricrea i container con la configurazione del repository: ./inventory start (compose up -d)"
+    fi
+  done
+  [ "$found" = "1" ] || d_warn "container" "nessun container del progetto: avvia con ./inventory start"
+}
+
+doctor_permissions() {
+  local out
+  echo "Umask e permessi"
+  if [ $(( 8#$ORIG_UMASK & 8#044 )) -ne 0 ]; then
+    d_warn "umask della shell" "$ORIG_UMASK: git clone/pull fatti a mano creano file illeggibili per i container"
+    d_fix "aggiungi 'umask 022' al profilo della shell (~/.zprofile o ~/.profile); ./inventory usa già 022 per i suoi comandi"
+  else
+    d_ok "umask della shell" "$ORIG_UMASK"
+  fi
+  if out="$("$SCRIPTS/lan-install.sh" --check-permissions 2>&1)"; then
+    d_ok "file del checkout" "leggibili dagli altri utenti"
+  else
+    if echo "$out" | grep -q "non sono leggibili"; then
+      d_bad "file del checkout" "$(echo "$out" | grep "non sono leggibili" | head -n 1 | sed 's/^ATTENZIONE: //')"
+      d_fix "chmod -R go+rX \"$ROOT\" (le immagini li rendono comunque leggibili: chmod nei Dockerfile)"
+    else
+      d_ok "file del checkout" "leggibili dagli altri utenti"
+    fi
+  fi
+  if [ -d "$STATE_DIR" ] && [ "$(lr_mode_of "$STATE_DIR")" != "700" ]; then
+    d_warn "cartella di stato" "$STATE_DIR ha permessi $(lr_mode_of "$STATE_DIR"), attesi 700"
+    d_fix "chmod 700 \"$STATE_DIR\""
+  fi
+}
+
+lr_mode_of() { if stat -c '%a' "$1" >/dev/null 2>&1; then stat -c '%a' "$1"; else stat -f '%Lp' "$1"; fi; }
+
+doctor_disk() {
+  local dir free label bdir
+  echo "Spazio disco"
+  bdir="$(conf LAN_BACKUP_DIR)"; bdir="${bdir:-$STATE_DIR/backups}"
+  for label in repository backup; do
+    if [ "$label" = repository ]; then dir="$ROOT"; else dir="$bdir"; [ -d "$dir" ] || dir="$STATE_DIR"; fi
+    free="$(df -Pk "$dir" 2>/dev/null | awk 'NR == 2 { print $4 * 1024 }')"
+    [ -n "$free" ] || continue
+    if [ "$free" -lt $((2 * 1073741824)) ]; then
+      d_bad "$label" "$(gib "$free") liberi in $dir"; d_fix "libera spazio: vecchie immagini (docker image ls), backup copiati altrove"
+    elif [ "$free" -lt $((10 * 1073741824)) ]; then
+      d_warn "$label" "$(gib "$free") liberi in $dir (consigliati almeno 10 GB)"
+    else
+      d_ok "$label" "$(gib "$free") liberi in $dir"
+    fi
+  done
+}
+
+doctor_cert() {
+  local cert_dir cert name end text
+  echo "Certificato"
+  cert_dir="$(conf LAN_CERT_DIR)"; cert_dir="${cert_dir:-$STATE_DIR/certs}"
+  cert="$cert_dir/fullchain.pem"
+  if [ ! -f "$cert" ]; then d_bad "certificato" "$cert assente"; d_fix "docs/release/lan-install.md §4"; return; fi
+  command -v openssl >/dev/null 2>&1 || { d_warn "certificato" "openssl assente: scadenza non controllata"; return; }
+  end="$(openssl x509 -enddate -noout -in "$cert" 2>/dev/null | sed 's/^notAfter=//')"
+  if ! openssl x509 -checkend 0 -noout -in "$cert" >/dev/null 2>&1; then
+    d_bad "scadenza" "$end: SCADUTO"; d_fix "rinnova e copia fullchain.pem e privkey.pem in $cert_dir, poi ./inventory start (lan-install.md §4)"
+  elif ! openssl x509 -checkend $((14 * 86400)) -noout -in "$cert" >/dev/null 2>&1; then
+    d_bad "scadenza" "$end: entro 14 giorni"; d_fix "rinnova il certificato (lan-install.md §4)"
+  elif ! openssl x509 -checkend $((30 * 86400)) -noout -in "$cert" >/dev/null 2>&1; then
+    d_warn "scadenza" "$end: entro 30 giorni"; d_fix "pianifica il rinnovo (lan-install.md §4)"
+  else
+    d_ok "scadenza" "$end"
+  fi
+  name="$(conf LAN_SERVER_NAME)"
+  text="$(openssl x509 -noout -text -in "$cert" 2>/dev/null || true)"
+  if echo "$text" | grep -Eq "(DNS:$name|IP Address:$name)([,[:space:]]|\$)"; then
+    d_ok "nome nel certificato" "$name"
+  else
+    d_bad "nome nel certificato" "il certificato non copre $name: i browser lo rifiutano"
+    d_fix "rigenera il certificato per $name (subjectAltName) e copialo in $cert_dir"
+  fi
+}
+
+cmd_doctor() {
+  [ $# -eq 0 ] || die_usage "doctor non accetta argomenti."
+  require_conf
+  echo "Lab Inventory - controlli dell'installazione ($CONF)"
+  echo
+  if doctor_docker; then echo; doctor_containers; fi
+  echo; doctor_network
+  if docker info >/dev/null 2>&1; then echo; doctor_ports; fi
+  echo; doctor_permissions
+  echo; doctor_disk
+  echo; doctor_cert
+  echo
+  if [ "$D_BAD" -eq 0 ]; then
+    echo "Esito: OK ($D_WARN avvisi)"
+    return 0
+  fi
+  echo "Esito: $D_BAD problemi, $D_WARN avvisi"
+  return 1
+}
+
+# --- Dispatch -------------------------------------------------------------------------------
+CMD="${1:-help}"
+[ $# -eq 0 ] || shift
+case "$CMD" in
+  start) cmd_start "$@" ;;
+  stop) cmd_stop "$@" ;;
+  status) cmd_status "$@" ;;
+  logs) cmd_logs "$@" ;;
+  backup) cmd_backup "$@" ;;
+  restore) cmd_restore "$@" ;;
+  update) cmd_update "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  install) cmd_install "$@" ;;
+  smoke) cmd_smoke "$@" ;;
+  help|-h|--help) usage ;;
+  *) die_usage "comando sconosciuto: $CMD" ;;
+esac
