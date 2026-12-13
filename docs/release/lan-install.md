@@ -188,6 +188,7 @@ verifica TLS: solo per lo stack di prova con certificato autofirmato.
 | `migrate` esce con 1 | Migrazione fallita o configurazione del backend non valida | `scripts/lan-compose.sh logs migrate`; il backend resta fermo finché `migrate` non riesce |
 | `migrate` esce con 255: `No config file 'alembic.ini' found` | Immagine costruita, prima della correzione dei Dockerfile, da un checkout fatto con umask `077` (file `600` illeggibili per l'utente `app`) | `scripts/lan-install.sh --check-permissions`; `chmod -R go+rX <repository>` e rilanciare l'installer (idempotente), che ricostruisce le immagini |
 | `/ready` 200 con `"ocr": false` | OCR in avvio o fermo | `scripts/lan-compose.sh ps ocr`; l'estrazione risponde 502 finché l'OCR non è pronto |
+| Pagina Documenti: la cronologia non si carica; `GET /api/v1/documents` risponde 301 verso `/documents/` | Installazioni precedenti alla correzione: nginx rimandava l'elenco a `/documents/` e il backend di nuovo a `/documents` (ciclo di redirect) | Aggiornare il rilascio (§9): la configurazione ha la location esatta `= /api/v1/documents`; `lan-smoke.mjs` controlla l'elenco senza seguire i redirect |
 | 400 "Invalid host header" | Il nome usato dal browser non è `LAN_SERVER_NAME` | Usare il nome configurato (o aggiornare `lan.conf` e `up -d`) |
 
 ## 8. Backup e restore (PR-10c)

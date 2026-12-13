@@ -120,6 +120,16 @@ server {
             proxy_buffering off;
         }
 
+        # Elenco e creazione dei documenti (GET/POST /documents, senza barra finale). Senza questa
+        # location esatta nginx risponderebbe 301 verso /documents/ (location con "/" finale e
+        # proxy_pass) e il backend 307 di nuovo verso /documents: ciclo di redirect (pilota).
+        location = /api/v1/documents {
+            include /etc/nginx/snippets/inventory-proxy.conf;
+            proxy_read_timeout 60s;
+            proxy_send_timeout 60s;
+            proxy_buffering off;
+        }
+
         # Documenti (D18): upload fino a 50 MB come MAX_FILE_SIZE del backend; timeout oltre
         # i 60 s dell'estrazione OCR (POST /documents/{id}/ocr).
         location /api/v1/documents/ {
