@@ -36,6 +36,12 @@ Tutti i servizi hanno `restart: unless-stopped` (tranne `migrate`) e log `json-f
   riproducibile: appena il repository OCR avrà un tag (Q-L11, OCR-1) si imposta
   `LAN_OCR_IMAGE=invapp-ocr-service:<versione>` in `lan.conf`.
 - Un nome DNS per il server (Q-L2) e un certificato per quel nome (§4).
+- **Permessi**: clonare, aggiornare e installare con `umask 022` (il default di Ubuntu). Con un
+  umask che toglie la lettura agli altri utenti (es. `077`) git crea file `600` e cartelle `700`.
+  Le immagini rendono comunque leggibili i file copiati dal checkout (`chmod` nei Dockerfile di
+  backend e web), ma l'installer lo segnala tra i prerequisiti con il comando per allineare il
+  checkout (`chmod -R go+rX <repository>`); `scripts/lan-install.sh --check-permissions` esegue
+  solo questo controllo (exit 1 se trova problemi). La cartella di stato resta privata (`700`).
 
 ## 3. File e cartella di stato
 
@@ -180,6 +186,7 @@ verifica TLS: solo per lo stack di prova con certificato autofirmato.
 |---|---|---|
 | `ocr` riparte in ciclo con `tarfile.ReadError: unexpected end of data` | Il primo download dei modelli si è interrotto (container ricreato o rete caduta) e il servizio OCR non scarta l'archivio troncato (difetto del repository OCR, da OCR-1) | `scripts/lan-compose.sh rm -sf ocr`, `docker volume rm <progetto>_ocr-models`, `scripts/lan-compose.sh up -d ocr` e attendere senza interrompere |
 | `migrate` esce con 1 | Migrazione fallita o configurazione del backend non valida | `scripts/lan-compose.sh logs migrate`; il backend resta fermo finché `migrate` non riesce |
+| `migrate` esce con 255: `No config file 'alembic.ini' found` | Immagine costruita, prima della correzione dei Dockerfile, da un checkout fatto con umask `077` (file `600` illeggibili per l'utente `app`) | `scripts/lan-install.sh --check-permissions`; `chmod -R go+rX <repository>` e rilanciare l'installer (idempotente), che ricostruisce le immagini |
 | `/ready` 200 con `"ocr": false` | OCR in avvio o fermo | `scripts/lan-compose.sh ps ocr`; l'estrazione risponde 502 finché l'OCR non è pronto |
 | 400 "Invalid host header" | Il nome usato dal browser non è `LAN_SERVER_NAME` | Usare il nome configurato (o aggiornare `lan.conf` e `up -d`) |
 
