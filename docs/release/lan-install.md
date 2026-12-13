@@ -36,6 +36,12 @@ Tutti i servizi hanno `restart: unless-stopped` (tranne `migrate`) e log `json-f
   riproducibile: appena il repository OCR avrà un tag (Q-L11, OCR-1) si imposta
   `LAN_OCR_IMAGE=invapp-ocr-service:<versione>` in `lan.conf`.
 - Un nome DNS per il server (Q-L2) e un certificato per quel nome (§4).
+- **Barra finale e redirect**: il backend serve gli elenchi senza barra finale (`/api/v1/products`);
+  la forma con la barra riceve un solo 307 verso quella senza, sulla stessa origine pubblica
+  (nome e porta HTTPS). Il frontend usa sempre la forma senza barra. `lan-smoke.mjs` controlla
+  tutti gli elenchi (`documents`, `inventory`, `lots`, `movements`, `preparations`, `products`,
+  `recipes`, `suppliers`) nelle due forme. `uvicorn --proxy-headers --forwarded-allow-ips "*"`
+  è accettabile perché il backend non pubblica porte: lo raggiunge solo nginx.
 - **Permessi**: clonare, aggiornare e installare con `umask 022` (il default di Ubuntu). Con un
   umask che toglie la lettura agli altri utenti (es. `077`) git crea file `600` e cartelle `700`.
   Le immagini rendono comunque leggibili i file copiati dal checkout (`chmod` nei Dockerfile di
@@ -188,7 +194,8 @@ verifica TLS: solo per lo stack di prova con certificato autofirmato.
 | `migrate` esce con 1 | Migrazione fallita o configurazione del backend non valida | `scripts/lan-compose.sh logs migrate`; il backend resta fermo finché `migrate` non riesce |
 | `migrate` esce con 255: `No config file 'alembic.ini' found` | Immagine costruita, prima della correzione dei Dockerfile, da un checkout fatto con umask `077` (file `600` illeggibili per l'utente `app`) | `scripts/lan-install.sh --check-permissions`; `chmod -R go+rX <repository>` e rilanciare l'installer (idempotente), che ricostruisce le immagini |
 | `/ready` 200 con `"ocr": false` | OCR in avvio o fermo | `scripts/lan-compose.sh ps ocr`; l'estrazione risponde 502 finché l'OCR non è pronto |
-| Pagina Documenti: la cronologia non si carica; `GET /api/v1/documents` risponde 301 verso `/documents/` | Installazioni precedenti alla correzione: nginx rimandava l'elenco a `/documents/` e il backend di nuovo a `/documents` (ciclo di redirect) | Aggiornare il rilascio (§9): la configurazione ha la location esatta `= /api/v1/documents`; `lan-smoke.mjs` controlla l'elenco senza seguire i redirect |
+| Pagina Documenti: la cronologia non si carica; `GET /api/v1/documents` risponde 301 verso `/documents/` (ciclo con il 307 del backend) | Installazioni precedenti alla correzione: la location dei documenti finiva con `/` e nginx, con `proxy_pass`, risponde da sé 301 alla forma senza barra; il backend serve gli elenchi senza barra e rimanda la forma con la barra | Aggiornare il rilascio (§9). Regola della configurazione: nessuna location verso il backend con `/` finale nel prefisso (test `scripts/lib/lanNginx.test.mjs`) |
+| Con `--https-port` diversa da 443, un elenco chiesto con la barra finale (`/api/v1/products/`) porta a `https://<nome>/…` sulla 443 | Installazioni precedenti alla correzione: nginx inoltrava `Host $host`, senza porta, e il backend costruisce da lì l'URL assoluto del suo 307 | Aggiornare il rilascio (§9): nginx inoltra `Host` e `X-Forwarded-Host` come `<nome>:<porta pubblicata>` (porta da `LAN_HTTPS_PORT`, non dal client) e `X-Forwarded-Port` |
 | 400 "Invalid host header" | Il nome usato dal browser non è `LAN_SERVER_NAME` | Usare il nome configurato (o aggiornare `lan.conf` e `up -d`) |
 
 ## 8. Backup e restore (PR-10c)
