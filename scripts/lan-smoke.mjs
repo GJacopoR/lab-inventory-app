@@ -152,6 +152,13 @@ const loggedIn = await check('POST /api/v1/auth/login = 200, cookie Secure e Htt
 
 if (loggedIn) {
   await check('GET /api/v1/auth/me = 200', async () => expectStatus(await api('/api/v1/auth/me'), 200));
+  // Elenco documenti senza barra finale (pagina Documenti): 200 diretto, nessun redirect
+  // (prima nginx 301 → /documents/ e backend 307 → /documents, in ciclo).
+  await check('GET /api/v1/documents = 200 senza redirect', async () => {
+    const res = await api('/api/v1/documents?limit=1', { redirect: 'manual' });
+    expectStatus(res, 200);
+    if (!Array.isArray(await res.json())) throw new Error('risposta non è un elenco');
+  });
 
   if (!args.skipUpload) {
     await check('Upload 20 MB attraverso nginx = 201, poi eliminato', async () => {
