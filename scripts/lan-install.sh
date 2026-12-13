@@ -16,6 +16,7 @@
 #   --ocr-image IMG      Immagine del servizio OCR (default: invapp-ocr-service-ocr-service:latest)
 #   --ocr-memory M       Limite di memoria del container OCR (default: 4g)
 #   --no-admin           Non chiede di creare il primo amministratore
+#   --check-permissions  Controlla solo umask e permessi del checkout ed esce (1 se ci sono problemi)
 #
 # Backup (PR-10c, lan-install.md §8). Le prime tre valgono alla prima installazione (lan.conf):
 #   --backup-dir DIR       Cartella dei backup (default: <stato>/backups)
@@ -59,7 +60,7 @@ SYSTEMD_DIR="/etc/systemd/system"
 SYSTEMD_DIR_SET=0
 SYSTEMCTL="${LAN_SYSTEMCTL:-systemctl}"
 
-usage() { sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 fail() { echo "Errore: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
 
@@ -78,6 +79,7 @@ while [ $# -gt 0 ]; do
     --ocr-image) need_value "$1" "${2:-}"; OCR_IMAGE="$2"; shift 2 ;;
     --ocr-memory) need_value "$1" "${2:-}"; OCR_MEMORY="$2"; shift 2 ;;
     --no-admin) CREATE_ADMIN=0; shift ;;
+    --check-permissions) TIMER_ACTION="permissions"; shift ;;
     --backup-dir) need_value "$1" "${2:-}"; BACKUP_DIR_OPT="$2"; shift 2 ;;
     --backup-copy-dir) need_value "$1" "${2:-}"; BACKUP_COPY_DIR_OPT="$2"; shift 2 ;;
     --backup-schedule) need_value "$1" "${2:-}"; BACKUP_SCHEDULE_OPT="$2"; shift 2 ;;
@@ -156,6 +158,38 @@ timer_remove() {
   fi
 }
 
+# --- Umask e permessi del checkout -----------------------------------------------------------
+# Con un umask che toglie la lettura agli "altri" (es. 077) git crea file 600 e cartelle 700.
+# Le immagini normalizzano i permessi (chmod nei Dockerfile), ma i file restano privati sull'host
+# e un aggiornamento (git pull, lan-update.sh) li ricrea così. Avviso chiaro, non blocca.
+check_permissions() {
+  local um problems=0 private count
+  um="$(umask)"
+  if [ $(( 8#$um & 8#044 )) -ne 0 ]; then
+    problems=1
+    echo "ATTENZIONE: umask $um troppo restrittivo: i file creati da git e dagli aggiornamenti non sono"
+    echo "  leggibili dagli altri utenti (nei container: app, nginx). Imposta 'umask 022' nella shell"
+    echo "  prima di clonare, aggiornare o installare (docs/release/lan-install.md, Permessi)."
+  fi
+  private="$(find "$ROOT/backend/alembic.ini" "$ROOT/backend/alembic" "$ROOT/backend/app" \
+    "$ROOT/deploy/lan/nginx" "$ROOT/public" "$ROOT/src" "$ROOT/index.html" \
+    \( -type f ! -perm -o=r \) -o \( -type d ! -perm -o=rx \) 2>/dev/null || true)"
+  if [ -n "$private" ]; then
+    problems=1
+    count="$(printf '%s\n' "$private" | wc -l | tr -d ' ')"
+    echo "ATTENZIONE: $count file o cartelle del checkout non sono leggibili dagli altri utenti, es.:"
+    printf '%s\n' "$private" | head -n 3 | sed "s#^$ROOT/#  #"
+    echo "  Le immagini li rendono leggibili (chmod nei Dockerfile); per allineare il checkout:"
+    echo "  chmod -R go+rX \"$ROOT\""
+  fi
+  [ "$problems" = "0" ] && echo "Permessi: umask $um, file del checkout leggibili."
+  return "$problems"
+}
+
+if [ "$TIMER_ACTION" = "permissions" ]; then
+  check_permissions
+  exit $?
+fi
 if [ -n "$TIMER_ACTION" ]; then
   if [ "$TIMER_ACTION" = "install" ]; then timer_install; else timer_remove; fi
   exit 0
@@ -169,6 +203,7 @@ docker info >/dev/null 2>&1 || fail "il demone Docker non risponde."
 command -v openssl >/dev/null 2>&1 || fail "openssl non trovato (serve per generare i segreti)."
 command -v curl >/dev/null 2>&1 || fail "curl non trovato (serve per il controllo finale)."
 echo "docker, docker compose, openssl e curl presenti."
+check_permissions || true
 
 mkdir -p "$STATE_DIR"
 STATE_DIR="$(cd "$STATE_DIR" && pwd)"
