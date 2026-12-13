@@ -46,5 +46,6 @@ For exhaustive checks, see `MANUAL_CHECKLIST.md`.
 | GitHub Pages 404 on refresh | Verify `/dist/404.html` exists; test `sessionStorage.redirect` handling |
 | Service worker not registered | Check browser DevTools > Application > Service Workers; verify `index.html` inline registration |
 | Offline not working | Verify NavigationRoute in /dist/sw.js; check network tab for uncached requests |
+| LAN release: `migrate` fails with `No config file 'alembic.ini' found` | Checkout made with a restrictive umask (`077`): run `scripts/lan-install.sh --check-permissions`, then `chmod -R go+rX <repository>` and re-run the installer. Clone and update with `umask 022` (`docs/release/lan-install.md` §2, §7) |
 
 See `docs/pwa-and-deploy.md` for PWA configuration details.

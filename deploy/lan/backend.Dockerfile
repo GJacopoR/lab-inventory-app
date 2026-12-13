@@ -23,6 +23,9 @@ RUN grep -v -E '^(pytest|testcontainers)' /tmp/requirements.txt > /tmp/requireme
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
+# Permessi espliciti: COPY conserva quelli del checkout, che con un umask restrittivo (077)
+# sono 600/700 e illeggibili per l'utente app (alembic.ini → "No config file", PR pilota).
+RUN chmod -R u=rwX,go=rX /app/alembic.ini /app/alembic /app/app
 
 # Utente senza privilegi; la cartella degli upload è un volume (UPLOAD_DIR, audit D17).
 RUN groupadd --system --gid 10001 app \
