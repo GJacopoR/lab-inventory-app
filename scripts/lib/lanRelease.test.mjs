@@ -346,7 +346,9 @@ test('status: tutto in ordine → esito 0; backup fallito o certificato in scade
   assert.equal(res.code, 0, res.out);
   assert.match(res.out, /in esercizio\s+v1/);
   assert.match(res.out, /revisione Alembic\s+012_db_constraints/);
-  assert.match(res.out, /ultimo backup\s+backup-\d{8}T\d{6}Z \(0 h fa\)/);
+  assert.match(res.out, /ultimo backup\s+backup-\d{8}T\d{6}Z \(\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, 0 h fa\)/);
+  assert.match(res.out, /esito ultimo backup\s+OK/);
+  assert.match(res.out, /URL\s+https:\/\//);
   assert.match(res.out, /Esito: OK/);
   const soon = sb.run('lan-status.sh', [], { LAN_STATUS_CERT_MIN_DAYS: '120' });
   assert.equal(soon.code, 1);
@@ -355,6 +357,7 @@ test('status: tutto in ordine → esito 0; backup fallito o certificato in scade
   const failed = sb.run('lan-status.sh');
   assert.equal(failed.code, 1);
   assert.match(failed.out, /ultimo backup\s+FALLITO/);
+  assert.doesNotMatch(failed.out, /esito ultimo backup\s+OK/);
 });
 
 test('status: nessun backup e rollback disponibile dopo un update', () => {
