@@ -188,6 +188,7 @@ Sensitive areas include:
 - `src/components/ui/LabelPreviewModal.tsx`
 - `src/components/ui/Modal.tsx`
 - `src/components/ui/AuthenticatedShell.tsx`
+- LAN CLI `./inventory`: a thin wrapper over the `scripts/lan-*` scripts (never duplicate their logic; every command runs with `umask 022`). `./inventory update` and `./inventory install` follow the same rules as `lan-update.sh`/`lan-install.sh` (never from this repository); `start`, `stop`, `restore --replace-live` on a real installation only on explicit user request; `status` and `doctor` are read-only. Prove with `scripts/lib/inventoryCli.test.mjs` (`npm run test:scripts`), update `docs/release/lan-install.md` §0
 - LAN release packaging: `deploy/lan/` (Compose, Dockerfile, nginx) and `scripts/lan-install.sh`, `scripts/lan-compose.sh` (prove with the test project and `scripts/lan-smoke.mjs`, update `docs/release/lan-install.md`)
 - LAN update and rollback: `scripts/lan-update.sh`, `scripts/lan-rollback.sh`, `scripts/lan-status.sh`, `scripts/lib/lan-release-lib.sh` (never switch before backup, `check-data` and a successful migration; prove with `npm run test:scripts` and `npm run lan:update-drill`, update `docs/release/lan-install.md` §9)
 - LAN backup and restore: `scripts/lan-backup.sh`, `scripts/lan-restore.sh`, `scripts/lib/lan-backup-lib.sh` (retention and restore must only ever touch `backup-*` folders inside a folder with the `.lan-backups` marker; prove with `npm run test:scripts` and `npm run lan:backup-drill`, update `docs/release/lan-install.md` §8)

@@ -8,6 +8,61 @@ copia fuori sede configurata (§8.3) e una prova di restore riuscita (§8.7).
 Niente in questi script dipende da un server, un utente, un NAS o un percorso fisso: tutto
 passa da `lan.conf` o dalle opzioni, con i default indicati qui.
 
+## 0. Avvio rapido (`./inventory`)
+
+`./inventory`, nella radice del checkout di esercizio, è il punto d'ingresso unico. Non
+duplica la logica: richiama gli script descritti nelle sezioni seguenti.
+
+```bash
+./inventory install --server-name <nome o IP>   # prima installazione (§5, lan-install.sh)
+./inventory start                               # avvia e aspetta /ready, stampa URL e versione
+./inventory status                              # container, salute, versione, URL, ultimo backup, disco
+./inventory doctor                              # diagnosi con cosa correggere
+./inventory logs backend -n 200                 # log di un servizio (db, migrate, backend, web, ocr); -f per seguirli
+./inventory backup                              # backup adesso (§8); --list, --verify
+./inventory restore latest --check              # prova di restore (§8.6)
+./inventory update v1.2.0                       # update a un tag di rilascio (§9.2)
+./inventory stop                                # ferma i container; dati e volumi restano
+```
+
+| Comando | Script richiamato | Note |
+|---|---|---|
+| `start [--timeout S]` | `lan-compose.sh up -d --wait` | Controlla Docker attivo, `lan.conf`, segreti e certificati presenti, porte libere (o già del container `web`), umask e permessi (solo avviso); avvia `db`, `migrate`, `backend`, `web`, poi `ocr`; aspetta `/ready` attraverso nginx (default 180 s). Idempotente: con lo stack già avviato non ricrea nulla |
+| `stop` | `lan-compose.sh stop` | I container fermati a mano non ripartono al riavvio del computer finché non si esegue `start` |
+| `status` | `lan-status.sh` | Esito 1 se c'è un problema (§9.4) |
+| `logs [servizio] [-n N] [-f]` | `lan-compose.sh logs` | Default: tutti i servizi, 100 righe |
+| `backup`, `restore`, `update <tag>` | `lan-backup.sh`, `lan-restore.sh`, `lan-update.sh` | Stesse opzioni degli script |
+| `doctor` | `lan-install.sh --check-permissions` più controlli propri | Vedi sotto. Esito 1 se c'è almeno un PROBLEMA |
+| `install`, `smoke` | `lan-install.sh`, `lan-smoke.mjs` | `smoke` prende `--base` e `--http-base` da `lan.conf` |
+
+**Cartella di stato**: `--state-dir <cartella>` (prima del comando), altrimenti `LAN_STATE_DIR`,
+altrimenti il percorso scritto nel file `.inventory-state` accanto a `./inventory` (una riga,
+ignorato da git, non toccato dagli update), altrimenti `deploy/lan/state/`. Esempio per una
+cartella di stato fuori dal checkout: `echo /srv/inventory/state > .inventory-state`.
+
+**umask**: ogni comando di `./inventory` gira con `umask 022`, quindi `update` (che fa
+`git checkout`) non crea file illeggibili per i container anche da una shell con `umask 077`.
+Restano da correggere a mano clone e `git pull` fuori dalla CLI (§2, Permessi).
+
+**`doctor`** controlla, con la correzione indicata accanto a ogni avviso:
+
+| Area | Controllo | Problema (esito 1) / avviso |
+|---|---|---|
+| Docker | demone, `docker compose` v2, memoria assegnata, avvio automatico (Docker Desktop: "Start Docker Desktop when you sign in"; Linux: `systemctl is-enabled docker`) | memoria sotto `LAN_OCR_MEMORY` + 1 GB / sotto + 2 GB; avvio automatico assente (avviso) |
+| Container | restart policy di ogni container del progetto | diversa da `unless-stopped` (`no` per `migrate`) |
+| Rete | `LAN_SERVER_NAME`: nome risolto, IP assegnato a questo computer, IP statico o DHCP | IP non di questo computer / IP via DHCP, `localhost` (avvisi) |
+| Porte | `LAN_HTTPS_PORT` e `LAN_HTTP_PORT` | occupate da un altro programma |
+| Permessi | umask della shell, file del checkout leggibili, cartella di stato 700 | file illeggibili / umask restrittivo (avviso) |
+| Disco | spazio libero nel checkout e nella cartella dei backup | sotto 2 GB / sotto 10 GB (avviso) |
+| Certificato | scadenza e nome del server nel certificato (SAN) | scaduto o entro 14 giorni, nome non coperto / entro 30 giorni (avviso) |
+
+**Dopo il riavvio del computer**: tutti i servizi tranne `migrate` hanno `restart: unless-stopped`
+(test `inventoryCli.test.mjs`, `doctor` lo verifica sui container), quindi ripartono da soli appena
+Docker riparte. Su Linux basta il servizio `docker` abilitato al boot. Su macOS con Docker Desktop
+servono "Start Docker Desktop when you sign in" e l'accesso dell'utente (anche automatico): senza
+accesso Docker Desktop non parte. Verificato sul pilota (2026-12-13): policy corrette su `db`,
+`backend`, `web`, `ocr` e Docker Desktop con avvio all'accesso.
+
 ## 1. Cosa gira
 
 | Servizio | Immagine | Porte pubblicate | Volumi | Note |
@@ -47,7 +102,9 @@ Tutti i servizi hanno `restart: unless-stopped` (tranne `migrate`) e log `json-f
   Le immagini rendono comunque leggibili i file copiati dal checkout (`chmod` nei Dockerfile di
   backend e web), ma l'installer lo segnala tra i prerequisiti con il comando per allineare il
   checkout (`chmod -R go+rX <repository>`); `scripts/lan-install.sh --check-permissions` esegue
-  solo questo controllo (exit 1 se trova problemi). La cartella di stato resta privata (`700`).
+  solo questo controllo (exit 1 se trova problemi), ripreso da `./inventory doctor` e, come
+  avviso, da `./inventory start`; i comandi di `./inventory` girano con `umask 022` (§0). La
+  cartella di stato resta privata (`700`).
 
 ## 3. File e cartella di stato
 
@@ -449,9 +506,10 @@ usa `--restore-backup`. Alla fine il rollback verifica immagine, revisione Alemb
 
 ### 9.4 Stato
 
-`scripts/lan-status.sh` mostra, in sola lettura: versione in esercizio e versione per il
-rollback, ultimo evento di `releases.log`, stato e immagine di ogni servizio, `/ready` dal backend
-e attraverso nginx, revisione Alembic, ultimo backup (età), avviso `BACKUP_FAILED`, ultima prova
+`scripts/lan-status.sh` (o `./inventory status`) mostra, in sola lettura: versione in esercizio,
+URL pubblico e versione per il rollback, ultimo evento di `releases.log`, stato e immagine di ogni
+servizio, `/ready` dal backend e attraverso nginx, revisione Alembic, ultimo backup (data UTC, età
+ed esito), avviso `BACKUP_FAILED`, ultima prova
 di restore, copia fuori sede montata, spazio libero, timer di backup e scadenza del certificato.
 Esce con 1 se c'è un problema (servizio non sano, `/ready` diverso da 200, ultimo backup fallito
 o più vecchio di 36 ore, certificato in scadenza entro 14 giorni; soglie in
@@ -518,3 +576,11 @@ Esito delle prove di PR-10b, PR-10c e PR-10d: [`lan-release-design.md`](lan-rele
 - Immagine OCR `latest` non riproducibile finché il repository OCR non ha un tag (Q-L11).
 - `scripts/install-m1b.sh` e `systemd/inventory-backend.service` (installazione sull'host,
   M1B-A) restano come riferimento finché questa installazione non è provata sul server reale.
+- `./inventory` e gli script sono bash (macOS e Linux). **Windows è fuori perimetro**; servirebbe:
+  esecuzione dentro WSL2 (Ubuntu) con Docker Desktop in modalità WSL2 e il checkout nel filesystem
+  Linux (non in `/mnt/c`, per permessi e prestazioni), oppure un wrapper `inventory.ps1` che chiami
+  `wsl ./inventory`; in `doctor` i controlli di rete e porte con `Get-NetIPAddress`/`netstat`
+  invece di `ip`/`ifconfig`, l'avvio automatico con l'opzione di Docker Desktop e un'attività
+  pianificata all'accesso; backup pianificati con l'Utilità di pianificazione invece di systemd o
+  cron; firewall di Windows aperto su 443/80 e il port forwarding di WSL2 verso la LAN
+  (`networkingMode=mirrored`); fine riga LF forzati (`.gitattributes`) per gli script.
