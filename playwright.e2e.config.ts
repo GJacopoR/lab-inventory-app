@@ -25,6 +25,7 @@ export default defineConfig({
     'dexie-cache.spec.ts',
     'recipes-labels.spec.ts',
     'inventory-mobile.spec.ts',
+    'label-print.spec.ts',
   ],
   // Le spec condividono il DB E2E: esecuzione seriale.
   fullyParallel: false,
@@ -51,15 +52,15 @@ export default defineConfig({
       testIgnore: ['inventory-mobile.spec.ts'],
       use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:5174' },
     },
-    // Viewport dei telefoni del pilota (D38): iPhone su WebKit, Android su Chromium.
+    // Viewport dei telefoni del pilota (D38, D39/D40): iPhone su WebKit, Android su Chromium.
     {
       name: 'mobile-iphone',
-      testMatch: ['inventory-mobile.spec.ts'],
+      testMatch: ['inventory-mobile.spec.ts', 'label-print.spec.ts'],
       use: { ...devices['iPhone 13'], baseURL: 'http://localhost:5174' },
     },
     {
       name: 'mobile-android',
-      testMatch: ['inventory-mobile.spec.ts'],
+      testMatch: ['inventory-mobile.spec.ts', 'label-print.spec.ts'],
       use: { ...devices['Pixel 7'], baseURL: 'http://localhost:5174' },
     },
   ],

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { Modal } from './Modal';
 import { Button } from './Button';
 import { RecipePreparation, StorageCondition } from '../../domain/recipeTypes';
@@ -25,6 +26,21 @@ const allergenLabels: Record<string, string> = {
   lupin: 'Lupino',
   molluscs: 'Molluschi',
 };
+
+// Stampa dell'etichetta (D40). A schermo il blocco .print-label è nascosto; in stampa ogni altro
+// figlio di <body> (#root con pagina e modale, altri portal) è display:none, quindi non occupa
+// pagine, e .print-label resta in flusso normale senza position: fixed.
+export const PRINT_LABEL_CSS = `
+  @media screen {
+    .print-label { display: none !important; }
+  }
+  @media print {
+    html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+    body > *:not(.print-label) { display: none !important; }
+    .print-none { display: none !important; }
+    .print-label { display: block !important; position: static !important; break-inside: avoid; page-break-inside: avoid; }
+  }
+`;
 
 export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   isOpen,
@@ -112,23 +128,13 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         </div>
       </Modal>
 
-      {/* Print-only label (hidden until print) */}
-      {isOpen && (
+      {/* Blocco di sola stampa (D40): in un portal su <body>, fuori da #root. A schermo è
+          nascosto; in stampa si vede solo lui, in flusso normale: una sola etichetta, una pagina.
+          Prima la pagina era nascosta con visibility (occupava ancora spazio) e l'etichetta era
+          position: fixed, che il browser ripete su ogni pagina stampata. */}
+      {isOpen && createPortal(
         <>
-          <style>{`
-            @media print {
-              body * { visibility: hidden; }
-              .print-label, .print-label * { visibility: visible !important; }
-              .print-none { display: none !important; }
-              .print-label {
-                position: fixed !important;
-                left: 0 !important;
-                top: 0 !important;
-                width: 100vw !important;
-                height: 100vh !important;
-              }
-            }
-          `}</style>
+          <style>{PRINT_LABEL_CSS}</style>
           <div className="print-label">
           <div className="p-8 max-w-sm mx-auto">
             <div className="border-2 border-black p-6 text-center">
@@ -164,7 +170,8 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
             </div>
           </div>
           </div>
-        </>
+        </>,
+        document.body,
       )}
     </>
   );

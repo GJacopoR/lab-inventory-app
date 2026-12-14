@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 vi.mock('../auth/AuthContext', () => ({
   useCapabilities: vi.fn(() => ({
@@ -184,5 +184,39 @@ describe('Etichette', () => {
     expect(await screen.findByText('Lotto L20260310-01')).toBeInTheDocument();
     expect(screen.getByText('Annullata')).toBeInTheDocument();
     await waitFor(() => expect(repo.listPreparationsBackend).toHaveBeenCalledTimes(1));
+  });
+
+  it('D39: da ?prep= la modale si apre e stampa una volta; Chiudi toglie ?prep= e non la riapre', async () => {
+    const fixture = (await import('../test/fixtures/backendPreparation.json')).default;
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([repo.mapPreparation(fixture)]);
+    const print = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+    let search = '';
+    const Spy = () => {
+      search = useLocation().search;
+      return null;
+    };
+    render(
+      <MemoryRouter initialEntries={['/labels?prep=42']}>
+        <Routes><Route path="/labels" element={<><Labels /><Spy /></>} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('heading', { name: 'Anteprima etichetta' })).toBeInTheDocument();
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1), { timeout: 2000 });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' })).toBeNull());
+    expect(search).toBe('');
+    await new Promise((r) => setTimeout(r, 800));
+    expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' })).toBeNull();
+    expect(print).toHaveBeenCalledTimes(1);
+
+    // Riaperta dall'archivio: nessuna stampa automatica, e Chiudi funziona.
+    fireEvent.click(screen.getByText('Lotto L20260310-01'));
+    expect(await screen.findByRole('heading', { name: 'Anteprima etichetta' })).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 800));
+    expect(print).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' })).toBeNull());
+    print.mockRestore();
   });
 });

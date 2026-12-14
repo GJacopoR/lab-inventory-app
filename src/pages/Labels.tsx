@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { RecipePreparation } from '../domain/recipeTypes';
 import {
   PreparationView,
@@ -15,6 +15,10 @@ import { AnimatedPage } from '../components/ui/PageHeader';
  */
 const Labels: React.FC = () => {
   const location = useLocation();
+  const navigate = useNavigate();
+  // Preparazione di ?prep= già aperta e già stampata automaticamente (D39): una volta sola.
+  const autoOpenedFor = useRef<string | null>(null);
+  const autoPrintedFor = useRef<string | null>(null);
 
   const formatDate = (date?: string | null): string => {
     if (!date) return 'N/A';
@@ -50,7 +54,8 @@ const Labels: React.FC = () => {
 
   // Auto-open preview if prep ID is passed in URL - load the specific prep if needed
   useEffect(() => {
-    if (prepId && !selectedPreparation && !loading) {
+    if (prepId && !selectedPreparation && !loading && autoOpenedFor.current !== prepId) {
+      autoOpenedFor.current = prepId;
       // First check if already in loaded preparations
       const existing = preparations.find(p => String(p.id) === prepId);
       if (existing) {
@@ -70,8 +75,9 @@ const Labels: React.FC = () => {
 
   // Auto-trigger print when preview opens via URL param (direct from recipe)
   useEffect(() => {
-    if (showPreview && prepId) {
+    if (showPreview && prepId && autoPrintedFor.current !== prepId) {
       const timer = setTimeout(() => {
+        autoPrintedFor.current = prepId;
         window.print();
       }, 500);
       return () => clearTimeout(timer);
@@ -91,6 +97,9 @@ const Labels: React.FC = () => {
   const closePreview = () => {
     setShowPreview(false);
     setSelectedPreparation(null);
+    // Senza togliere ?prep= l'effetto sopra riapriva la modale e rilanciava la stampa (D39).
+    // replace: "indietro" non riporta alla modale.
+    if (prepId) navigate('/labels', { replace: true });
   };
 
   return (

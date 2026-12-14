@@ -69,7 +69,7 @@ Non può:
 | `npm run e2e:restart:backend` | Riavvia solo il backend E2E (8010) |
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
-| `npm run e2e:test` | Avvia stack, verifica salute, esegue tutti i progetti di `playwright.e2e.config.ts`: `chromium-e2e` (10 spec, desktop) più `mobile-iphone` (WebKit, iPhone 13) e `mobile-android` (Chromium, Pixel 7) per `inventory-mobile.spec.ts` |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue tutti i progetti di `playwright.e2e.config.ts`: `chromium-e2e` (11 spec, desktop) più `mobile-iphone` (WebKit, iPhone 13) e `mobile-android` (Chromium, Pixel 7) per `inventory-mobile.spec.ts` e `label-print.spec.ts` |
 | `npm run e2e:venv` | Crea o aggiorna `backend/.venv-e2e` (Python >= 3.11, dipendenze di `requirements.txt` con i vincoli di `requirements.lock`). Il lifecycle E2E lo usa quando esiste; `backend/.venv` (demo, Python 3.9) non viene toccato |
 | `npm run e2e:backend:test [-- <pytest args>]` | pytest sul database dedicato `inventory_test` (stesso PostgreSQL 55433), ricreato vuoto a ogni esecuzione; schema via `alembic upgrade head`, tabelle svuotate prima di ogni test. Non serve il backend avviato e `inventory_e2e` non viene toccato. Senza `DATABASE_URL` `cd backend && pytest` usa testcontainers |
 | `npm run e2e:db:reset -- --yes-reset-e2e` | **Solo l'utente.** Cancella e ricrea `inventory_e2e`, applica Alembic e il seed (solo l'admin E2E). Rifiuta senza il flag, se nome/porta non sono `inventory_e2e`/55433 o se lo stack è acceso |
@@ -124,11 +124,11 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 ## Critical Invariants
 
 1. **PostgreSQL (backend FastAPI) is the only source of truth** for the MVP (audit decision Q2, 2026-12-05). IndexedDB/Dexie is a read-only cache for backend entities, kept in the `cache_*` tables: backend repositories write only there, never with `clear()`, and never touch the legacy local tables (`suppliers`, `products`, `lots`, `movements`, `documents`), which feed the migration page and the backup (PR-5, `docs/decisions/006-dexie-backend-cache.md`). Since PR-6 the Inventory page reads the backend only (`GET /inventory`, read-only); Since PR-12b Recipes, RecipeDetail and Labels read and write only through the backend (`/api/v1/recipes`, `/api/v1/preparations`, `src/repositories/recipeBackendRepository.ts`, design `docs/design/recipes-labels-backend.md`); the local recipe and inventory tables are read-only legacy data, imported once per device from the Migration page (PR-12c, `POST /api/v1/recipes/import`, idempotent); no new Dexie cache and no offline reprint. The old invariant "All data lives in IndexedDB" is obsolete.
-2. `LabelPreviewModal` is the **single source of truth** for label preview/print - uses `print-none` and `print-label` CSS classes
+2. `LabelPreviewModal` is the **single source of truth** for label preview/print - uses `print-none` and `print-label` CSS classes. The `.print-label` block is a portal on `<body>` (outside `#root`), hidden on screen; in print only it is shown, in normal flow (`PRINT_LABEL_CSS`, D40): never `visibility: hidden` on the page or `position: fixed` on the label, which printed one copy per page
 3. Service worker registration is **inline in index.html** (not auto-injected) - detects `/lab-inventory-app/` path at runtime
 4. Manifest uses **relative paths** (`.`) for GitHub Pages compatibility
 5. Build with `GITHUB_PAGES=true` for correct base paths
-6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present
+6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present, once per preparation; closing the preview removes `?prep=` (replace) so it never reopens (D39)
 7. Demo seed data (`src/seeds/seedData.ts`, `seedDemoInventory`) is written **only in development builds**; production builds never seed and Dexie has no `users` table (audit D29).
 8. **Vincoli DB (PR-9, migrazione 012)**: lotti univoci per `(product_id, lot_number)`, SKU univoco se valorizzato, quantità `numeric(14,3)` esposte come numeri JSON, `Lot.quantity` bloccata dopo il primo movimento. I modelli ORM devono coincidere con lo schema Alembic (`alembic check` nel job CI `migrations`): ogni modifica allo schema passa da una nuova revisione Alembic con i modelli allineati.
 9. **Dipendenze del backend (PR-11)**: Python 3.12 in immagine e CI; ogni versione è fissata in `backend/requirements.lock` (`scripts/backend-lock.sh`) e controllata da `scripts/backend-audit.sh` (job CI `deps-audit`, eccezioni motivate in `backend/audit-ignore.txt`). Nessuna dipendenza nuova senza approvazione dell'utente. Il codice del backend resta compatibile anche con Python 3.9 e le vecchie versioni di `backend/.venv` finché la demo non viene aggiornata.
@@ -138,7 +138,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 ## Sensitive Components
 
 - **Do not** modify `vite.config.mts` PWA settings without testing installability
-- **Do not** change `LabelPreviewModal` without checking print output (both modal preview and print-only `.print-label` div)
+- **Do not** change `LabelPreviewModal` without checking print output (both modal preview and print-only `.print-label` div): `LabelPreviewModal.compare.test.tsx` and `LabelPreviewModal.print.test.tsx` (markup identical to `src/test/fixtures/labelMarkup.pre-pr-b.json`), `tests/e2e/label-print.spec.ts` (1-page PDF in A6 and A4) and a real print
 - **Do not** alter `public/404.html` without testing deep-link refresh
 - `src/repositories/db.ts` schemas are live - changes require migration logic
 
