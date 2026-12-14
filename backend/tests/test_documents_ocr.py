@@ -154,7 +154,7 @@ class TestRunOCR:
         assert response.status_code == 404
 
     async def test_ocr_down(self, client: AsyncClient, admin_user, db_session, ocr_document: Document):
-        """OCR service non raggiungibile -> 502, status ocr_error."""
+        """OCR service non raggiungibile -> 503 (D42: distinto dal 502 di un errore dell'OCR), status ocr_error."""
         await _login_as_admin(client)
         import httpx
 
@@ -164,7 +164,7 @@ class TestRunOCR:
             mock_client_class.return_value = mock_client
             response = await client.post(f"/api/v1/documents/{ocr_document.id}/ocr")
 
-        assert response.status_code == 502, response.text
+        assert response.status_code == 503, response.text
         detail = response.json()["detail"]
         assert "raggiungibile" in detail
         # C4: nessun URL interno, path o corpo grezzo dell'OCR service esposto al client.
@@ -208,6 +208,41 @@ class TestRunOCR:
         # Nessun path interno né stack trace esposto al client.
         assert "/ocr/extract" not in detail
         assert "Traceback" not in detail
+
+    async def test_ocr_image_too_large_maps_to_422(self, client: AsyncClient, admin_user, db_session, ocr_document: Document):
+        """D42: foto da 200 MP rifiutata da Pillow nell'OCR (500) -> 422 con messaggio chiaro, senza il testo grezzo."""
+        await _login_as_admin(client)
+        raw = ("OCR processing failed: Image size (199756800 pixels) exceeds limit of 178956970 pixels, "
+               "could be decompression bomb DOS attack.")
+        with patch("app.api.v1.documents.httpx.AsyncClient") as mock_client_class:
+            mock_client_class.return_value = _make_httpx_client(_make_ocr_response(500, {"detail": raw}))
+            response = await client.post(f"/api/v1/documents/{ocr_document.id}/ocr")
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        assert detail.startswith("Immagine troppo grande per l'OCR (200 megapixel)")
+        assert "decompression" not in detail and "OCR processing failed" not in detail
+        from app.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as session:
+            persisted = (await session.execute(select(Document).where(Document.id == ocr_document.id))).scalar_one()
+            assert persisted.status == "ocr_error" and persisted.ocr_error == detail
+
+    async def test_ocr_500_maps_to_502_without_internals(self, client: AsyncClient, admin_user, db_session, ocr_document: Document):
+        """D42: errore interno dell'OCR -> 502 con messaggio proprio, mai il dettaglio grezzo."""
+        await _login_as_admin(client)
+        mock_resp = _make_ocr_response(500, {"detail": "OCR processing failed: Traceback /app/app/main.py line 128"})
+        with patch("app.api.v1.documents.httpx.AsyncClient") as mock_client_class:
+            mock_client_class.return_value = _make_httpx_client(mock_resp)
+            response = await client.post(f"/api/v1/documents/{ocr_document.id}/ocr")
+        assert response.status_code == 502, response.text
+        assert response.json()["detail"] == "Il servizio OCR non è riuscito a elaborare il documento."
+
+    async def test_ocr_other_4xx_maps_to_422(self, client: AsyncClient, admin_user, db_session, ocr_document: Document):
+        """D42: ogni 4xx dell'OCR (es. 413) è un problema del file -> 422 con il dettaglio."""
+        await _login_as_admin(client)
+        with patch("app.api.v1.documents.httpx.AsyncClient") as mock_client_class:
+            mock_client_class.return_value = _make_httpx_client(_make_ocr_response(413, {"detail": "File too large"}))
+            response = await client.post(f"/api/v1/documents/{ocr_document.id}/ocr")
+        assert response.status_code == 422 and response.json()["detail"] == "File too large"
 
     async def test_idempotent(self, client: AsyncClient, admin_user, db_session, ocr_document: Document):
         """Seconda chiamata su documento già ocr_done restituisce il risultato esistente."""
@@ -433,8 +468,8 @@ class TestOCRIntegration:
             # Chiama l'OCR sul documento appena caricato.
             response = await client.post(f"/api/v1/documents/{doc_id}/ocr")
 
-            # L'OCR è raggiungibile: non deve essere 502/504 (errore di connessione).
-            assert response.status_code not in (502, 504), response.text
+            # L'OCR è raggiungibile: non deve essere 503/504 (non raggiungibile o timeout).
+            assert response.status_code not in (503, 504), response.text
 
             if response.status_code == 200:
                 data = response.json()

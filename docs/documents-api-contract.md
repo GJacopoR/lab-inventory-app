@@ -35,11 +35,14 @@ Esegue l'OCR sul file archiviato, salva `raw_text`, `ocr_header_json`, `ocr_item
 | 409 | OCR già in corso su questo documento (e non scaduto) |
 | 400 | Percorso file non valido (tentativo path traversal) |
 | 413 | File troppo grande per l'OCR (> 50 MB) |
-| 422 | Servizio OCR ha restituito 400 (file non elaborabile) |
-| 502 | Servizio OCR non raggiungibile o errore interno |
+| 422 | File non elaborabile: il servizio OCR ha risposto 4xx (dettaglio inoltrato), oppure ha rifiutato un'immagine oltre il limite di pixel ("Immagine troppo grande per l'OCR (N megapixel)…", D42) |
+| 502 | Il servizio OCR non è riuscito a elaborare il documento (5xx dell'OCR, messaggio generico) |
+| 503 | Servizio OCR non raggiungibile (connessione rifiutata) — prima di D42 era 502 |
 | 504 | Timeout nell'elaborazione OCR |
 
-Nessuno stack trace, URL interno o corpo grezzo del servizio OCR viene esposto al client.
+In ogni caso di errore il documento resta in `ocr_error` con il messaggio in `ocr_error`; si può
+rilanciare l'OCR (stesso endpoint) o eliminarlo (`DELETE /api/v1/documents/{id}`).
+Nessuno stack trace, URL interno o corpo grezzo di un 5xx del servizio OCR viene esposto al client.
 
 ### Recupero stato "processing" scaduto
 Se il documento è in `status = "processing"` da più di `ocr_extract_timeout_seconds + 30s` (default 60 + 30 = 90s), si considera scaduto (es. backend interrotto durante l'OCR) e l'OCR viene rieseguito.
@@ -243,6 +246,14 @@ I seguenti campi sono **protetti** e non modificabili tramite PATCH generico (ge
 `status`, `review_version`, `reviewed_by`, `reviewed_at`, `reviewed_header_json`, `reviewed_items_json`, `raw_text`, `ocr_header_json`, `ocr_items_json`, `ocr_engine`, `ocr_processing_ms`, `ocr_error`, `created_at`, `updated_at`, `id`.
 
 Tentativi di scriverli vengono ignorati.
+
+### DELETE /documents/{id}
+
+Elimina il documento e il suo file. `canDelete` (admin): qualsiasi documento. `canCreate`
+(operatore): **solo** un documento in `ocr_error` (D42, nessun lotto collegato); per gli altri
+**403** "Puoi eliminare solo i documenti con errore OCR; per gli altri serve un amministratore.".
+Ruolo lettura: 403. Documento inesistente: 404. I movimenti che lo citano restano
+(`document_id` → `NULL`).
 
 ---
 

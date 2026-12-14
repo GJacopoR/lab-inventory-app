@@ -79,10 +79,12 @@ stay in the JSON backup.
 
 OCR runs only on the server side, in the external service `invapp-ocr-service` (PaddleOCR, separate repository), through the backend proxy. The browser never calls the OCR service directly.
 
-1. **Upload**: Documents page → `uploadDocumentBackend()` → `POST /api/v1/documents/upload` (file stored by the backend).
+1. **Upload**: Documents page → `prepareImageForUpload()` → `uploadDocumentBackend()` → `POST /api/v1/documents/upload` (file stored by the backend). JPEG and PNG photos are reduced in the browser to a longest side of 4000 px and the EXIF orientation is applied to the pixels (`src/util/imageResize.ts`, no dependencies; D42): phone cameras reach 200 MP, which the OCR service rejects, and the OCR service ignores EXIF. Small upright images and PDFs are uploaded unchanged; a note tells the user when a photo was reduced.
 2. **OCR**: `DocumentReviewPanel` → `runOcr()` → `POST /api/v1/documents/{id}/ocr`; the backend calls `{OCR_SERVICE_URL}/ocr/extract` (contract: `docs/ocr-api-contract.md`) and persists the result.
 3. **Review**: `GET/PUT /api/v1/documents/{id}/review` with optimistic locking (`review_version`).
 4. **Create lots**: `POST /api/v1/documents/{id}/create-lots`, atomic and idempotent through the `linked` status; lots and IN movements are written to PostgreSQL.
+
+OCR errors (D42): the backend answers 422 (file not processable, including images over the OCR pixel limit), 502 (the OCR service failed), 503 (OCR service unreachable) or 504 (timeout); `src/util/ocrErrors.ts` turns each into its own message (never the generic "Servizio temporaneamente non disponibile"). The document stays `ocr_error`: "Riprova OCR" calls the OCR endpoint again, "Elimina documento" (panel and history) deletes it; an operator (`canCreate`) may delete only documents in `ocr_error`. Proposed fixes for the external OCR service (EXIF, pixel limit, 4xx for bad files): `docs/design/ocr-service-fixes.md`.
 
 State and errors are handled by `src/hooks/useBackendDocumentReview.ts`; API calls live in `src/repositories/documentOcrRepository.ts`. The in-browser Tesseract pipeline (`src/util/ocr.ts`, `useOCRReview`, `services/ocrApi.ts`, `*.traineddata`) and the local "Esegui OCR" / IndexedDB save flow were removed in PR-7 (audit D07); `src/api/legacyOcrGuard.test.ts` and a CI step prevent their return.
 

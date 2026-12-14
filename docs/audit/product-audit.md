@@ -422,6 +422,7 @@ PR-0 → PR-1 → PR-2 → PR-3 → PR-7 → PR-4 (con D11 e D12 inclusi) → PR
 | Tag del pilota `v0.1.0-pilot.1` | tag annotato su `dev` @ `7002d2e6` (CI verde), pubblicato il 2026-12-13 | pilota aggiornato da `local` con `lan-update.sh` (backup, `check-data` senza violazioni, nessuna migrazione, fermo 20 s); `/health`, `/ready` e gli 8 elenchi senza redirect verificati senza login |
 | D33: CLI `./inventory` (avvio, stato, diagnosi) | [#40](https://github.com/GJacopoR/lab-inventory-app/pull/40) unita | `start` idempotente con attesa di `/ready`, `doctor` (IP, porte, memoria, umask, disco, certificato, restart policy), wrapper degli script esistenti; D34-D36 rilevati sul pilota |
 | D38 (PR-D): Inventario su telefono | PR-D, in revisione | lotti con giacenza in schede impilate sotto `md`, tabella da `md` in su, date `it-IT`; progetti Playwright `mobile-iphone` (WebKit) e `mobile-android` (Chromium) con `inventory-mobile.spec.ts` |
+| D42 (PR-E): foto grandi ed errori OCR | PR-E, in revisione | foto ridotte nel browser a lato 4000 px con orientamento EXIF applicato (nessuna dipendenza), errori OCR 422/502/503/504 con messaggi distinti, "Riprova OCR" che rilancia l'OCR, eliminazione dei documenti in `ocr_error` (anche per l'operatore), stato "Errore OCR" in cronologia; correzioni per il repository OCR descritte in `docs/design/ocr-service-fixes.md` |
 
 **Regole di merge**
 

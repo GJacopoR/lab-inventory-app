@@ -252,6 +252,34 @@ class TestDocumentUpload:
         res = await client.get(f"/api/v1/documents/{doc_id}")
         assert res.status_code == 404
 
+    async def test_delete_permissions_ocr_error(self, client: AsyncClient, admin_user, test_user, db_session):
+        """D42: l'operatore elimina solo i documenti in ocr_error; la lettura nessuno; l'admin tutti."""
+        await _login_as_admin(client)
+        ids = []
+        for label in ("OcrErr", "Saved"):
+            res = await client.post("/api/v1/documents/upload", files={"file": (_unique_name(label) + ".pdf", b"%PDF-1.4 x", "application/pdf")})
+            assert res.status_code == 201
+            ids.append(res.json()["id"])
+        failed_id, saved_id = ids
+        doc = (await db_session.execute(select(Document).where(Document.id == failed_id))).scalar_one()
+        doc.status = "ocr_error"
+        await db_session.commit()
+
+        await _make_user(client, db_session, "lettura-d42", RoleEnum.LETTURA)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as reader:
+            await _login(reader, "lettura-d42", "password")
+            assert (await reader.delete(f"/api/v1/documents/{failed_id}")).status_code == 403
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as operatore:
+            await _login(operatore, OPERATORE_LOGIN["username"], OPERATORE_LOGIN["password"])
+            res = await operatore.delete(f"/api/v1/documents/{saved_id}")
+            assert res.status_code == 403 and "errore OCR" in res.json()["detail"]
+            assert (await operatore.delete(f"/api/v1/documents/{failed_id}")).status_code == 204
+            assert (await operatore.get(f"/api/v1/documents/{failed_id}")).status_code == 404
+            assert (await operatore.delete("/api/v1/documents/999999")).status_code == 404
+
+        assert (await client.delete(f"/api/v1/documents/{saved_id}")).status_code == 204
+
     async def test_file_not_found_after_delete(self, client: AsyncClient, admin_user, db_session):
         """File non trovato dopo cancellazione del documento."""
         await _login_as_admin(client)
