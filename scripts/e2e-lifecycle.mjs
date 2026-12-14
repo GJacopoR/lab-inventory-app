@@ -969,7 +969,7 @@ function cmdTest() {
     if (!ready.ok) log(`Attenzione: /ready non OK: status ${ready.status}`);
     if (!root.ok) die(`Frontend / non OK: status ${root.status}`);
 
-    log('Salute stack verificata. Eseguo Playwright (progetto chromium-e2e, config dedicata)...');
+    log('Salute stack verificata. Eseguo Playwright (chromium-e2e e viewport mobile, config dedicata)...');
 
     let testResult;
     try {
@@ -1301,7 +1301,7 @@ function cmdVerify() {
         summary: (o) => { const m = lastMatch(o, /=+ ([^=\n]*\d+ (?:passed|failed)[^=\n]*) =+/g); return m ? m[1].trim() : ''; },
       },
       {
-        id: 'playwright', label: 'Playwright chromium-e2e', cmd: 'npx',
+        id: 'playwright', label: 'Playwright e2e (desktop+mobile)', cmd: 'npx',
         args: ['playwright', 'test', '--config', 'playwright.e2e.config.ts', '--reporter=list'], needsStack: true,
         summary: (o) => {
           const p = lastMatch(o, /^\s*(\d+) passed/gm);
