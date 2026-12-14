@@ -96,4 +96,24 @@ describe('ProductSearchSelect', () => {
     expect(onChange).toHaveBeenCalledWith(null);
     expect(list).not.toHaveBeenCalled();
   });
+
+  it('Invio nel campo di ricerca non invia il modulo; il testo digitato arriva a onQueryChange', async () => {
+    list.mockResolvedValue([product(1, 'Farina 00')]);
+    const onSubmit = vi.fn((e: React.FormEvent) => e.preventDefault());
+    const onQueryChange = vi.fn();
+    render(
+      <form onSubmit={onSubmit}>
+        <ProductSearchSelect label="Prodotto" value={null} onChange={vi.fn()} onQueryChange={onQueryChange} invalid />
+        <button type="submit">Salva</button>
+      </form>,
+    );
+    const input = screen.getByLabelText('Prodotto');
+    fireEvent.change(input, { target: { value: 'Cozze' } });
+    expect(onQueryChange).toHaveBeenLastCalledWith('Cozze');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    // fireEvent restituisce false quando il gestore chiama preventDefault (nessun invio implicito).
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: 'a' })).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
 });

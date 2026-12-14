@@ -163,4 +163,48 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(preview).toContainText(`crema e2e ${stamp}`);
     await expect(preview).toContainText('(Uova, Latte)');
   });
+
+  test('(c) ingrediente digitato e non scelto: errore bloccante, nessuna ricetta salvata', async ({ page }) => {
+    const stamp = Date.now().toString();
+    const t = await token();
+    const productName = `E2E-REC Pasta ${stamp}`;
+    await createProduct(t, productName);
+    const recipeName = `E2E Ricetta incompleta ${stamp}`;
+    const posts: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && /\/api\/v1\/recipes$/.test(r.url())) posts.push(r.url());
+    });
+
+    await goTo(page, '/recipes');
+    await page.getByRole('button', { name: 'Nuova ricetta' }).click();
+    const modal = page.locator('form').filter({ hasText: 'Ingredienti' });
+    await modal.locator('input').first().fill(recipeName);
+    await modal.getByLabel('Value').first().fill('5');
+    await modal.locator('select').first().selectOption('kg');
+    await modal.getByRole('button', { name: 'Aggiungi' }).click();
+    await modal.getByLabel('Prodotto ingrediente 1').fill(productName);
+    await modal.getByRole('button', { name: new RegExp(productName) }).click();
+    await modal.getByLabel('Value').nth(1).fill('3');
+    await modal.getByRole('button', { name: 'Aggiungi' }).click();
+    const missing = modal.getByLabel('Prodotto ingrediente 2');
+    await missing.fill(`Cozze non in catalogo ${stamp}`);
+    // Invio nel campo di ricerca non invia il modulo.
+    await missing.press('Enter');
+    await modal.getByLabel('Value').nth(2).fill('2');
+    await modal.locator('select').nth(2).selectOption('kg');
+    await modal.getByRole('button', { name: 'Crea' }).click();
+
+    await expect(page.getByTestId('recipe-form-errors')).toContainText(`Riga 2: «Cozze non in catalogo ${stamp}»`);
+    await expect(missing).toHaveAttribute('aria-invalid', 'true');
+    await expect(modal).toBeVisible();
+    expect(posts).toEqual([]);
+    const list = await (await api('/api/v1/recipes', { token: t })).json();
+    expect(list.some((r: { name: string }) => r.name === recipeName)).toBe(false);
+
+    // Tolta la riga incompleta, la ricetta si salva con l'unico ingrediente scelto.
+    await modal.getByRole('button', { name: 'Rimuovi ingrediente' }).nth(1).click();
+    await modal.getByRole('button', { name: 'Crea' }).click();
+    await page.getByRole('link', { name: recipeName }).click();
+    await expect(page.locator('table').getByText(productName)).toBeVisible({ timeout: 15000 });
+  });
 });

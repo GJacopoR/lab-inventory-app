@@ -26,7 +26,7 @@ vi.mock('../repositories/productRepository', () => ({
 }));
 
 import * as repo from '../repositories/recipeBackendRepository';
-import Recipes from './Recipes';
+import Recipes, { validateRecipeForm } from './Recipes';
 import RecipeDetail from './RecipeDetail';
 import Labels from './Labels';
 
@@ -55,16 +55,87 @@ describe('Ricette', () => {
     vi.mocked(repo.createRecipeBackend).mockRejectedValue(
       httpError(409, { code: 'recipe_name_exists', message: 'Esiste già una ricetta attiva chiamata "Pane".' }),
     );
-    render(<MemoryRouter><Recipes /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Nuova ricetta' }));
-    const dialog = await screen.findByText('Nome');
-    fireEvent.change(dialog.parentElement!.querySelector('input')!, { target: { value: 'Pane' } });
-    fireEvent.change(screen.getByDisplayValue('Unità'), { target: { value: 'kg' } });
+    await openCreateModal('Pane');
+    await addPickedIngredient(1, '2');
     fireEvent.submit(screen.getByRole('button', { name: 'Crea' }).closest('form')!);
     expect(await screen.findByTestId('recipe-save-error')).toHaveTextContent('Esiste già una ricetta attiva chiamata "Pane".');
     expect(screen.getByRole('button', { name: 'Crea' })).toBeInTheDocument();
   });
+
+  it('ingrediente digitato e non scelto: errore con riga e testo, nessun salvataggio, modale aperta', async () => {
+    vi.mocked(repo.listRecipesBackend).mockResolvedValue([]);
+    await openCreateModal('Pasta alle cozze');
+    await addPickedIngredient(1, '3');
+    fireEvent.click(screen.getByRole('button', { name: 'Aggiungi' }));
+    fireEvent.change(screen.getByLabelText('Prodotto ingrediente 2'), { target: { value: 'Cozze' } });
+    fireEvent.change(screen.getAllByLabelText('Value')[2], { target: { value: '2' } });
+    fireEvent.change(screen.getAllByDisplayValue('Unità').at(-1)!, { target: { value: 'kg' } });
+    fireEvent.submit(screen.getByRole('button', { name: 'Crea' }).closest('form')!);
+    const errors = await screen.findByTestId('recipe-form-errors');
+    expect(errors).toHaveTextContent('Riga 2: «Cozze» non è un prodotto dell\'elenco');
+    expect(screen.getByLabelText('Prodotto ingrediente 2')).toHaveAttribute('aria-invalid', 'true');
+    expect(repo.createRecipeBackend).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Crea' })).toBeInTheDocument();
+  });
+
+  it('quantità 0 e nessun ingrediente bloccano il salvataggio con un messaggio', async () => {
+    vi.mocked(repo.listRecipesBackend).mockResolvedValue([]);
+    await openCreateModal('Pane');
+    fireEvent.submit(screen.getByRole('button', { name: 'Crea' }).closest('form')!);
+    expect(await screen.findByTestId('recipe-form-errors')).toHaveTextContent('Aggiungi almeno un ingrediente.');
+    await addPickedIngredient(1, '0');
+    fireEvent.submit(screen.getByRole('button', { name: 'Crea' }).closest('form')!);
+    await waitFor(() => expect(screen.getByTestId('recipe-form-errors')).toHaveTextContent('Riga 1: la quantità deve essere maggiore di 0.'));
+    expect(repo.createRecipeBackend).not.toHaveBeenCalled();
+  });
+
+  it('righe complete: tutte inviate al backend, nessuna scartata', async () => {
+    vi.mocked(repo.listRecipesBackend).mockResolvedValue([]);
+    vi.mocked(repo.createRecipeBackend).mockResolvedValue({} as any);
+    await openCreateModal('Pane');
+    await addPickedIngredient(1, '3');
+    fireEvent.submit(screen.getByRole('button', { name: 'Crea' }).closest('form')!);
+    await waitFor(() => expect(repo.createRecipeBackend).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(repo.createRecipeBackend).mock.calls[0][0].ingredients).toEqual([{ productId: 11, quantity: 3, unit: 'kg' }]);
+  });
 });
+
+describe('validateRecipeForm', () => {
+  const ok = { productId: '11', query: '', quantity: 1, unit: 'kg' };
+  it('nessun errore per righe complete e resa > 0', () => {
+    expect(validateRecipeForm(5, [ok, { ...ok, productId: '12' }])).toEqual([]);
+  });
+  it('indica riga e campo, senza scartare righe', () => {
+    const errors = validateRecipeForm(0, [ok, { productId: '', query: '  Cozze ', quantity: 0, unit: '' }]);
+    expect(errors.map((e) => [e.row, e.field])).toEqual([
+      [undefined, 'yield'], [2, 'product'], [2, 'quantity'], [2, 'unit'],
+    ]);
+    expect(errors[1].message).toContain('«Cozze»');
+    expect(validateRecipeForm(1, [{ ...ok, productId: '', query: '' }])[0].message).toBe(
+      'Riga 1: scegli un prodotto dall\'elenco o rimuovi la riga.',
+    );
+    expect(validateRecipeForm(1, [])).toEqual([{ field: 'ingredients', message: 'Aggiungi almeno un ingrediente.' }]);
+  });
+});
+
+/** Apre "Nuova ricetta" con nome, resa 5 e unità di resa kg. */
+async function openCreateModal(name: string) {
+  render(<MemoryRouter><Recipes /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Nuova ricetta' }));
+  const dialog = await screen.findByText('Nome');
+  fireEvent.change(dialog.parentElement!.querySelector('input')!, { target: { value: name } });
+  fireEvent.change(screen.getAllByLabelText('Value')[0], { target: { value: '5' } });
+  fireEvent.change(screen.getByDisplayValue('Unità'), { target: { value: 'kg' } });
+}
+
+/** Aggiunge la riga `row` scegliendo "Farina 00" dai risultati e imposta la quantità. */
+async function addPickedIngredient(row: number, quantity: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Aggiungi' }));
+  fireEvent.change(screen.getByLabelText(`Prodotto ingrediente ${row}`), { target: { value: 'Far' } });
+  fireEvent.click(await screen.findByRole('button', { name: /Farina 00/ }));
+  await screen.findByTestId(`ingredient-product-${row}-selected`);
+  fireEvent.change(screen.getAllByLabelText('Value')[row], { target: { value: quantity } });
+}
 
 describe('Dettaglio ricetta', () => {
   const renderDetail = () =>
