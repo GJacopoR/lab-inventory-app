@@ -2,30 +2,44 @@ import React, { useEffect, useState } from 'react';
 import { Button } from './Button';
 
 /**
- * Update prompt component.
- * Shows when a new service worker is waiting to activate.
- * Allows user to refresh and get the new version.
+ * Banner "Nuova versione disponibile" (registerType 'prompt').
+ * - Compare se un service worker nuovo è in attesa al caricamento OPPURE se finisce di
+ *   installarsi mentre l'app è aperta (prima solo il primo caso: su un telefono serviva
+ *   chiudere e riaprire l'app per vederlo).
+ * - "Aggiorna ora" attiva il nuovo service worker (SKIP_WAITING) e ricarica la pagina quando
+ *   prende il controllo, così l'app nuova è subito in uso (prima la pagina restava vecchia).
+ * Procedura per i telefoni: docs/pwa-and-deploy.md, "Aggiornare il service worker sui telefoni".
  */
 export const UpdatePrompt: React.FC = () => {
   const [showPrompt, setShowPrompt] = useState(false);
 
   useEffect(() => {
-    if ('serviceWorker' in navigator) {
-      // Check if there's an update waiting on initial load
-      const checkWaiting = async () => {
-        const reg = await navigator.serviceWorker.getRegistration();
-        if (reg?.waiting) setShowPrompt(true);
-      };
-      checkWaiting();
-    }
+    if (!('serviceWorker' in navigator)) return;
+    let active = true;
+    const watch = (reg: ServiceWorkerRegistration | undefined) => {
+      if (!reg || !active) return;
+      // Un controller esiste solo se l'app era già installata: al primo avvio niente banner.
+      if (reg.waiting && navigator.serviceWorker.controller) setShowPrompt(true);
+      reg.addEventListener('updatefound', () => {
+        const installing = reg.installing;
+        installing?.addEventListener('statechange', () => {
+          if (active && installing.state === 'installed' && navigator.serviceWorker.controller) {
+            setShowPrompt(true);
+          }
+        });
+      });
+    };
+    navigator.serviceWorker.getRegistration().then(watch).catch(() => undefined);
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleUpdate = () => {
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistration().then(reg => {
-        if (reg?.waiting) {
-          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-        }
+      navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
+      navigator.serviceWorker.getRegistration().then((reg) => {
+        reg?.waiting?.postMessage({ type: 'SKIP_WAITING' });
       });
     }
     setShowPrompt(false);

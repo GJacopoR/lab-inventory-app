@@ -176,6 +176,15 @@ export async function deleteDocumentBackend(id: number): Promise<void> {
   await db.cache_documents.delete(id);
 }
 
+/**
+ * Contenuto del file di un documento, con le API autenticate (Bearer e refresh del client),
+ * per mostrarlo come blob (D41): mai una navigazione a `/api/...`.
+ */
+export async function fetchDocumentFileBackend(id: number): Promise<Blob> {
+  const response = await apiClient.get<Blob>(`${API_BASE}/${id}/file`, { responseType: 'blob' });
+  return response.data;
+}
+
 /** Upload a document file via backend, then update the local cache. */
 export async function uploadDocumentBackend(
   file: File

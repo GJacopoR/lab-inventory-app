@@ -484,6 +484,11 @@ OCR e il database (immagine `postgres`) non vengono toccati. Le immagini delle v
 restano sul server per il rollback; per liberare spazio si rimuovono a mano le più vecchie
 (`docker image ls '<prefisso>-*'`, `docker image rm <prefisso>-backend:<tag vecchio>`).
 
+Dopo un update che cambia il frontend, i dispositivi con l'app già aperta o installata (service
+worker attivo) mostrano il banner "Nuova versione disponibile": "Aggiorna ora" ricarica la versione
+nuova. Procedura per i telefoni e come sbloccarne uno rimasto sulla versione vecchia:
+`docs/pwa-and-deploy.md`, "Aggiornare il service worker sui telefoni".
+
 ### 9.3 Rollback
 
 ```bash

@@ -41,9 +41,15 @@ export default defineConfig(() => {
         },
         workbox: {
           cleanupOutdatedCaches: true,
+          // D41: una navigazione verso le API (es. il file di un documento aperto in una scheda)
+          // o verso /health e /ready va alla rete, mai a index.html. Senza questa lista il
+          // NavigationRoute del precache rispondeva con l'app a ogni navigazione.
+          navigateFallbackDenylist: [/\/api\//, /\/health$/, /\/ready$/],
           runtimeCaching: [
             {
-              urlPattern: ({ request }) => request.mode === 'navigate',
+              // Navigazioni dell'app: rete prima, cache se offline. Mai le API (file autenticati).
+              urlPattern: ({ request, url }) =>
+                request.mode === 'navigate' && !/\/api\/|\/health$|\/ready$/.test(url.pathname),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'navigation-cache',

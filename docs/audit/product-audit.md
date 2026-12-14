@@ -422,6 +422,7 @@ PR-0 → PR-1 → PR-2 → PR-3 → PR-7 → PR-4 (con D11 e D12 inclusi) → PR
 | Tag del pilota `v0.1.0-pilot.1` | tag annotato su `dev` @ `7002d2e6` (CI verde), pubblicato il 2026-12-13 | pilota aggiornato da `local` con `lan-update.sh` (backup, `check-data` senza violazioni, nessuna migrazione, fermo 20 s); `/health`, `/ready` e gli 8 elenchi senza redirect verificati senza login |
 | D33: CLI `./inventory` (avvio, stato, diagnosi) | [#40](https://github.com/GJacopoR/lab-inventory-app/pull/40) unita | `start` idempotente con attesa di `/ready`, `doctor` (IP, porte, memoria, umask, disco, certificato, restart policy), wrapper degli script esistenti; D34-D36 rilevati sul pilota |
 | D38 (PR-D): Inventario su telefono | PR-D, in revisione | lotti con giacenza in schede impilate sotto `md`, tabella da `md` in su, date `it-IT`; progetti Playwright `mobile-iphone` (WebKit) e `mobile-android` (Chromium) con `inventory-mobile.spec.ts` |
+| D41 (PR-C): file dei documenti e service worker | PR-C, in revisione | `navigateFallbackDenylist` per `/api/`, `/health`, `/ready` (controllato da `verify:pwa`), cache di navigazione senza API; apertura con `fetch` + Bearer + blob (`openBlobInNewTab`), errori per stato HTTP; backend `inline` e `no-store`; banner di aggiornamento anche con l'app aperta e ricarica dopo "Aggiorna ora"; procedura per i telefoni in `docs/pwa-and-deploy.md` |
 
 **Regole di merge**
 

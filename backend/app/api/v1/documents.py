@@ -223,10 +223,14 @@ async def get_document_file(
     if not os.path.exists(full_path):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File non trovato")
 
+    # inline: il browser mostra PDF e immagini invece di scaricarli (D41); no-store: è un
+    # file autenticato, né il browser né un proxy lo conservano.
     return FileResponse(
         path=full_path,
         media_type=document.mime_type,
         filename=document.file_name,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
