@@ -92,7 +92,10 @@ class TestRecipesImport:
     async def test_name_and_lot_code_conflicts(self, client: AsyncClient, admin_user, db_session):
         await seed_products(db_session)
         await login(client, ADMIN)
-        existing = await client.post("/api/v1/recipes", json={"name": "pane al latte", "expected_yield": 1, "yield_unit": "kg"})
+        farina = next(p for p in (await client.get("/api/v1/products")).json() if p["name"] == "Farina 00")
+        existing = await client.post("/api/v1/recipes", json={
+            "name": "pane al latte", "expected_yield": 1, "yield_unit": "kg",
+            "ingredients": [{"product_id": farina["id"], "quantity": 1, "unit": "kg"}]})
         assert existing.status_code == 201
         rid = existing.json()["id"]
         made = await client.post(f"/api/v1/recipes/{rid}/preparations", json={

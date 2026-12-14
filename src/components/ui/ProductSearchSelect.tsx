@@ -25,6 +25,10 @@ interface CommonProps {
   clearLabel?: string;
   disabled?: boolean;
   testId?: string;
+  /** Testo digitato e non ancora scelto. */
+  onQueryChange?: (query: string) => void;
+  /** Campo segnato come non valido. */
+  invalid?: boolean;
 }
 
 // Funzioni stabili (fuori dai componenti): RemoteSearchSelect le usa come dipendenze.

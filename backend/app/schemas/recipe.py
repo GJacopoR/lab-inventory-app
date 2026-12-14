@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.quantity import Quantity
 
@@ -39,6 +39,14 @@ class RecipeIn(BaseModel):
         if len(ids) != len(set(ids)):
             raise ValueError("Lo stesso prodotto compare più volte tra gli ingredienti")
         return v
+
+    @model_validator(mode="after")
+    def at_least_one_ingredient(self) -> "RecipeIn":
+        # Una ricetta senza ingredienti produce etichette senza ingredienti né allergeni.
+        # Validatore di modello: vale anche quando "ingredients" manca dal payload.
+        if not self.ingredients:
+            raise ValueError("La ricetta deve avere almeno un ingrediente")
+        return self
 
 
 class RecipeIngredientOut(BaseModel):

@@ -87,6 +87,59 @@ const Recipes: React.FC = () => {
   );
 };
 
+interface IngredientRow {
+  productId: string;
+  productName: string;
+  /** Testo digitato nella ricerca e non scelto dall'elenco. */
+  query: string;
+  quantity: number;
+  unit: string;
+}
+
+export interface RecipeFormError {
+  /** Riga dell'ingrediente (da 1), assente per gli errori della ricetta. */
+  row?: number;
+  field: 'yield' | 'ingredients' | 'product' | 'quantity' | 'unit';
+  message: string;
+}
+
+/**
+ * Controlli prima del salvataggio di una nuova ricetta: resa > 0, almeno un ingrediente e,
+ * per ogni riga, prodotto scelto dall'elenco, quantità > 0 e unità. Nessuna riga si scarta.
+ */
+export function validateRecipeForm(
+  expectedYield: number,
+  rows: Array<Pick<IngredientRow, 'productId' | 'query' | 'quantity' | 'unit'>>,
+): RecipeFormError[] {
+  const errors: RecipeFormError[] = [];
+  if (!(expectedYield > 0)) {
+    errors.push({ field: 'yield', message: 'La resa prevista deve essere maggiore di 0.' });
+  }
+  if (rows.length === 0) {
+    errors.push({ field: 'ingredients', message: 'Aggiungi almeno un ingrediente.' });
+  }
+  rows.forEach((r, i) => {
+    const row = i + 1;
+    if (!r.productId) {
+      const typed = r.query.trim();
+      errors.push({
+        row,
+        field: 'product',
+        message: typed
+          ? `Riga ${row}: «${typed}» non è un prodotto dell'elenco. Sceglilo tra i risultati della ricerca o rimuovi la riga (un prodotto nuovo va prima aggiunto al catalogo).`
+          : `Riga ${row}: scegli un prodotto dall'elenco o rimuovi la riga.`,
+      });
+    }
+    if (!(Number(r.quantity) > 0)) {
+      errors.push({ row, field: 'quantity', message: `Riga ${row}: la quantità deve essere maggiore di 0.` });
+    }
+    if (!r.unit) {
+      errors.push({ row, field: 'unit', message: `Riga ${row}: scegli l'unità.` });
+    }
+  });
+  return errors;
+}
+
 // Modal-based create recipe form
 function CreateRecipeModal({
   open,
@@ -100,14 +153,15 @@ function CreateRecipeModal({
   const [name, setName] = useState('');
   const [expectedYield, setExpectedYield] = useState(0);
   const [yieldUnit, setYieldUnit] = useState('');
-  const [ingredients, setIngredients] = useState<Array<{ productId: string; productName: string; quantity: number; unit: string }>>([]);
+  const [ingredients, setIngredients] = useState<IngredientRow[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [formErrors, setFormErrors] = useState<RecipeFormError[]>([]);
   const [saving, setSaving] = useState(false);
 
   // Ingredienti = prodotti del magazzino, cercati nel backend riga per riga (D31): non si
   // scarica più l'intero catalogo all'apertura della finestra.
   const addIngredientLine = () => {
-    setIngredients((prev) => [...prev, { productId: '', productName: '', quantity: 0, unit: '' }]);
+    setIngredients((prev) => [...prev, { productId: '', productName: '', query: '', quantity: 0, unit: '' }]);
   };
 
   const updateIngredient = (index: number, field: keyof typeof ingredients[0], value: string | number) => {
@@ -120,21 +174,24 @@ function CreateRecipeModal({
 
   const removeIngredient = (index: number) => {
     setIngredients((prev) => prev.filter((_, i) => i !== index));
+    setFormErrors([]); // i numeri di riga cambiano: gli errori si ricalcolano al prossimo salvataggio
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const validIngredients = ingredients.filter(
-      (ing) => ing.productId && Number(ing.quantity) > 0 && ing.unit
-    );
     setSaveError(null);
+    // Nessuna riga viene scartata in silenzio: ogni riga incompleta blocca il salvataggio
+    // con un messaggio che la indica (prima una riga senza prodotto spariva dalla ricetta).
+    const errors = validateRecipeForm(Number(expectedYield), ingredients);
+    setFormErrors(errors);
+    if (errors.length > 0) return;
     setSaving(true);
     try {
       await createRecipeBackend({
         name,
         expectedYield: Number(expectedYield),
         yieldUnit,
-        ingredients: validIngredients.map((ing) => ({
+        ingredients: ingredients.map((ing) => ({
           productId: Number(ing.productId),
           quantity: Number(ing.quantity),
           unit: ing.unit,
@@ -202,6 +259,8 @@ function CreateRecipeModal({
                       testId={`ingredient-product-${idx + 1}`}
                       value={ing.productId ? Number(ing.productId) : null}
                       selectedName={ing.productName || undefined}
+                      invalid={formErrors.some((fe) => fe.row === idx + 1 && fe.field === 'product')}
+                      onQueryChange={(q) => updateIngredient(idx, 'query', q)}
                       onChange={(p) => {
                         updateIngredient(idx, 'productId', p ? String(p.id) : '');
                         updateIngredient(idx, 'productName', p ? p.name : '');
@@ -239,6 +298,14 @@ function CreateRecipeModal({
           )}
         </div>
 
+        {formErrors.length > 0 && (
+          <div role="alert" data-testid="recipe-form-errors" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
+            <p className="font-medium">Ricetta non salvata: correggi queste righe.</p>
+            <ul className="mt-1 list-disc pl-5">
+              {formErrors.map((fe, i) => <li key={i}>{fe.message}</li>)}
+            </ul>
+          </div>
+        )}
         {saveError && <p role="alert" data-testid="recipe-save-error" className="text-sm text-red-600 dark:text-red-400">{saveError}</p>}
 
         <div className="flex justify-end gap-2 pt-2">

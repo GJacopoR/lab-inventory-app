@@ -31,6 +31,10 @@ export interface RemoteSearchSelectProps<T> {
   testId?: string;
   /** Cambia per rilanciare la ricerca con un altro filtro (es. prodotto dei lotti). */
   scopeKey?: string | number;
+  /** Testo digitato e non ancora scelto (es. per citarlo in un errore di validazione). */
+  onQueryChange?: (query: string) => void;
+  /** Campo segnato come non valido (bordo rosso, aria-invalid). */
+  invalid?: boolean;
 }
 
 /**
@@ -50,6 +54,8 @@ export function RemoteSearchSelect<T>({
   disabled,
   testId,
   scopeKey,
+  onQueryChange,
+  invalid,
 }: RemoteSearchSelectProps<T>) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
@@ -107,6 +113,7 @@ export function RemoteSearchSelect<T>({
     onChange(o);
     setOpen(false);
     setQuery('');
+    onQueryChange?.('');
   };
 
   const shown = selectedLabel ?? resolvedLabel;
@@ -138,12 +145,19 @@ export function RemoteSearchSelect<T>({
         disabled={disabled}
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
+        aria-invalid={invalid || undefined}
         onChange={(e) => {
           setQuery(e.target.value);
+          onQueryChange?.(e.target.value);
           setOpen(true);
         }}
-        onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
-        className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setOpen(false);
+          // Invio in un campo di ricerca non invia il modulo che lo contiene: il testo
+          // digitato non è una scelta (una ricetta veniva salvata senza quella riga).
+          if (e.key === 'Enter') e.preventDefault();
+        }}
+        className={`w-full px-3 py-2 border ${invalid ? 'border-red-500 dark:border-red-400' : 'border-gray-300 dark:border-brand-600'} rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500 disabled:opacity-50`}
       />
       {open && (
         <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto rounded-xl border border-gray-200 dark:border-brand-600 bg-white dark:bg-brand-800 shadow-lg">

@@ -130,6 +130,22 @@ class TestRecipes:
         for bad in ({"expected_yield": 0}, {"name": "   "}, {"expected_yield": 1.2345}):
             assert (await client.post("/api/v1/recipes", json=recipe_body(products, **bad))).status_code == 422, bad
 
+    async def test_at_least_one_ingredient(self, client: AsyncClient, test_user, products):
+        """Una ricetta senza ingredienti darebbe etichette senza ingredienti né allergeni: 422 chiaro."""
+        await login(client, OPERATORE)
+        missing = recipe_body(products, name="Senza ingredienti")
+        del missing["ingredients"]
+        for body in (recipe_body(products, name="Senza ingredienti", ingredients=[]), missing):
+            r = await client.post("/api/v1/recipes", json=body)
+            assert r.status_code == 422, r.text
+            assert "almeno un ingrediente" in r.json()["detail"][0]["msg"]
+        assert all(rec["name"] != "Senza ingredienti" for rec in (await client.get("/api/v1/recipes")).json())
+        recipe = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
+        r = await client.put(f"/api/v1/recipes/{recipe['id']}", json=recipe_body(products, ingredients=[]))
+        assert r.status_code == 422 and "almeno un ingrediente" in r.json()["detail"][0]["msg"]
+        got = (await client.get(f"/api/v1/recipes/{recipe['id']}")).json()
+        assert len(got["ingredients"]) == 3, "la modifica rifiutata non tocca gli ingredienti"
+
     async def test_name_unique_among_active_recipes(self, client: AsyncClient, admin_user, products):
         await login(client, ADMIN)
         first = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
