@@ -69,18 +69,18 @@ Non può:
 | `npm run e2e:restart:backend` | Riavvia solo il backend E2E (8010) |
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
-| `npm run e2e:test` | Avvia stack, verifica salute, esegue l'intero progetto `chromium-e2e` (10 spec) con `playwright.e2e.config.ts` |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue tutti i progetti di `playwright.e2e.config.ts`: `chromium-e2e` (10 spec, desktop) più `mobile-iphone` (WebKit, iPhone 13) e `mobile-android` (Chromium, Pixel 7) per `inventory-mobile.spec.ts` |
 | `npm run e2e:venv` | Crea o aggiorna `backend/.venv-e2e` (Python >= 3.11, dipendenze di `requirements.txt` con i vincoli di `requirements.lock`). Il lifecycle E2E lo usa quando esiste; `backend/.venv` (demo, Python 3.9) non viene toccato |
 | `npm run e2e:backend:test [-- <pytest args>]` | pytest sul database dedicato `inventory_test` (stesso PostgreSQL 55433), ricreato vuoto a ogni esecuzione; schema via `alembic upgrade head`, tabelle svuotate prima di ogni test. Non serve il backend avviato e `inventory_e2e` non viene toccato. Senza `DATABASE_URL` `cd backend && pytest` usa testcontainers |
 | `npm run e2e:db:reset -- --yes-reset-e2e` | **Solo l'utente.** Cancella e ricrea `inventory_e2e`, applica Alembic e il seed (solo l'admin E2E). Rifiuta senza il flag, se nome/porta non sono `inventory_e2e`/55433 o se lo stack è acceso |
 | `npm run e2e:db:check` | Controllo dati in sola lettura su `inventory_e2e` (vincoli della migrazione 012): conteggi e id di esempio delle violazioni, exit 0 pulito / 1 violazioni. Non modifica dati: con violazioni non si applica la 012 al DB E2E e non si ripulisce nulla senza decisione dell'utente |
 | `npm run e2e:backend:migrate` | `alembic upgrade head` sul solo `inventory_e2e` (rifiuta altre porte o nomi DB) |
-| `npm run e2e:verify` | Verifica completa: tsc, vitest, build, verify:pwa, test script, stack (`e2e:up`), pytest (`inventory_test`), Playwright `chromium-e2e`. Tabella finale passo/esito/durata; exit 0 solo se tutto passa. Output dei passi in `tmp/e2e-logs/verify-<passo>.txt` (redatto) |
+| `npm run e2e:verify` | Verifica completa: tsc, vitest, build, verify:pwa, test script, stack (`e2e:up`), pytest (`inventory_test`), Playwright (`chromium-e2e`, `mobile-iphone`, `mobile-android`). Tabella finale passo/esito/durata; exit 0 solo se tutto passa. Output dei passi in `tmp/e2e-logs/verify-<passo>.txt` (redatto) |
 | `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Ultime N righe (default 100) dei log, con redazione di password, token, JWT, cookie e credenziali negli URL. Unico canale di lettura dei log per l'agente |
 | `npm run e2e:soak -- --minutes 30` | Prova di stabilità del frontend 5174 con aggiornamenti HMR periodici (tocca solo la data di `src/index.css`) |
 | `npm run check:secrets-tracked` | Elenca nomi e conteggio dei file `.env*` tracciati da git, senza leggerli; exit 1 se ne trova uno non `.example` |
 | `npm run e2e:backend:foreground` | Backend diagnostico in primo piano su 8011 (stesso ambiente e DB del backend 8010, output sul terminale, nessun file, non tracciato). Lo spec `documents-create-lots` lo usa con `E2E_BACKEND_URL=http://localhost:8011` |
-| `npm run test:e2e:e2e` | Esegue Playwright `chromium-e2e` (`playwright.e2e.config.ts`) contro lo stack già avviato |
+| `npm run test:e2e:e2e` | Esegue Playwright (`chromium-e2e` e i progetti mobile, `playwright.e2e.config.ts`) contro lo stack già avviato |
 
 ### Stack LAN di prova (PR-10b)
 

@@ -24,6 +24,7 @@ export default defineConfig({
     'documents-create-lots.spec.ts',
     'dexie-cache.spec.ts',
     'recipes-labels.spec.ts',
+    'inventory-mobile.spec.ts',
   ],
   // Le spec condividono il DB E2E: esecuzione seriale.
   fullyParallel: false,
@@ -47,7 +48,19 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium-e2e',
+      testIgnore: ['inventory-mobile.spec.ts'],
       use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:5174' },
+    },
+    // Viewport dei telefoni del pilota (D38): iPhone su WebKit, Android su Chromium.
+    {
+      name: 'mobile-iphone',
+      testMatch: ['inventory-mobile.spec.ts'],
+      use: { ...devices['iPhone 13'], baseURL: 'http://localhost:5174' },
+    },
+    {
+      name: 'mobile-android',
+      testMatch: ['inventory-mobile.spec.ts'],
+      use: { ...devices['Pixel 7'], baseURL: 'http://localhost:5174' },
     },
   ],
 });

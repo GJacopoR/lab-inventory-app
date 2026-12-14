@@ -39,7 +39,7 @@ npm run dev          # Start dev server at http://localhost:5173
 
 | Command | Description |
 |---------|-------------|
-| `npm run test:e2e:e2e` | Full `chromium-e2e` project (10 specs; includes the documents upload → OCR → review → create-lots flow against the real OCR service) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
+| `npm run test:e2e:e2e` | `chromium-e2e` project (10 specs) plus the `mobile-iphone` (WebKit) and `mobile-android` (Chromium) viewports for `inventory-mobile.spec.ts` (the desktop project includes the documents upload → OCR → review → create-lots flow against the real OCR service) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
 | `npm run e2e:up` | Cold, idempotent bootstrap: checks Docker (stops with a clear message if it is not running, never launches Docker Desktop), runs `e2e:env:up` if needed, starts E2E PostgreSQL, OCR container, migrations, backend and frontend |
 | `npm run e2e:start` | Start isolated E2E stack (PostgreSQL 55433 + OCR 8008 + Backend 8010 + Frontend 5174); child output goes to `tmp/e2e-logs/*.txt` |
 | `npm run e2e:status` | Show E2E stack status and health checks (backend, frontend, PostgreSQL, OCR, Docker) |
@@ -48,11 +48,11 @@ npm run dev          # Start dev server at http://localhost:5173
 | `npm run e2e:restart:frontend` | Restart only E2E frontend (Vite on 5174) |
 | `npm run e2e:stop` | Stop only tracked E2E processes |
 | `npm run e2e:backend:foreground` | Diagnostic E2E backend in foreground on 8011 (same env/DB as 8010, output on the terminal, not tracked; stop with Ctrl+C). Point spec API calls at it with `E2E_BACKEND_URL=http://localhost:8011` |
-| `npm run e2e:test` | Start stack, verify health, run the full `chromium-e2e` project with `playwright.e2e.config.ts` (stack stays up) |
+| `npm run e2e:test` | Start stack, verify health, run every project of `playwright.e2e.config.ts` (`chromium-e2e` and the two mobile viewports) (stack stays up) |
 | `npm run e2e:backend:test [-- <pytest args>]` | Backend pytest on the dedicated `inventory_test` database (same PostgreSQL 55433), recreated empty on every run; schema via `alembic upgrade head`, tables truncated before each test. Does not need the backend running and never touches `inventory_e2e`. Without `DATABASE_URL`, `cd backend && pytest` uses testcontainers (Docker) |
 | `npm run e2e:db:reset -- --yes-reset-e2e` | Drops and recreates `inventory_e2e`, runs Alembic and the seed (E2E admin user only). Refuses without the flag, on any other database name or port, or while the stack is running. Destructive: run it only on purpose |
 | `npm run e2e:db:check` | Read-only data check on `inventory_e2e` against the migration 012 constraints (duplicate lots/SKUs, invalid quantities, types, statuses): counts and sample ids, exit 0 clean / 1 violations. Outside E2E: `cd backend && python -m app.cli check-data` with the target `DATABASE_URL` |
-| `npm run e2e:verify` | Full check: tsc, vitest, build, verify:pwa, script tests, stack up, pytest (`inventory_test`), Playwright `chromium-e2e`; prints a step/result/duration table, exit code 0/1 |
+| `npm run e2e:verify` | Full check: tsc, vitest, build, verify:pwa, script tests, stack up, pytest (`inventory_test`), Playwright (`chromium-e2e` and mobile viewports); prints a step/result/duration table, exit code 0/1 |
 | `npm run e2e:logs -- <backend\|frontend\|ocr> [-n N]` | Last N lines (default 100) of the stack logs with secrets redacted (passwords, tokens, JWT, cookies, URL credentials) |
 | `npm run e2e:soak -- --minutes 30` | Frontend stability check: periodic HMR updates on 5174 (only touches the mtime of `src/index.css`) |
 | `npm run check:secrets-tracked` | List names/count of git-tracked `.env*` files without reading them; exit 1 if a non-`.example` one is tracked |
@@ -97,7 +97,7 @@ npm run dev          # Start dev server at http://localhost:5173
 npm run typecheck        # TypeScript check
 npm run test             # Unit tests (Vitest)
 npm run e2e:venv         # Backend venv for the E2E stack (Python >= 3.11, locked dependencies)
-npm run e2e:verify       # Everything, including backend pytest and Playwright chromium-e2e
+npm run e2e:verify       # Everything, including backend pytest and Playwright (desktop and mobile)
 npm run verify:pwa       # Static PWA verification
 npm run quality          # Run all: typecheck + test + build + verify:pwa
 ```

@@ -7,7 +7,8 @@ import { apiErrorMessage } from '../../util/online';
 
 /** Quantità con al massimo 3 decimali, nel formato locale. */
 const fmtQty = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 3 });
-const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString() : '-');
+// Date nella lingua dell'app (it-IT), non nel formato del dispositivo (D38).
+const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString('it-IT') : '-');
 
 /**
  * Inventario in sola lettura dal backend (PR-6, audit D06).
@@ -51,8 +52,10 @@ export const InventoryTable: React.FC = () => {
     }
   };
 
-  const detailBlock = (productId: number) => (
-    <div className="space-y-3" data-testid="inventory-detail">
+  // Mobile: lotti in schede impilate; da md in su: tabella (D38). Una tabella a 4 colonne
+  // dentro la scheda mobile usciva dallo schermo (colonna Fornitore tagliata).
+  const detailBlock = (productId: number, layout: 'cards' | 'table') => (
+    <div className="space-y-3 min-w-0" data-testid="inventory-detail">
       {detailError && <p className="text-sm text-red-600 dark:text-red-400">{detailError}</p>}
       {!detail && !detailError && <p className="text-sm text-gray-500">Caricamento lotti…</p>}
       {detail && (
@@ -60,6 +63,26 @@ export const InventoryTable: React.FC = () => {
           <h4 className="font-medium text-gray-900 dark:text-white">Lotti con giacenza</h4>
           {detail.lots.length === 0 ? (
             <p className="text-sm text-gray-500">Nessun lotto con giacenza.</p>
+          ) : layout === 'cards' ? (
+            <ul className="space-y-2" data-testid="inventory-lot-cards">
+              {detail.lots.map((lot) => (
+                <li
+                  key={lot.lot_id}
+                  data-testid="inventory-lot-row"
+                  className="rounded-lg border border-gray-200 dark:border-brand-700 bg-gray-50 dark:bg-brand-700/50 p-3 text-sm"
+                >
+                  <div className="font-medium text-gray-900 dark:text-white break-all">{lot.lot_number}</div>
+                  <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-gray-600 dark:text-gray-300">
+                    <dt>Quantità</dt>
+                    <dd>{fmtQty(lot.quantity)} {detail.unit}</dd>
+                    <dt>Scadenza</dt>
+                    <dd>{fmtDate(lot.expiry_date)}</dd>
+                    <dt>Fornitore</dt>
+                    <dd className="break-words">{lot.supplier_name ?? '-'}</dd>
+                  </dl>
+                </li>
+              ))}
+            </ul>
           ) : (
             <table className="min-w-full table-auto border border-gray-200 dark:border-brand-700 rounded-lg overflow-hidden">
               <thead className="bg-gray-100 dark:bg-brand-700">
@@ -143,10 +166,10 @@ export const InventoryTable: React.FC = () => {
         {items.map((it) => (
           <div
             key={it.product_id}
-            className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4"
+            className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 min-w-0"
           >
             <div className="flex items-center justify-between mb-2">
-              <h3 className="font-semibold text-gray-900 dark:text-white">{it.name}</h3>
+              <h3 className="font-semibold text-gray-900 dark:text-white min-w-0 break-words">{it.name}</h3>
               <Button variant="secondary" onClick={() => handleExpand(it.product_id)} className="text-xs py-1 px-2">
                 {expandedId === it.product_id ? 'Chiudi' : 'Dettagli'}
               </Button>
@@ -157,7 +180,7 @@ export const InventoryTable: React.FC = () => {
               <div>Lotti: {it.lot_count}</div>
             </div>
             {expandedId === it.product_id && (
-              <div className="mt-4 pt-4 border-t border-gray-200 dark:border-brand-700">{detailBlock(it.product_id)}</div>
+              <div className="mt-4 pt-4 border-t border-gray-200 dark:border-brand-700">{detailBlock(it.product_id, 'cards')}</div>
             )}
           </div>
         ))}
@@ -204,7 +227,7 @@ export const InventoryTable: React.FC = () => {
                 {expandedId === it.product_id && (
                   <tr>
                     <td colSpan={6} className="p-4 bg-gray-50/50 dark:bg-brand-900/30">
-                      {detailBlock(it.product_id)}
+                      {detailBlock(it.product_id, 'table')}
                     </td>
                   </tr>
                 )}

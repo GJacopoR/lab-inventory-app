@@ -421,7 +421,7 @@ PR-0 → PR-1 → PR-2 → PR-3 → PR-7 → PR-4 (con D11 e D12 inclusi) → PR
 | D32: redirect della barra finale dietro nginx | [#38](https://github.com/GJacopoR/lab-inventory-app/pull/38) e [#39](https://github.com/GJacopoR/lab-inventory-app/pull/39) unite | prefissi senza `/` finale, `Host` con la porta pubblica, smoke su tutti gli elenchi |
 | Tag del pilota `v0.1.0-pilot.1` | tag annotato su `dev` @ `7002d2e6` (CI verde), pubblicato il 2026-12-13 | pilota aggiornato da `local` con `lan-update.sh` (backup, `check-data` senza violazioni, nessuna migrazione, fermo 20 s); `/health`, `/ready` e gli 8 elenchi senza redirect verificati senza login |
 | D33: CLI `./inventory` (avvio, stato, diagnosi) | [#40](https://github.com/GJacopoR/lab-inventory-app/pull/40) unita | `start` idempotente con attesa di `/ready`, `doctor` (IP, porte, memoria, umask, disco, certificato, restart policy), wrapper degli script esistenti; D34-D36 rilevati sul pilota |
-| D37 (PR-A): ingredienti delle ricette mai scartati in silenzio | PR-A, in revisione | errore bloccante con riga e testo digitato, Invio nella ricerca senza invio del modulo, resa > 0 controllata nel modulo, backend 422 "La ricetta deve avere almeno un ingrediente" su creazione e modifica |
+| D38 (PR-D): Inventario su telefono | PR-D, in revisione | lotti con giacenza in schede impilate sotto `md`, tabella da `md` in su, date `it-IT`; progetti Playwright `mobile-iphone` (WebKit) e `mobile-android` (Chromium) con `inventory-mobile.spec.ts` |
 
 **Regole di merge**
 

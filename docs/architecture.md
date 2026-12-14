@@ -263,6 +263,7 @@ Inventory page → useInventory → inventoryBackendRepository
 Rules:
 
 - Aggregation, search, expiry filter and paging run on the server (`backend/app/api/v1/inventory.py`): the page never downloads the whole catalog or ledger (see audit D31).
+- Layout (D38): below `md` products and their "Lotti con giacenza" are stacked cards (lot number, quantity, expiry, supplier) that wrap long values and never exceed the screen; from `md` up both are tables. Dates use the app language (`it-IT`), not the device locale. Covered by `tests/e2e/inventory-mobile.spec.ts` on the `mobile-iphone` and `mobile-android` Playwright projects.
 - `lot_count` and `earliest_expiry` count only lots with positive stock; products whose stock is zero are not listed.
 - `Lot.quantity` is **not** stock: a lot created via `POST /lots` without movements does not appear (column still disconnected, audit D08 → PR-9).
 - The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>`. The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
