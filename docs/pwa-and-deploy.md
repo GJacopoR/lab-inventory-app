@@ -12,7 +12,7 @@
 After `npm run build`:
 - `/dist/index.html` - Main entry (includes inline SW registration)
 - `/dist/manifest.webmanifest` - PWA manifest
-- `/dist/sw.js` - Workbox service worker with NavigationRoute for SPA fallback
+- `/dist/sw.js` - Workbox service worker with NavigationRoute for SPA fallback, never for `/api/`, `/health` and `/ready` (`navigateFallbackDenylist`, D41; checked by `npm run verify:pwa`)
 - `/dist/workbox-*.js` - Workbox runtime
 - `/dist/pwa-*.png` - Icons
 - `/dist/404.html` - GitHub Pages SPA fallback
@@ -47,3 +47,47 @@ The LAN release (PR-10b, `docs/release/lan-install.md`) builds the frontend insi
 - Offline limited to app shell + cached assets (no server sync)
 - Update prompt requires user click (registerType: 'prompt')
 - **Cache note**: If old `/inventory-app/` paths cached, hard refresh or clear site data required
+
+## Navigazioni verso le API e file dei documenti (D41)
+
+Il precache di Workbox registra un `NavigationRoute` che risponde con `index.html` a ogni
+navigazione nello scope. Fino a D41 copriva anche `/api/...`: "Apri file" di un documento
+(`window.open('/api/v1/documents/N/file')`) apriva l'app invece del file, su ogni dispositivo
+con il service worker attivo (cioè con certificato attendibile, come il pilota con la CA
+installata). Ora:
+
+- `navigateFallbackDenylist: [/\/api\//, /\/health$/, /\/ready$/]` e la cache di navigazione
+  `NetworkFirst` esclude gli stessi percorsi: una navigazione verso le API va sempre alla rete e
+  un file autenticato non finisce in cache;
+- il frontend non naviga più verso `/api`: scarica il file con `fetch` + Bearer (refresh compreso)
+  e lo apre come `blob:` in una scheda aperta subito al tocco (`src/util/openBlob.ts`);
+- il backend lo serve con `Content-Disposition: inline` e `Cache-Control: private, no-store`.
+
+## Aggiornare il service worker sui telefoni
+
+Il service worker usa `registerType: 'prompt'`: una versione nuova si installa in background e
+aspetta il consenso dell'utente.
+
+1. Apri l'app (o ricaricala) con il telefono in rete: il browser scarica il nuovo `sw.js`
+   (nginx lo serve senza cache).
+2. Compare il banner "Nuova versione disponibile", anche con l'app già aperta. Tocca
+   "Aggiorna ora": il nuovo service worker prende il controllo e la pagina si ricarica da sola.
+3. Se il banner non compare: chiudi tutte le schede dell'app (e l'app installata sulla
+   schermata Home), riaprila e attendi qualche secondo; se serve, ricarica una volta.
+
+### Se un telefono resta bloccato su una versione vecchia
+
+Sintomi: il banner non compare mai, oppure un difetto già corretto (es. "Apri file") si
+ripresenta. In ordine, dal meno invasivo:
+
+- Android (Chrome): menu ⋮ → Impostazioni → Impostazioni sito → Tutti i siti → l'indirizzo
+  del server (es. `192.168.178.33`) → "Cancella e reimposta". Poi riapri l'indirizzo e accedi.
+  Un'app installata sulla Home va rimossa e reinstallata se continua ad aprire la versione vecchia.
+- iPhone (Safari): Impostazioni → Safari → Avanzate → Dati dei siti web → cerca l'indirizzo
+  del server → Elimina. Un'app aggiunta alla schermata Home ha dati propri: eliminala (tieni
+  premuto → Elimina) e aggiungila di nuovo da Safari.
+- Controllo: con Android collegato a un computer, `chrome://inspect` → il dispositivo →
+  Application → Service Workers mostra la versione attiva e permette "Unregister".
+
+Cancellare i dati del sito elimina solo la cache locale e la sessione (si rientra con le
+credenziali): i dati sono sul server.

@@ -80,6 +80,15 @@ if (fs.existsSync(swPath)) {
   } else {
     errors.push('✗ sw.js exists but may not be properly generated');
   }
+  // D41: il fallback di navigazione a index.html non deve coprire API, /health e /ready
+  // (un file di documento aperto in una scheda riceveva l'app invece del file).
+  const denylist = swContent.match(/NavigationRoute\([^;]*?denylist:\[([^\]]*)\]/);
+  const denied = denylist ? denylist[1] : '';
+  if (denied.includes('\\/api\\/') && denied.includes('\\/health$') && denied.includes('\\/ready$')) {
+    checks.push('✓ sw.js navigation fallback excludes /api/, /health and /ready');
+  } else {
+    errors.push('✗ sw.js navigation fallback (NavigationRoute) has no denylist for /api/, /health, /ready');
+  }
 } else {
   errors.push('✗ sw.js not found');
 }

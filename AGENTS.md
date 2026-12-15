@@ -69,7 +69,7 @@ Non può:
 | `npm run e2e:restart:backend` | Riavvia solo il backend E2E (8010) |
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
-| `npm run e2e:test` | Avvia stack, verifica salute, esegue tutti i progetti di `playwright.e2e.config.ts`: `chromium-e2e` (11 spec, desktop) più `mobile-iphone` (WebKit, iPhone 13) e `mobile-android` (Chromium, Pixel 7) per `inventory-mobile.spec.ts` e `label-print.spec.ts` |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue tutti i progetti di `playwright.e2e.config.ts`: `chromium-e2e` (11 spec, desktop) più `mobile-iphone` (WebKit, iPhone 13) e `mobile-android` (Chromium, Pixel 7) per `inventory-mobile.spec.ts` e `documents-open-file.spec.ts` |
 | `npm run e2e:venv` | Crea o aggiorna `backend/.venv-e2e` (Python >= 3.11, dipendenze di `requirements.txt` con i vincoli di `requirements.lock`). Il lifecycle E2E lo usa quando esiste; `backend/.venv` (demo, Python 3.9) non viene toccato |
 | `npm run e2e:backend:test [-- <pytest args>]` | pytest sul database dedicato `inventory_test` (stesso PostgreSQL 55433), ricreato vuoto a ogni esecuzione; schema via `alembic upgrade head`, tabelle svuotate prima di ogni test. Non serve il backend avviato e `inventory_e2e` non viene toccato. Senza `DATABASE_URL` `cd backend && pytest` usa testcontainers |
 | `npm run e2e:db:reset -- --yes-reset-e2e` | **Solo l'utente.** Cancella e ricrea `inventory_e2e`, applica Alembic e il seed (solo l'admin E2E). Rifiuta senza il flag, se nome/porta non sono `inventory_e2e`/55433 o se lo stack è acceso |
@@ -137,8 +137,8 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 ## Sensitive Components
 
-- **Do not** modify `vite.config.mts` PWA settings without testing installability
-- **Do not** change `LabelPreviewModal` without checking print output (both modal preview and print-only `.print-label` div): `LabelPreviewModal.compare.test.tsx` and `LabelPreviewModal.print.test.tsx` (markup identical to `src/test/fixtures/labelMarkup.pre-pr-b.json`), `tests/e2e/label-print.spec.ts` (1-page PDF in A6 and A4) and a real print
+- **Do not** modify `vite.config.mts` PWA settings without testing installability; `navigateFallbackDenylist` must keep `/api/`, `/health` and `/ready` out of the `index.html` fallback (D41, checked by `npm run verify:pwa`); never open an API URL with a navigation (`window.open`, `<a href>`): use `fetch` + Bearer and `openBlobInNewTab` (`src/util/openBlob.ts`)
+- **Do not** change `LabelPreviewModal` without checking print output (both modal preview and print-only `.print-label` div)
 - **Do not** alter `public/404.html` without testing deep-link refresh
 - `src/repositories/db.ts` schemas are live - changes require migration logic
 

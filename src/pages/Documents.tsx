@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { listDocumentsFromBackend, uploadDocumentBackend } from '../repositories/documentRepository';
-import { apiUrl } from '../api/client';
+import { fetchDocumentFileBackend, listDocumentsFromBackend, uploadDocumentBackend } from '../repositories/documentRepository';
+import { openBlobInNewTab } from '../util/openBlob';
 import type { DocumentListItem } from '../models';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -18,6 +18,17 @@ import { useCapabilities } from '../auth/AuthContext';
  * Dexie) è stato rimosso (audit D07). Le operazioni di creazione richiedono canCreate;
  * il ruolo lettura vede solo la cronologia.
  */
+// Messaggio per un file che non si apre. Con responseType 'blob' il dettaglio JSON dell'errore
+// non è leggibile: si usa solo lo stato HTTP.
+export function documentFileErrorMessage(err: any): string {
+  const status: number | undefined = err?.response?.status;
+  if (status === 401) return 'Sessione scaduta: accedi di nuovo per aprire il documento.';
+  if (status === 403) return 'Non hai i permessi per aprire questo documento.';
+  if (status === 404) return 'File del documento non trovato sul server.';
+  if (status !== undefined) return `Impossibile aprire il documento (errore ${status}).`;
+  return 'Impossibile aprire il documento: server non raggiungibile.';
+}
+
 const Documents: React.FC = () => {
   const { canCreate } = useCapabilities();
 
@@ -26,6 +37,7 @@ const Documents: React.FC = () => {
   const [uploadLoading, setUploadLoading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadedDocument, setUploadedDocument] = useState<DocumentListItem | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   const loadHistory = async (fetchAll = false) => {
     try {
@@ -63,8 +75,15 @@ const Documents: React.FC = () => {
   };
 
   /** Apre il file di un documento dal backend (stesso endpoint di "Apri file"). */
-  const openDocumentFile = (id: number) => {
-    window.open(apiUrl(`/documents/${id}/file`), '_blank');
+  // Con fetch + Bearer + blob (D41): una navigazione a /api/... non porta l'Authorization e,
+  // con il service worker attivo, riceveva index.html invece del file.
+  const openDocumentFile = async (id: number, fileName?: string) => {
+    setFileError(null);
+    try {
+      await openBlobInNewTab(() => fetchDocumentFileBackend(id), fileName);
+    } catch (err: any) {
+      setFileError(documentFileErrorMessage(err));
+    }
   };
 
   return (
@@ -107,7 +126,7 @@ const Documents: React.FC = () => {
                   {uploadedDocument.file_name}
                   <Button
                     variant="secondary"
-                    onClick={() => openDocumentFile(uploadedDocument.id)}
+                    onClick={() => openDocumentFile(uploadedDocument.id, uploadedDocument.file_name)}
                     disabled={uploadLoading}
                     className="px-2 py-1"
                   >
@@ -154,6 +173,11 @@ const Documents: React.FC = () => {
               {historyError}
             </p>
           )}
+          {fileError && (
+            <p role="alert" data-testid="document-file-error" className="mb-3 text-sm text-red-600 dark:text-red-400">
+              {fileError}
+            </p>
+          )}
           {history.length === 0 ? (
             <p className="text-gray-600 dark:text-gray-400">Nessun documento ancora.</p>
           ) : (
@@ -163,7 +187,7 @@ const Documents: React.FC = () => {
                 {history.map((doc) => (
                   <div
                     key={doc.id}
-                    onClick={() => openDocumentFile(doc.id)}
+                    onClick={() => openDocumentFile(doc.id, doc.file_name)}
                     className="bg-gray-50 dark:bg-brand-900/30 rounded-lg p-3 border border-gray-200 dark:border-brand-700 cursor-pointer hover:shadow-md transition-shadow"
                   >
                     <div className="font-medium text-gray-900 dark:text-white break-all">{doc.file_name}</div>
@@ -188,7 +212,7 @@ const Documents: React.FC = () => {
                     {history.map((doc) => (
                       <tr
                         key={doc.id}
-                        onClick={() => openDocumentFile(doc.id)}
+                        onClick={() => openDocumentFile(doc.id, doc.file_name)}
                         className="border-t border-gray-200 dark:border-brand-700 cursor-pointer hover:bg-gray-50/50 dark:hover:bg-brand-700/50"
                       >
                         <td className="p-2 text-gray-900 dark:text-white">{doc.file_name}</td>
