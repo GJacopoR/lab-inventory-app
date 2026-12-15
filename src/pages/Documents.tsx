@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { deleteDocumentBackend, listDocumentsFromBackend, uploadDocumentBackend } from '../repositories/documentRepository';
+import {
+  deleteDocumentBackend,
+  fetchDocumentFileBackend,
+  listDocumentsFromBackend,
+  uploadDocumentBackend,
+} from '../repositories/documentRepository';
+import { openBlobInNewTab } from '../util/openBlob';
 import { prepareImageForUpload } from '../util/imageResize';
 import { apiErrorMessage } from '../util/online';
-import { apiUrl } from '../api/client';
 import type { DocumentListItem } from '../models';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -39,6 +44,7 @@ const Documents: React.FC = () => {
   const [uploadLoading, setUploadLoading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadedDocument, setUploadedDocument] = useState<DocumentListItem | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
 
   const loadHistory = async (fetchAll = false) => {

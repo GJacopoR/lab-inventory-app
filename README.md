@@ -39,7 +39,7 @@ npm run dev          # Start dev server at http://localhost:5173
 
 | Command | Description |
 |---------|-------------|
-| `npm run test:e2e:e2e` | `chromium-e2e` project (11 specs) plus the `mobile-iphone` (WebKit) and `mobile-android` (Chromium) viewports for `inventory-mobile.spec.ts` and `documents-ocr-photos.spec.ts` (the desktop project includes the documents upload → OCR → review → create-lots flow against the real OCR service) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
+| `npm run test:e2e:e2e` | `chromium-e2e` project (13 specs) plus the `mobile-iphone` (WebKit) and `mobile-android` (Chromium) viewports for `inventory-mobile.spec.ts`, `label-print.spec.ts`, `documents-open-file.spec.ts` and `documents-ocr-photos.spec.ts` (the desktop project includes the documents upload → OCR → review → create-lots flow against the real OCR service) against an already running E2E stack, via `playwright.e2e.config.ts` (no `webServer`, never touches demo port 5173) |
 | `npm run e2e:up` | Cold, idempotent bootstrap: checks Docker (stops with a clear message if it is not running, never launches Docker Desktop), runs `e2e:env:up` if needed, starts E2E PostgreSQL, OCR container, migrations, backend and frontend |
 | `npm run e2e:start` | Start isolated E2E stack (PostgreSQL 55433 + OCR 8008 + Backend 8010 + Frontend 5174); child output goes to `tmp/e2e-logs/*.txt` |
 | `npm run e2e:status` | Show E2E stack status and health checks (backend, frontend, PostgreSQL, OCR, Docker) |
