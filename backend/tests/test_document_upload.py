@@ -214,6 +214,10 @@ class TestDocumentUpload:
         assert res.status_code == 200, res.text
         assert res.content == content
         assert res.headers["content-type"] == "application/pdf"
+        # D41: mostrato nel browser (non scaricato) e mai in cache.
+        assert res.headers["content-disposition"].startswith("inline;")
+        assert file_name in res.headers["content-disposition"]
+        assert res.headers["cache-control"] == "private, no-store"
 
     async def test_download_unauthenticated_returns_401(self, client: AsyncClient, admin_user, db_session):
         """Download senza autenticazione restituisce 401."""

@@ -48,8 +48,8 @@ src/
 2. **Modal**: Enter quantity, shelf life, storage
 3. **Create**: `POST /api/v1/recipes/{id}/preparations` (`recipeBackendRepository.createPreparationBackend`); the server computes lot code, expiry, operator, plant code and the label snapshot (PR-12b; before PR-12b the preparation was saved in IndexedDB)
 4. **Redirect**: Navigate to `/labels?prep=<id>` (backend preparation id)
-5. **Labels page**: Auto-opens preview modal, triggers `window.print()` after 500ms delay
-6. **Print**: User clicks "Stampa etichetta" or uses browser print
+5. **Labels page**: Auto-opens preview modal once per `?prep=` id and triggers `window.print()` after 500ms, once. "Chiudi" removes `?prep=` with `navigate('/labels', { replace: true })`, so the modal does not reopen and Back does not return to it (D39)
+6. **Print**: User clicks "Stampa etichetta" or uses browser print. The print-only `.print-label` block is a portal on `<body>`, outside `#root`, hidden on screen; in print every other child of `<body>` is `display: none` and the label stays in normal flow (no `position: fixed`), so the PDF is one page in A6 and A4 (D40, `PRINT_LABEL_CSS`, `tests/e2e/label-print.spec.ts`)
 
 Two preview paths:
 - Inline modal on RecipeDetail for past preparations

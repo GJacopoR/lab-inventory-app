@@ -125,11 +125,11 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 ## Critical Invariants
 
 1. **PostgreSQL (backend FastAPI) is the only source of truth** for the MVP (audit decision Q2, 2026-12-05). IndexedDB/Dexie is a read-only cache for backend entities, kept in the `cache_*` tables: backend repositories write only there, never with `clear()`, and never touch the legacy local tables (`suppliers`, `products`, `lots`, `movements`, `documents`), which feed the migration page and the backup (PR-5, `docs/decisions/006-dexie-backend-cache.md`). Since PR-6 the Inventory page reads the backend only (`GET /inventory`, read-only); Since PR-12b Recipes, RecipeDetail and Labels read and write only through the backend (`/api/v1/recipes`, `/api/v1/preparations`, `src/repositories/recipeBackendRepository.ts`, design `docs/design/recipes-labels-backend.md`); the local recipe and inventory tables are read-only legacy data, imported once per device from the Migration page (PR-12c, `POST /api/v1/recipes/import`, idempotent); no new Dexie cache and no offline reprint. The old invariant "All data lives in IndexedDB" is obsolete.
-2. `LabelPreviewModal` is the **single source of truth** for label preview/print - uses `print-none` and `print-label` CSS classes
+2. `LabelPreviewModal` is the **single source of truth** for label preview/print - uses `print-none` and `print-label` CSS classes. The `.print-label` block is a portal on `<body>` (outside `#root`), hidden on screen; in print only it is shown, in normal flow (`PRINT_LABEL_CSS`, D40): never `visibility: hidden` on the page or `position: fixed` on the label, which printed one copy per page
 3. Service worker registration is **inline in index.html** (not auto-injected) - detects `/lab-inventory-app/` path at runtime
 4. Manifest uses **relative paths** (`.`) for GitHub Pages compatibility
 5. Build with `GITHUB_PAGES=true` for correct base paths
-6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present
+6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present, once per preparation; closing the preview removes `?prep=` (replace) so it never reopens (D39)
 7. Demo seed data (`src/seeds/seedData.ts`, `seedDemoInventory`) is written **only in development builds**; production builds never seed and Dexie has no `users` table (audit D29).
 8. **Vincoli DB (PR-9, migrazione 012)**: lotti univoci per `(product_id, lot_number)`, SKU univoco se valorizzato, quantità `numeric(14,3)` esposte come numeri JSON, `Lot.quantity` bloccata dopo il primo movimento. I modelli ORM devono coincidere con lo schema Alembic (`alembic check` nel job CI `migrations`): ogni modifica allo schema passa da una nuova revisione Alembic con i modelli allineati.
 9. **Dipendenze del backend (PR-11)**: Python 3.12 in immagine e CI; ogni versione è fissata in `backend/requirements.lock` (`scripts/backend-lock.sh`) e controllata da `scripts/backend-audit.sh` (job CI `deps-audit`, eccezioni motivate in `backend/audit-ignore.txt`). Nessuna dipendenza nuova senza approvazione dell'utente. Il codice del backend resta compatibile anche con Python 3.9 e le vecchie versioni di `backend/.venv` finché la demo non viene aggiornata.
@@ -138,7 +138,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 ## Sensitive Components
 
-- **Do not** modify `vite.config.mts` PWA settings without testing installability
+- **Do not** modify `vite.config.mts` PWA settings without testing installability; `navigateFallbackDenylist` must keep `/api/`, `/health` and `/ready` out of the `index.html` fallback (D41, checked by `npm run verify:pwa`); never open an API URL with a navigation (`window.open`, `<a href>`): use `fetch` + Bearer and `openBlobInNewTab` (`src/util/openBlob.ts`)
 - **Do not** change `LabelPreviewModal` without checking print output (both modal preview and print-only `.print-label` div)
 - **Do not** alter `public/404.html` without testing deep-link refresh
 - `src/repositories/db.ts` schemas are live - changes require migration logic

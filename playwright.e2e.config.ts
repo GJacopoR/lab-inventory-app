@@ -52,7 +52,7 @@ export default defineConfig({
       testIgnore: ['inventory-mobile.spec.ts'],
       use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:5174' },
     },
-    // Viewport dei telefoni del pilota (D38): iPhone su WebKit, Android su Chromium.
+    // Viewport dei telefoni del pilota (D38, D39/D40): iPhone su WebKit, Android su Chromium.
     {
       name: 'mobile-iphone',
       testMatch: ['inventory-mobile.spec.ts', 'documents-ocr-photos.spec.ts'],
