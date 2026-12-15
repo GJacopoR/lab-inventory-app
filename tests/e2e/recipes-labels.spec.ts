@@ -118,8 +118,11 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
 
     const preview = await prepareFromDetail(page);
     await expect(preview.locator('.print-title')).toHaveText(recipeName);
+    // Data UTC, come il server (recipes.py: produced_at = datetime.now(timezone.utc).date() quando il
+    // client non la invia). Con la data locale il test falliva tra le 00:00 e le 01:00 ora italiana
+    // (le 02:00 con l'ora legale): il lotto era già "di ieri" in UTC.
     const today = new Date();
-    const ymd = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`;
+    const ymd = `${today.getUTCFullYear()}${String(today.getUTCMonth() + 1).padStart(2, '0')}${String(today.getUTCDate()).padStart(2, '0')}`;
     await expect(preview.locator('.print-lot')).toHaveText(new RegExp(`^L${ymd}-\\d{2,}$`));
     await expect(preview).toContainText(`farina e2e ${stamp}`);
     await expect(preview).toContainText('Cereali contenenti glutine');
@@ -129,6 +132,8 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     const prepId = Number(new URL(page.url()).searchParams.get('prep'));
     const saved = await (await api(`/api/v1/preparations/${prepId}`, { token: t })).json();
     await expect(preview.locator('.print-lot')).toHaveText(saved.lot_code);
+    // Codice lotto e data di produzione usano lo stesso giorno.
+    expect(saved.lot_code.slice(1, 9)).toBe(String(saved.produced_at).replace(/-/g, ''));
   });
 
   test('(b) allergeni modificati sul prodotto compaiono nell\'etichetta', async ({ page }) => {
