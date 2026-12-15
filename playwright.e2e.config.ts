@@ -25,7 +25,7 @@ export default defineConfig({
     'dexie-cache.spec.ts',
     'recipes-labels.spec.ts',
     'inventory-mobile.spec.ts',
-    'documents-open-file.spec.ts',
+    'documents-ocr-photos.spec.ts',
   ],
   // Le spec condividono il DB E2E: esecuzione seriale.
   fullyParallel: false,
@@ -55,12 +55,12 @@ export default defineConfig({
     // Viewport dei telefoni del pilota (D38, D39/D40): iPhone su WebKit, Android su Chromium.
     {
       name: 'mobile-iphone',
-      testMatch: ['inventory-mobile.spec.ts', 'documents-open-file.spec.ts'],
+      testMatch: ['inventory-mobile.spec.ts', 'documents-ocr-photos.spec.ts'],
       use: { ...devices['iPhone 13'], baseURL: 'http://localhost:5174' },
     },
     {
       name: 'mobile-android',
-      testMatch: ['inventory-mobile.spec.ts', 'documents-open-file.spec.ts'],
+      testMatch: ['inventory-mobile.spec.ts', 'documents-ocr-photos.spec.ts'],
       use: { ...devices['Pixel 7'], baseURL: 'http://localhost:5174' },
     },
   ],

@@ -69,7 +69,7 @@ Non può:
 | `npm run e2e:restart:backend` | Riavvia solo il backend E2E (8010) |
 | `npm run e2e:restart:frontend` | Riavvia solo il frontend E2E (5174) |
 | `npm run e2e:stop` | Ferma solo i processi tracciati |
-| `npm run e2e:test` | Avvia stack, verifica salute, esegue tutti i progetti di `playwright.e2e.config.ts`: `chromium-e2e` (11 spec, desktop) più `mobile-iphone` (WebKit, iPhone 13) e `mobile-android` (Chromium, Pixel 7) per `inventory-mobile.spec.ts` e `documents-open-file.spec.ts` |
+| `npm run e2e:test` | Avvia stack, verifica salute, esegue tutti i progetti di `playwright.e2e.config.ts`: `chromium-e2e` (11 spec, desktop) più `mobile-iphone` (WebKit, iPhone 13) e `mobile-android` (Chromium, Pixel 7) per `inventory-mobile.spec.ts` e `documents-ocr-photos.spec.ts` |
 | `npm run e2e:venv` | Crea o aggiorna `backend/.venv-e2e` (Python >= 3.11, dipendenze di `requirements.txt` con i vincoli di `requirements.lock`). Il lifecycle E2E lo usa quando esiste; `backend/.venv` (demo, Python 3.9) non viene toccato |
 | `npm run e2e:backend:test [-- <pytest args>]` | pytest sul database dedicato `inventory_test` (stesso PostgreSQL 55433), ricreato vuoto a ogni esecuzione; schema via `alembic upgrade head`, tabelle svuotate prima di ogni test. Non serve il backend avviato e `inventory_e2e` non viene toccato. Senza `DATABASE_URL` `cd backend && pytest` usa testcontainers |
 | `npm run e2e:db:reset -- --yes-reset-e2e` | **Solo l'utente.** Cancella e ricrea `inventory_e2e`, applica Alembic e il seed (solo l'admin E2E). Rifiuta senza il flag, se nome/porta non sono `inventory_e2e`/55433 o se lo stack è acceso |
@@ -119,6 +119,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 - Documents "Carica documento" (upload → OCR → review → crea lotti, `DocumentReviewPanel`): `canCreate` required (invisible for lettura)
 - Recipes create button: `canCreate` required
 - Recipe preparation form: `canCreate` required
+- Documents: delete a document in `ocr_error` (panel "Elimina documento" and history "Elimina"): `canCreate`; any other document only `canDelete` (backend `DELETE /documents/{id}`, D42)
 - Documents review "Crea lotti" (`DocumentReviewPanel`): `canCreate` required; OCR result and review endpoints require `canCreate` on the backend (decision Q14)
 
 ## Critical Invariants
@@ -192,7 +193,7 @@ Sensitive areas include:
 - LAN release packaging: `deploy/lan/` (Compose, Dockerfile, nginx) and `scripts/lan-install.sh`, `scripts/lan-compose.sh` (prove with the test project and `scripts/lan-smoke.mjs`, update `docs/release/lan-install.md`)
 - LAN update and rollback: `scripts/lan-update.sh`, `scripts/lan-rollback.sh`, `scripts/lan-status.sh`, `scripts/lib/lan-release-lib.sh` (never switch before backup, `check-data` and a successful migration; prove with `npm run test:scripts` and `npm run lan:update-drill`, update `docs/release/lan-install.md` §9)
 - LAN backup and restore: `scripts/lan-backup.sh`, `scripts/lan-restore.sh`, `scripts/lib/lan-backup-lib.sh` (retention and restore must only ever touch `backup-*` folders inside a folder with the `.lan-backups` marker; prove with `npm run test:scripts` and `npm run lan:backup-drill`, update `docs/release/lan-install.md` §8)
-- OCR document flow: `src/components/ui/DocumentReviewPanel.tsx`, `src/hooks/useBackendDocumentReview.ts`, `src/repositories/documentOcrRepository.ts` and the backend proxy `backend/app/api/v1/documents.py` (OCR runs only in the external `invapp-ocr-service`; the in-browser Tesseract pipeline was removed, audit D07 — `src/api/legacyOcrGuard.test.ts` and CI block its return)
+- OCR document flow: `src/components/ui/DocumentReviewPanel.tsx`, `src/hooks/useBackendDocumentReview.ts`, `src/repositories/documentOcrRepository.ts` and the backend proxy `backend/app/api/v1/documents.py` (OCR runs only in the external `invapp-ocr-service`; the in-browser Tesseract pipeline was removed, audit D07 — `src/api/legacyOcrGuard.test.ts` and CI block its return). Photos are reduced (longest side 4000 px) and EXIF-oriented in the browser before upload (`src/util/imageResize.ts`, D42); OCR errors keep distinct statuses and messages (422 file, 502 OCR failed, 503 unreachable, 504 timeout; `src/util/ocrErrors.ts`). Fixes inside the OCR repository are only described (`docs/design/ocr-service-fixes.md`), never applied from here
 
 Every completion report must include:
 1. Docs impacted: yes/no

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { fetchDocumentFileBackend, listDocumentsFromBackend, uploadDocumentBackend } from '../repositories/documentRepository';
-import { openBlobInNewTab } from '../util/openBlob';
+import { deleteDocumentBackend, listDocumentsFromBackend, uploadDocumentBackend } from '../repositories/documentRepository';
+import { prepareImageForUpload } from '../util/imageResize';
+import { apiErrorMessage } from '../util/online';
+import { apiUrl } from '../api/client';
 import type { DocumentListItem } from '../models';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -37,7 +39,7 @@ const Documents: React.FC = () => {
   const [uploadLoading, setUploadLoading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadedDocument, setUploadedDocument] = useState<DocumentListItem | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [uploadNote, setUploadNote] = useState<string | null>(null);
 
   const loadHistory = async (fetchAll = false) => {
     try {
@@ -58,8 +60,19 @@ const Documents: React.FC = () => {
     if (!canCreate) return;
     setUploadLoading(true);
     setUploadError(null);
+    setUploadNote(null);
     try {
-      const doc = await uploadDocumentBackend(file);
+      // D42: foto dei telefoni ridotte (lato massimo 4000 px) e raddrizzate (EXIF) nel browser:
+      // l'OCR rifiuta oltre ~179 megapixel e non applica l'orientamento.
+      const prepared = await prepareImageForUpload(file);
+      if (prepared.changed) {
+        const [fw, fh] = prepared.changed.from;
+        const [tw, th] = prepared.changed.to;
+        setUploadNote(
+          `Foto ${prepared.changed.rotated ? 'raddrizzata e ' : ''}ridotta da ${fw}×${fh} a ${tw}×${th} pixel prima del caricamento.`,
+        );
+      }
+      const doc = await uploadDocumentBackend(prepared.file);
       setUploadedDocument(doc);
       setUploadError(null);
       // Aggiorna la cronologia così il documento appena caricato è visibile.
@@ -85,6 +98,34 @@ const Documents: React.FC = () => {
       setFileError(documentFileErrorMessage(err));
     }
   };
+
+  // D42: un documento con OCR non riuscito non ha lotti; chi carica documenti può eliminarlo.
+  const deleteFailedDocument = async (doc: DocumentListItem) => {
+    if (!window.confirm(`Eliminare «${doc.file_name}»? Il file viene cancellato dal server.`)) return;
+    setHistoryError(null);
+    try {
+      await deleteDocumentBackend(doc.id);
+      if (uploadedDocument?.id === doc.id) setUploadedDocument(null);
+      await loadHistory();
+    } catch (err: any) {
+      setHistoryError(apiErrorMessage(err, 'Impossibile eliminare il documento.'));
+    }
+  };
+
+  const deleteButton = (doc: DocumentListItem) =>
+    canCreate && doc.status === 'ocr_error' ? (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          deleteFailedDocument(doc);
+        }}
+        className="text-xs text-red-700 dark:text-red-300 hover:underline"
+        aria-label={`Elimina ${doc.file_name}`}
+      >
+        Elimina
+      </button>
+    ) : null;
 
   return (
     <AnimatedPage>
@@ -141,6 +182,9 @@ const Documents: React.FC = () => {
                 <span className="text-gray-700 dark:text-gray-300">Caricamento in corso…</span>
               </div>
             )}
+            {uploadNote && (
+              <p className="text-sm text-gray-600 dark:text-gray-400 mb-2" data-testid="document-upload-note">{uploadNote}</p>
+            )}
             {uploadError && (
               <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 rounded-xl p-4 mb-4">
                 <div className="flex items-center gap-2 mb-2">
@@ -154,7 +198,18 @@ const Documents: React.FC = () => {
         )}
 
         {/* Flusso OCR → Review → Crea lotti per il documento caricato */}
-        {uploadedDocument && <DocumentReviewPanel documentId={uploadedDocument.id} />}
+        {uploadedDocument && (
+          <DocumentReviewPanel
+            key={uploadedDocument.id}
+            documentId={uploadedDocument.id}
+            fileName={uploadedDocument.file_name}
+            onDeleted={() => {
+              setUploadedDocument(null);
+              setUploadNote(null);
+              loadHistory();
+            }}
+          />
+        )}
 
         {/* Avviso ruolo lettura */}
         {!canCreate && (
@@ -194,7 +249,7 @@ const Documents: React.FC = () => {
                     <div className="text-sm text-gray-600 dark:text-gray-300 mt-1">
                       {doc.created_at ? new Date(doc.created_at).toLocaleString() : '-'}
                     </div>
-                    <div className="mt-2"><StatusBadge status={doc.status} /></div>
+                    <div className="mt-2 flex items-center gap-3"><StatusBadge status={doc.status} />{deleteButton(doc)}</div>
                   </div>
                 ))}
               </div>
@@ -219,7 +274,7 @@ const Documents: React.FC = () => {
                         <td className="p-2 text-gray-600 dark:text-gray-300">
                           {doc.created_at ? new Date(doc.created_at).toLocaleString() : '-'}
                         </td>
-                        <td className="p-2"><StatusBadge status={doc.status} /></td>
+                        <td className="p-2"><div className="flex items-center gap-3"><StatusBadge status={doc.status} />{deleteButton(doc)}</div></td>
                       </tr>
                     ))}
                   </tbody>

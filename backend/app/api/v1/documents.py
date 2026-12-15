@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
@@ -13,7 +14,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import require_capability
+from app.auth.dependencies import get_current_user, require_capability
 from app.config import settings
 from app.database import get_db
 from app.db_errors import LOT_UNIQUE_CONSTRAINT, SKU_UNIQUE_INDEX, violated_constraint
@@ -307,22 +308,15 @@ async def run_ocr(
                 files = {"file": (document.file_name, f, document.mime_type)}
                 resp = await client.post(f"{settings.ocr_service_url}/ocr/extract", files=files)
 
-        if resp.status_code == 400:
-            detail = "File non elaborabile dal servizio OCR."
-            try:
-                detail = resp.json().get("detail", detail)
-            except Exception:
-                pass
+        if resp.status_code >= 400:
+            # D42: 422 = il file non è elaborabile (cambiare file o foto), 502 = l'OCR non è
+            # riuscito, 503 = OCR non raggiungibile, 504 = timeout. Prima ogni errore dell'OCR
+            # diventava 502 "Servizio OCR non disponibile", anche per una foto troppo grande.
+            code, detail = _ocr_error_detail(resp)
             document.status = "ocr_error"
             document.ocr_error = detail
             await db.commit()
-            raise HTTPException(status_code=HTTP_422_UNPROCESSABLE, detail=detail)
-
-        if resp.status_code >= 400:
-            document.status = "ocr_error"
-            document.ocr_error = "Servizio OCR ha restituito un errore."
-            await db.commit()
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Servizio OCR non disponibile.")
+            raise HTTPException(status_code=code, detail=detail)
 
         data = resp.json()
 
@@ -346,7 +340,7 @@ async def run_ocr(
         document.status = "ocr_error"
         document.ocr_error = "Servizio OCR non raggiungibile."
         await db.commit()
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Servizio OCR non raggiungibile.")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Servizio OCR non raggiungibile.")
     except HTTPException:
         raise
     except Exception:
@@ -354,6 +348,32 @@ async def run_ocr(
         document.ocr_error = "Errore durante l'elaborazione OCR."
         await db.commit()
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Errore durante l'elaborazione OCR.")
+
+
+_PIXELS_RE = re.compile(r"Image size \((\d+) pixels\) exceeds limit")
+
+
+def _ocr_error_detail(resp: "httpx.Response") -> tuple:
+    """Stato HTTP e messaggio per l'utente da una risposta di errore del servizio OCR.
+
+    Il dettaglio grezzo dell'OCR si inoltra solo per i 4xx (messaggi sul file, già pensati per il
+    client); per i 5xx mai (C4: niente percorsi interni né stack trace).
+    """
+    raw = ""
+    try:
+        raw = str(resp.json().get("detail") or "")
+    except Exception:
+        pass
+    if 400 <= resp.status_code < 500:
+        return HTTP_422_UNPROCESSABLE, raw[:300] or "File non elaborabile dal servizio OCR."
+    pixels = _PIXELS_RE.search(raw)
+    if pixels:
+        megapixels = round(int(pixels.group(1)) / 1_000_000)
+        return HTTP_422_UNPROCESSABLE, (
+            f"Immagine troppo grande per l'OCR ({megapixels} megapixel): caricala a una risoluzione "
+            "minore (fino a circa 170 megapixel; per i documenti bastano 12)."
+        )
+    return status.HTTP_502_BAD_GATEWAY, "Il servizio OCR non è riuscito a elaborare il documento."
 
 
 @router.get("/{document_id}/ocr/result", response_model=OCRExtractResponse, status_code=status.HTTP_200_OK)
@@ -835,14 +855,27 @@ async def update_document(
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(
     document_id: int,
-    current_user: None = Depends(require_capability(CapabilityEnum.CAN_DELETE)),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """Delete a document and its file."""
+    """Delete a document and its file.
+
+    canDelete: qualsiasi documento. canCreate (operatore): solo un documento in "ocr_error"
+    (D42), che non ha lotti e altrimenti resterebbe senza uscita in cronologia.
+    """
+    capabilities = current_user.get_capabilities()
+    can_delete = CapabilityEnum.CAN_DELETE in capabilities
+    if not can_delete and CapabilityEnum.CAN_CREATE not in capabilities:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permesso richiesto: {CapabilityEnum.CAN_DELETE.value}")
     result = await db.execute(select(Document).where(Document.id == document_id))
     document = result.scalar_one_or_none()
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
+    if not can_delete and document.status != "ocr_error":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Puoi eliminare solo i documenti con errore OCR; per gli altri serve un amministratore.",
+        )
 
     # Delete file from disk (solo dentro UPLOAD_DIR; un percorso non valido non cancella nulla).
     try:

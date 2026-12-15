@@ -19,6 +19,8 @@ import {
   type ReviewLineItem,
 } from '../../repositories/documentOcrRepository';
 import { listProductsFromBackend } from '../../repositories/productRepository';
+import { deleteDocumentBackend } from '../../repositories/documentRepository';
+import { describeOcrError } from '../../util/ocrErrors';
 import { ProductSearchSelect, PRODUCT_SEARCH_LIMIT } from './ProductSearchSelect';
 
 const VALID_UNITS = ['kg', 'g', 'l', 'ml', 'pz'] as const;
@@ -39,10 +41,16 @@ interface MatchedItem {
 
 interface DocumentReviewPanelProps {
   documentId: number;
+  // Nome del file, per la conferma di eliminazione.
+  fileName?: string;
+  // Documento eliminato dopo un errore OCR (D42): la pagina aggiorna la cronologia.
+  onDeleted?: () => void;
 }
 
 export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   documentId,
+  fileName,
+  onDeleted,
 }) => {
   const [matchedItems, setMatchedItems] = useState<MatchedItem[]>([]);
   // Abbinamento OCR → prodotto con ricerca lato server (D31), un risultato per nome normalizzato:
@@ -56,6 +64,9 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   const [globalMessage, setGlobalMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const [status, setStatus] = useState<'idle' | 'ocr' | 'review' | 'linked' | 'error'>('idle');
+  // Origine dell'errore mostrato: con 'ocr' "Riprova" rilancia davvero l'OCR (D42).
+  const [errorSource, setErrorSource] = useState<'ocr' | 'other'>('other');
+  const [deleting, setDeleting] = useState(false);
   const [ocrResult, setOcrResult] = useState<{
     rawText: string;
     header: Record<string, unknown>;
@@ -129,6 +140,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     clearMessages();
     if (isOffline()) {
       setError('Sei offline. L\'analisi OCR richiede una connessione al server.');
+      setErrorSource('ocr');
       setStatus('error');
       return;
     }
@@ -167,10 +179,26 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       setMatchedItems(matched);
       setStatus('review');
     } catch (err: any) {
-      setError(apiErrorMessage(err, 'Errore durante l\'esecuzione OCR.'));
+      setError(describeOcrError(err).message);
+      setErrorSource('ocr');
       setStatus('error');
     }
   }, [documentId, clearMessages]);
+
+  // Documento con OCR non riuscito (D42): senza lotti, si può eliminare (file compreso).
+  const handleDeleteDocument = async () => {
+    const name = fileName ? `«${fileName}»` : 'questo documento';
+    if (!window.confirm(`Eliminare ${name}? Il file viene cancellato dal server.`)) return;
+    setDeleting(true);
+    try {
+      await deleteDocumentBackend(documentId);
+      onDeleted?.();
+    } catch (err: any) {
+      setError(apiErrorMessage(err, 'Impossibile eliminare il documento.'));
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleLoadReview = useCallback(async () => {
     clearMessages();
@@ -196,6 +224,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       setStatus('review');
     } catch (err: any) {
       setError(apiErrorMessage(err, 'Errore durante il caricamento della review.'));
+      setErrorSource('other');
       setStatus('error');
     }
   }, [documentId, clearMessages]);
@@ -688,20 +717,32 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
               Errore durante l'elaborazione
             </span>
           </div>
-          <p className="text-red-600 dark:text-red-400 text-sm mb-3">{error}</p>
-          <div className="flex gap-2">
+          <p className="text-red-600 dark:text-red-400 text-sm mb-3" data-testid="document-ocr-error">{error}</p>
+          <div className="flex flex-wrap gap-2">
             <Button onClick={() => setStatus('idle')} variant="secondary">
               Nuovo documento
             </Button>
-            <Button
-              onClick={() => {
-                setStatus('review');
-                setError(null);
-              }}
-              variant="ghost"
-            >
-              Riprova
-            </Button>
+            {errorSource === 'ocr' ? (
+              // Rilancia l'OCR sul server: il documento in "ocr_error" si può rielaborare.
+              <Button onClick={() => handleRunOcr()} variant="ghost" disabled={deleting}>
+                Riprova OCR
+              </Button>
+            ) : (
+              <Button
+                onClick={() => {
+                  setStatus('review');
+                  setError(null);
+                }}
+                variant="ghost"
+              >
+                Riprova
+              </Button>
+            )}
+            {errorSource === 'ocr' && onDeleted && (
+              <Button onClick={handleDeleteDocument} variant="ghost" disabled={deleting} className="text-red-700 dark:text-red-300">
+                {deleting ? 'Eliminazione…' : 'Elimina documento'}
+              </Button>
+            )}
           </div>
         </div>
       );
