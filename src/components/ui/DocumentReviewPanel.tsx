@@ -4,7 +4,7 @@
  * Il flusso legacy (IndexedDB) resta invariato in Documents.tsx.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from './Button';
 import { ConfidenceBadge, NeedsReviewBadge } from './ConfidenceBadge';
 import { OCRReviewItems } from './OCRReviewItems';
@@ -21,22 +21,82 @@ import {
 import { listProductsFromBackend } from '../../repositories/productRepository';
 import { deleteDocumentBackend } from '../../repositories/documentRepository';
 import { describeOcrError } from '../../util/ocrErrors';
+import { canonicalUnit, convertQuantity, isKnownUnit } from '../../util/units';
 import { ProductSearchSelect, PRODUCT_SEARCH_LIMIT } from './ProductSearchSelect';
 
 const VALID_UNITS = ['kg', 'g', 'l', 'ml', 'pz'] as const;
 
-interface MatchedItem {
-  lineIndex: number;
-  productName: string;
+/** Prodotto scelto (o da creare) per una riga: l'unico dato che non sta nella revisione. */
+interface ProductLink {
   productId: number | null;
+  productUnit: string | null;
   newProductName: string | null;
   newProductUnit: string | null;
-  lotNumber: string | null;
-  quantity: number;
-  unit: string;
-  expiryDate: string | null;
-  needsReview: boolean;
   error: string | null;
+}
+
+const NO_LINK: ProductLink = { productId: null, productUnit: null, newProductName: null, newProductUnit: null, error: null };
+
+/** Riga della revisione più il suo prodotto: calcolata, mai salvata a parte. */
+interface MatchedItem extends ProductLink {
+  id: string;
+  /** Posizione attuale (da 0), usata dal backend per indicare la riga in errore. */
+  lineIndex: number;
+  productName: string;
+  lotNumber: string;
+  quantity: number | null;
+  unit: string;
+  expiryDate: string;
+  needsReview: boolean;
+}
+
+type ReviewItem = Record<string, unknown> & { id: string };
+
+/** Ogni riga ha un id univoco: collega la revisione al prodotto scelto. */
+function withIds(items: Record<string, unknown>[]): ReviewItem[] {
+  const seen = new Set<string>();
+  return items.map((item, idx) => {
+    let id = typeof item.id === 'string' && item.id && !seen.has(item.id) ? item.id : `line-${idx}`;
+    while (seen.has(id)) id = `${id}-bis`;
+    seen.add(id);
+    return { ...item, id };
+  });
+}
+
+const formatQuantity = (n: number) => n.toLocaleString('it-IT', { maximumFractionDigits: 3 });
+
+/** Quantità non esprimibile nell'unità del prodotto: si mostra subito, prima dell'invio. */
+function unitProblem(i: MatchedItem): string | null {
+  if (i.newProductName && i.newProductUnit && !isKnownUnit(i.newProductUnit)) {
+    return `Unità del nuovo prodotto non valida «${i.newProductUnit}»: usa kg, g, l, ml o pz.`;
+  }
+  const target = i.productId ? i.productUnit : i.newProductUnit;
+  if (!target || !i.quantity || !i.unit) return null;
+  const converted = convertQuantity(i.quantity, i.unit, target);
+  if (converted.ok) return null;
+  return converted.reason === 'unit'
+    ? `Il prodotto si misura in ${target}: una quantità in ${i.unit} non si può convertire. Scrivi la quantità in ${target} o scegli un altro prodotto.`
+    : `${formatQuantity(i.quantity)} ${i.unit} in ${target} ha più di 3 decimali: arrotonda la quantità.`;
+}
+
+/** Problemi che impediscono di creare il lotto della riga; elenco vuoto = riga pronta. */
+function lineProblems(i: MatchedItem): string[] {
+  const problems: string[] = [];
+  if (!i.productId && !i.newProductName) problems.push('Seleziona un prodotto esistente o creane uno nuovo.');
+  if (!i.quantity || i.quantity <= 0) problems.push('Quantità deve essere maggiore di zero.');
+  if (!VALID_UNITS.includes(i.unit as (typeof VALID_UNITS)[number])) problems.push('Scegli l\'unità.');
+  if (!i.lotNumber) problems.push('Lotto mancante.');
+  const unit = unitProblem(i);
+  if (unit) problems.push(unit);
+  return problems;
+}
+
+/** "500 g = 0,5 kg in magazzino", solo quando l'unità della riga è diversa da quella del prodotto. */
+function stockHint(i: MatchedItem): string | null {
+  const target = i.productId ? i.productUnit : i.newProductUnit;
+  if (!target || !i.quantity || !i.unit || canonicalUnit(target) === canonicalUnit(i.unit)) return null;
+  const converted = convertQuantity(i.quantity, i.unit, target);
+  return converted.ok ? `${formatQuantity(i.quantity)} ${i.unit} = ${formatQuantity(converted.quantity)} ${target} in magazzino` : null;
 }
 
 interface DocumentReviewPanelProps {
@@ -52,7 +112,9 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   fileName,
   onDeleted,
 }) => {
-  const [matchedItems, setMatchedItems] = useState<MatchedItem[]>([]);
+  // Prodotto scelto per ogni riga (chiave: id della riga). Quantità, unità, lotto e scadenza stanno
+  // solo in review.items: i due blocchi della pagina mostrano e modificano gli stessi valori.
+  const [links, setLinks] = useState<Record<string, ProductLink>>({});
   // Abbinamento OCR → prodotto con ricerca lato server (D31), un risultato per nome normalizzato:
   // undefined = da cercare, null = nessuna corrispondenza.
   const [suggestions, setSuggestions] = useState<Record<string, { productId: number; name: string; unit: string } | null>>({});
@@ -81,13 +143,31 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     reviewedAt: string | null;
     reviewedBy: number | null;
   } | null>(null);
+  // Modifiche non ancora salvate: "Conferma e crea lotti" le salva prima di creare i lotti.
+  const [dirty, setDirty] = useState(false);
   const [conflictVersion, setConflictVersion] = useState<{ documentId: number; version: number } | null>(null);
 
   const clearMessages = useCallback(() => {
     setError(null);
     setGlobalMessage(null);
-    setMatchedItems((items) => items.map((i) => ({ ...i, error: null })));
+    setLinks((prev) => Object.fromEntries(Object.entries(prev).map(([id, l]) => [id, { ...l, error: null }])));
   }, []);
+
+  const reviewItems = review?.items;
+  const matchedItems = useMemo<MatchedItem[]>(
+    () => ((reviewItems ?? []) as ReviewItem[]).map((item, idx) => ({
+      ...(links[item.id] ?? NO_LINK),
+      id: item.id,
+      lineIndex: idx,
+      productName: String(item.productName ?? ''),
+      lotNumber: String(item.lotCode ?? ''),
+      quantity: typeof item.quantity === 'number' ? item.quantity : null,
+      unit: String(item.unit ?? ''),
+      expiryDate: String(item.expiryDate ?? ''),
+      needsReview: Boolean(item.needsReview),
+    })),
+    [reviewItems, links]
+  );
 
   const normalizeName = (name: string) => name.trim().toLowerCase();
 
@@ -101,15 +181,20 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
 
   // Per ogni nome OCR non ancora cercato: GET /products?search=<nome> (tutto il catalogo, non
   // solo le prime 50 righe). Prima il nome identico, poi il primo che lo contiene.
-  // Solo i nomi OCR: modificare lotto, quantità o scadenza di una riga non rilancia le ricerche.
+  // Solo i nomi: modificare lotto, quantità o scadenza di una riga non rilancia le ricerche.
   const productNamesKey = JSON.stringify(Array.from(new Set(matchedItems.map((i) => i.productName))).sort());
   useEffect(() => {
     const names: string[] = JSON.parse(productNamesKey);
     const pending = names.filter((n) => n && !(normalizeName(n) in suggestions));
-    if (pending.length === 0) return;
+    if (pending.length === 0) {
+      setMatching(false);
+      return;
+    }
     let active = true;
-    setMatching(true);
-    (async () => {
+    // Subito dopo l'OCR; con un nome corretto a mano, solo quando la digitazione si ferma.
+    const delay = Object.keys(suggestions).length === 0 ? 0 : 500;
+    const timer = setTimeout(async () => {
+      setMatching(true);
       const found: Record<string, { productId: number; name: string; unit: string } | null> = {};
       for (const rawName of pending) {
         const normalized = normalizeName(rawName);
@@ -127,9 +212,10 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       if (!active) return;
       setSuggestions((prev) => ({ ...prev, ...found }));
       setMatching(false);
-    })();
+    }, delay);
     return () => {
       active = false;
+      clearTimeout(timer);
     };
   }, [productNamesKey, suggestions]);
 
@@ -148,7 +234,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     try {
       const result = await runOcr(documentId);
       const headerJson = result.ocrHeaderJson ? JSON.parse(result.ocrHeaderJson) : {};
-      const itemsJson = result.ocrItemsJson ? JSON.parse(result.ocrItemsJson) : [];
+      const itemsJson = withIds(result.ocrItemsJson ? JSON.parse(result.ocrItemsJson) : []);
       setOcrResult({
         rawText: result.rawText ?? '',
         header: headerJson as Record<string, unknown>,
@@ -163,20 +249,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         reviewedAt: null,
         reviewedBy: null,
       });
-      const matched: MatchedItem[] = itemsJson.map((item: Record<string, unknown>, idx: number) => ({
-        lineIndex: idx,
-        productName: String((item as Record<string, unknown>).productName ?? ''),
-        productId: null,
-        newProductName: null,
-        newProductUnit: null,
-        lotNumber: String((item as Record<string, unknown>).lotCode ?? ''),
-        quantity: typeof (item as Record<string, unknown>).quantity === 'number' ? (item as Record<string, unknown>).quantity : 0,
-        unit: String((item as Record<string, unknown>).unit ?? 'pz') as 'kg' | 'g' | 'l' | 'ml' | 'pz',
-        expiryDate: String((item as Record<string, unknown>).expiryDate ?? ''),
-        needsReview: Boolean((item as Record<string, unknown>).needsReview),
-        error: null,
-      }));
-      setMatchedItems(matched);
+      setLinks({});
+      setDirty(false);
       setStatus('review');
     } catch (err: any) {
       setError(describeOcrError(err).message);
@@ -200,27 +274,17 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     }
   };
 
+  const loadServerReview = (data: Awaited<ReturnType<typeof getReview>>) => {
+    setReview({ ...data, items: withIds(data.items ?? []) } as typeof review);
+    setDirty(false);
+  };
+
   const handleLoadReview = useCallback(async () => {
     clearMessages();
     setStatus('review');
     try {
-      const data = await getReview(documentId);
-      setReview(data);
-      const items = data.items ?? [];
-      const matched: MatchedItem[] = items.map((item: Record<string, unknown>, idx: number) => ({
-        lineIndex: idx,
-        productName: String(item.productName ?? ''),
-        productId: null,
-        newProductName: null,
-        newProductUnit: null,
-        lotNumber: String((item as Record<string, unknown>).lotCode ?? ''),
-        quantity: typeof item.quantity === 'number' ? item.quantity : 0,
-        unit: (item.unit ?? 'pz') as string,
-        expiryDate: String((item as Record<string, unknown>).expiryDate ?? ''),
-        needsReview: Boolean(item.needsReview),
-        error: null,
-      }));
-      setMatchedItems(matched);
+      loadServerReview(await getReview(documentId));
+      setLinks({});
       setStatus('review');
     } catch (err: any) {
       setError(apiErrorMessage(err, 'Errore durante il caricamento della review.'));
@@ -229,8 +293,9 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     }
   }, [documentId, clearMessages]);
 
-  const handleSaveReview = useCallback(async () => {
-    if (!review) return;
+  /** Salva la revisione; false se non è riuscita (messaggio già mostrato). */
+  const handleSaveReview = useCallback(async (): Promise<boolean> => {
+    if (!review) return false;
     clearMessages();
     try {
       const header: ReviewHeader = review.header as ReviewHeader;
@@ -243,8 +308,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         text: 'Revisione salvata con successo.',
         type: 'success',
       });
-      const data = await getReview(documentId);
-      setReview(data);
+      loadServerReview(await getReview(documentId));
+      return true;
     } catch (err: any) {
       const status = err?.response?.status;
       const detail =
@@ -262,9 +327,10 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             : review.version,
         });
         setError(apiErrorMessage(err, 'Versione della review obsoleta. Scegli come risolvere.'));
-        return;
+        return false;
       }
       setError(apiErrorMessage(err, 'Errore durante il salvataggio della review.'));
+      return false;
     }
   }, [documentId, review, clearMessages, setConflictVersion]);
 
@@ -283,8 +349,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         text: 'Revisione salvata con successo (sovrascrittura).',
         type: 'success',
       });
-      const data = await getReview(documentId);
-      setReview(data);
+      loadServerReview(await getReview(documentId));
       setConflictVersion(null);
     } catch (err: any) {
       const s = err?.response?.status;
@@ -310,121 +375,89 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     clearMessages();
     setError(null);
     try {
-      const data = await getReview(documentId);
-      setReview(data);
+      loadServerReview(await getReview(documentId));
       setConflictVersion(null);
     } catch (err: any) {
       setError(apiErrorMessage(err, 'Errore durante il caricamento della versione del server.'));
     }
   }, [documentId, clearMessages, getReview]);
 
-  const handleUpdateItem = useCallback(
-    (lineIndex: number, field: keyof MatchedItem, value: any) => {
+  /** Modifica una riga della revisione, da uno qualsiasi dei due blocchi. */
+  const updateLine = useCallback(
+    (id: string, field: string, value: unknown) => {
       clearMessages();
-      setMatchedItems((items) => {
-        const idx = items.findIndex((i) => i.lineIndex === lineIndex);
-        if (idx === -1) return items;
-        const next = { ...items[idx], [field]: value, error: null };
-        return items.map((i, i2) => (i2 === idx ? next : i));
+      setDirty(true);
+      setReview((prev) => prev && {
+        ...prev,
+        items: prev.items.map((it) => (it.id === id ? { ...it, [field]: value } : it)),
       });
     },
     [clearMessages]
   );
 
+  /** Toglie la riga: non viene salvata e non crea nessun lotto. */
+  const removeLine = useCallback(
+    (id: string) => {
+      clearMessages();
+      setDirty(true);
+      setReview((prev) => prev && { ...prev, items: prev.items.filter((it) => it.id !== id) });
+      setLinks(({ [id]: _removed, ...rest }) => rest);
+    },
+    [clearMessages]
+  );
+
+  /** Riga aggiunta a mano (l'OCR non l'ha letta): entra nella revisione come le altre. */
+  const addLine = useCallback(() => {
+    clearMessages();
+    setDirty(true);
+    setReview((prev) => {
+      if (!prev) return prev;
+      const used = new Set(prev.items.map((it) => it.id));
+      let n = 1;
+      while (used.has(`manual-${n}`)) n += 1;
+      return {
+        ...prev,
+        items: [...prev.items, {
+          id: `manual-${n}`, productName: '', quantity: null, unit: null, lotCode: null, expiryDate: null,
+          notes: null, confidence: 'high', needsReview: false,
+        }],
+      };
+    });
+  }, [clearMessages]);
+
+  const updateLink = useCallback(
+    (id: string, change: Partial<ProductLink>) => {
+      clearMessages();
+      setLinks((prev) => ({ ...prev, [id]: { ...(prev[id] ?? NO_LINK), ...change, error: null } }));
+    },
+    [clearMessages]
+  );
+
   const handleSelectProduct = useCallback(
-    (lineIndex: number, match: { productId: number; name: string; unit: string }) => {
-      clearMessages();
+    (id: string, match: { productId: number; name: string; unit: string }) => {
       setProductNames((prev) => ({ ...prev, [match.productId]: match.name }));
-      setMatchedItems((items) =>
-        items.map((i) =>
-          i.lineIndex === lineIndex
-            ? { ...i, productId: match.productId, newProductName: null, newProductUnit: null, error: null }
-            : i
-        )
-      );
+      updateLink(id, { productId: match.productId, productUnit: match.unit, newProductName: null, newProductUnit: null });
     },
-    [clearMessages]
+    [updateLink]
   );
 
-  const handleCreateNewProduct = useCallback(
-    (lineIndex: number, name: string, unit: string) => {
-      clearMessages();
-      setMatchedItems((items) =>
-        items.map((i) =>
-          i.lineIndex === lineIndex
-            ? { ...i, productId: null, newProductName: name, newProductUnit: unit, error: null }
-            : i
-        )
-      );
-    },
-    [clearMessages]
-  );
-
-  const handleUpdateLotNumber = useCallback(
-    (lineIndex: number, lotNumber: string) => {
-      clearMessages();
-      setMatchedItems((items) =>
-        items.map((i) => (i.lineIndex === lineIndex ? { ...i, lotNumber, error: null } : i))
-      );
-    },
-    [clearMessages]
-  );
-
-  const handleUpdateQuantity = useCallback(
-    (lineIndex: number, quantity: number) => {
-      clearMessages();
-      setMatchedItems((items) =>
-        items.map((i) => (i.lineIndex === lineIndex ? { ...i, quantity, error: null } : i))
-      );
-    },
-    [clearMessages]
-  );
-
-  const handleUpdateUnit = useCallback(
-    (lineIndex: number, unit: string) => {
-      clearMessages();
-      setMatchedItems((items) =>
-        items.map((i) => (i.lineIndex === lineIndex ? { ...i, unit, error: null } : i))
-      );
-    },
-    [clearMessages]
-  );
-
-  const handleUpdateExpiryDate = useCallback(
-    (lineIndex: number, expiryDate: string | null) => {
-      clearMessages();
-      setMatchedItems((items) =>
-        items.map((i) => (i.lineIndex === lineIndex ? { ...i, expiryDate, error: null } : i))
-      );
-    },
-    [clearMessages]
-  );
+  const setLineErrors = useCallback((errors: Record<string, string>) => {
+    setLinks((prev) => {
+      const next = { ...prev };
+      for (const [id, error] of Object.entries(errors)) next[id] = { ...(next[id] ?? NO_LINK), error };
+      return next;
+    });
+  }, []);
 
   const validateAllItems = useCallback((): boolean => {
-    let allValid = true;
-    setMatchedItems((items) =>
-      items.map((i) => {
-        const errors: string[] = [];
-        if (!i.productId && !i.newProductName) {
-          errors.push('Seleziona un prodotto esistente o creane uno nuovo.');
-        }
-        if (!i.quantity || i.quantity <= 0) {
-          errors.push('Quantità deve essere maggiore di zero.');
-        }
-        if (!VALID_UNITS.includes(i.unit as 'kg' | 'g' | 'l' | 'ml' | 'pz')) {
-          errors.push('Unità non valida.');
-        }
-        if (!i.lotNumber) {
-          errors.push('Lotto mancante.');
-        }
-        if (errors.length > 0) {
-          allValid = false;
-        }
-        return { ...i, error: errors.length > 0 ? errors.join(' ') : null };
-      })
-    );
-    return allValid;
-  }, []);
+    const errors: Record<string, string> = {};
+    for (const item of matchedItems) {
+      const problems = lineProblems(item);
+      if (problems.length > 0) errors[item.id] = problems.join(' ');
+    }
+    setLineErrors(errors);
+    return Object.keys(errors).length === 0;
+  }, [matchedItems, setLineErrors]);
 
   const handleCreateLots = useCallback(async () => {
     clearMessages();
@@ -433,6 +466,11 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       return;
     }
     setIsCreatingLots(true);
+    // I lotti nascono sempre dalla revisione salvata: prima le modifiche ancora aperte.
+    if ((dirty || !review?.version) && !(await handleSaveReview())) {
+      setIsCreatingLots(false);
+      return;
+    }
     try {
       const itemsPayload: Array<{
         lineIndex: number;
@@ -448,17 +486,17 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         newProduct: i.newProductName
           ? { name: i.newProductName, unit: i.newProductUnit ?? i.unit }
           : undefined,
-        lotNumber: i.lotNumber ?? undefined,
-        quantity: i.quantity,
+        lotNumber: i.lotNumber || undefined,
+        quantity: i.quantity ?? 0,
         unit: i.unit as 'kg' | 'g' | 'l' | 'ml' | 'pz',
-        expiryDate: i.expiryDate ?? undefined,
+        expiryDate: i.expiryDate || undefined,
       }));
       await createLots(documentId, { items: itemsPayload });
       setStatus('linked');
       // Ricarica catalogo prodotti dal backend per includere i nuovi prodotti creati (cache prodotti aggiornata).
       refreshMatches();
       setGlobalMessage({
-        text: 'I lotti sono stati creati sul server. La vista Inventario locale si allineerà con la sincronizzazione (task successivo).',
+        text: 'I lotti sono stati creati: li trovi in Inventario.',
         type: 'success',
       });
       setIsCreatingLots(false);
@@ -475,31 +513,26 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
               : null
           : null;
       if (rowErrors) {
-        setMatchedItems((items) =>
-          items.map((i) => {
-            const rowErr = (rowErrors as any[]).find((re: any) => re.lineIndex === i.lineIndex);
-            return rowErr
-              ? {
-                  ...i,
-                  error: String(
-                    rowErr.msg ?? rowErr.message ?? rowErr.detail ?? JSON.stringify(rowErr)
-                  ),
-                }
-              : i;
-          })
-        );
+        const errors: Record<string, string> = {};
+        for (const re of rowErrors as any[]) {
+          const line = matchedItems.find((i) => i.lineIndex === re.lineIndex);
+          if (line) errors[line.id] = String(re.msg ?? re.message ?? re.detail ?? JSON.stringify(re));
+        }
+        setLineErrors(errors);
         setError('Correggi gli errori evidenziati nelle righe.');
       } else {
         setError(apiErrorMessage(err, 'Errore durante la creazione dei lotti.'));
       }
     }
-  }, [documentId, matchedItems, validateAllItems, clearMessages, refreshMatches]);
+  }, [documentId, matchedItems, validateAllItems, clearMessages, refreshMatches, dirty, review, handleSaveReview, setLineErrors]);
 
   // ---------- Render item row ----------
   const renderItemRow = (item: MatchedItem) => {
     const match = matchProduct(item.productName);
+    const hint = stockHint(item);
+    const unitError = item.error ? null : unitProblem(item);
     return (
-      <div key={item.lineIndex} className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 mb-3">
+      <div key={item.id} data-testid="review-line" className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 mb-3">
         <div className="flex items-start justify-between gap-2 mb-2">
           <div className="flex-1 min-w-0">
             <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300 flex items-center gap-1">
@@ -512,7 +545,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                   {productNames[item.productId] ?? match?.name ?? item.productName}
                   <button
                     type="button"
-                    onClick={() => handleUpdateItem(item.lineIndex, 'productId', null)}
+                    onClick={() => updateLink(item.id, { productId: null, productUnit: null })}
                     disabled={isCreatingLots}
                     className="ml-2 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
                   >
@@ -530,7 +563,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                         value={null}
                         disabled={isCreatingLots}
                         onChange={(p) =>
-                          p && handleSelectProduct(item.lineIndex, { productId: p.id, name: p.name, unit: p.defaultUnit })
+                          p && handleSelectProduct(item.id, { productId: p.id, name: p.name, unit: p.defaultUnit })
                         }
                       />
                     </div>
@@ -539,7 +572,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                     type="text"
                     value={item.newProductName ?? ''}
                     onChange={(e) =>
-                      handleUpdateItem(item.lineIndex, 'newProductName', e.target.value || null)
+                      updateLink(item.id, { newProductName: e.target.value || null })
                     }
                     disabled={isCreatingLots}
                     className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
@@ -549,7 +582,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                     type="text"
                     value={item.newProductUnit ?? ''}
                     onChange={(e) =>
-                      handleUpdateItem(item.lineIndex, 'newProductUnit', e.target.value || null)
+                      updateLink(item.id, { newProductUnit: e.target.value || null })
                     }
                     disabled={isCreatingLots}
                     className="mt-2 w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
@@ -557,11 +590,12 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                   />
                   <Button
                     onClick={() =>
-                      handleCreateNewProduct(
-                        item.lineIndex,
-                        item.newProductName ?? '',
-                        item.newProductUnit ?? item.unit
-                      )
+                      updateLink(item.id, {
+                        productId: null,
+                        productUnit: null,
+                        newProductName: item.newProductName ?? '',
+                        newProductUnit: item.newProductUnit ?? item.unit,
+                      })
                     }
                     variant="secondary"
                     disabled={
@@ -581,7 +615,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
                   onClick={() => {
                     const m = matchProduct(item.productName);
                     if (m && m.productId !== null) {
-                      handleSelectProduct(item.lineIndex, {
+                      handleSelectProduct(item.id, {
                         productId: m.productId,
                         name: m.name,
                         unit: m.unit,
@@ -608,12 +642,10 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
               </label>
               <input
                 type="number"
-                value={item.quantity}
-                onChange={(e) =>
-                  handleUpdateItem(item.lineIndex, 'quantity', Number(e.target.value) || 0)
-                }
+                value={item.quantity ?? ''}
+                onChange={(e) => updateLine(item.id, 'quantity', e.target.value ? Number(e.target.value) : null)}
                 min="0"
-                step="0.01"
+                step="0.001"
                 disabled={isCreatingLots}
                 className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
                 placeholder="Quantità"
@@ -625,10 +657,11 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
               </label>
               <select
                 value={item.unit}
-                onChange={(e) => handleUpdateUnit(item.lineIndex, e.target.value)}
+                onChange={(e) => updateLine(item.id, 'unit', e.target.value || null)}
                 disabled={isCreatingLots}
                 className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
               >
+                <option value="">Unità</option>
                 {VALID_UNITS.map((u) => (
                   <option key={u} value={u}>
                     {u}
@@ -644,8 +677,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
               </label>
               <input
                 type="text"
-                value={item.lotNumber ?? ''}
-                onChange={(e) => handleUpdateLotNumber(item.lineIndex, e.target.value)}
+                value={item.lotNumber}
+                onChange={(e) => updateLine(item.id, 'lotCode', e.target.value || null)}
                 disabled={isCreatingLots}
                 className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
                 placeholder="Lotto"
@@ -657,8 +690,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
               </label>
               <input
                 type="date"
-                value={item.expiryDate ?? ''}
-                onChange={(e) => handleUpdateExpiryDate(item.lineIndex, e.target.value || null)}
+                value={item.expiryDate}
+                onChange={(e) => updateLine(item.id, 'expiryDate', e.target.value || null)}
                 disabled={isCreatingLots}
                 className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
                 placeholder="Scadenza"
@@ -666,17 +699,27 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             </div>
           </div>
         </div>
+        <div className="flex items-center justify-between gap-2">
+          {unitError ? (
+            <p role="alert" data-testid="review-unit-error" className="text-xs text-red-600 dark:text-red-400">{unitError}</p>
+          ) : (
+            <span className="text-xs text-gray-600 dark:text-gray-300" data-testid="review-stock-hint">{hint}</span>
+          )}
+          <button
+            type="button"
+            onClick={() => removeLine(item.id)}
+            disabled={isCreatingLots}
+            aria-label={`Togli dal carico la riga ${item.lineIndex + 1}`}
+            className="shrink-0 text-sm px-2 py-1 text-red-700 dark:text-red-300 hover:underline disabled:opacity-50"
+          >
+            Togli riga
+          </button>
+        </div>
       </div>
     );
   };
 
-  const allValid = matchedItems.every(
-    (i) =>
-      (i.productId || i.newProductName) &&
-      i.quantity > 0 &&
-      VALID_UNITS.includes(i.unit as 'kg' | 'g' | 'l' | 'ml' | 'pz') &&
-      i.lotNumber
-  );
+  const allValid = matchedItems.every((i) => lineProblems(i).length === 0);
   const createLotsDisabled =
     isCreatingLots ||
     status === 'linked' ||
@@ -783,6 +826,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             header={header as any}
             onChange={(field: any, value: any) => {
               clearMessages();
+              setDirty(true);
               setReview((prev: any) => ({
                 ...prev,
                 header: { ...prev.header, [field]: value },
@@ -791,30 +835,11 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
           />
           <OCRReviewItems
             items={items as any}
-            onUpdateItem={(itemId: string, field: string, value: any) => {
-              clearMessages();
-              const newItems = (review?.items ?? []).map((it: any) =>
-                it.id === itemId ? { ...it, [field]: value } : it
-              );
-              setReview({ ...review, items: newItems } as any);
-            }}
-            onRemoveItem={(itemId: string) => {
-              clearMessages();
-              const newItems = (review?.items ?? []).filter((it: any) => it.id !== itemId);
-              setReview({ ...review, items: newItems } as any);
-            }}
+            onUpdateItem={updateLine}
+            onRemoveItem={removeLine}
             onApplySuggestedLotCode={(itemId: string) => {
-              const item = matchedItems.find((i) => i.lineIndex === Number(itemId));
-              if (item) {
-                const match = matchProduct(item.productName);
-                if (match && match.productId !== null) {
-                  handleSelectProduct(item.lineIndex, {
-                    productId: match.productId,
-                    name: match.name,
-                    unit: match.unit,
-                  });
-                }
-              }
+              const suggested = reviewItems?.find((it) => it.id === itemId)?.suggestedLotCode;
+              if (suggested) updateLine(itemId, 'lotCode', suggested);
             }}
             disabled={isCreatingLots}
           />
@@ -833,35 +858,10 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             </div>
           )}
           {matchedItems.map((item) => renderItemRow(item))}
-          {matchedItems.length === 0 && (
-            <>
-              <div className="p-4">Nessun prodotto estratto dall'OCR.</div>
-              <button
-                onClick={() => {
-                  setMatchedItems((prev) => [
-                    ...prev,
-                    {
-                      lineIndex: prev.length,
-                      productName: '',
-                      productId: null,
-                      newProductName: null,
-                      newProductUnit: null,
-                      lotNumber: '',
-                      quantity: 0,
-                      unit: 'pz',
-                      expiryDate: null,
-                      needsReview: false,
-                      error: null,
-                    },
-                  ]);
-                }}
-                disabled={isCreatingLots}
-                className="px-4 py-2 bg-primary-600 text-white rounded-xl hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed w-full sm:w-auto mb-4"
-              >
-                + Aggiungi riga prodotto
-              </button>
-            </>
-          )}
+          {matchedItems.length === 0 && <div className="p-4">Nessuna riga: aggiungi i prodotti a mano.</div>}
+          <Button type="button" variant="secondary" onClick={addLine} disabled={isCreatingLots || !review} className="w-full sm:w-auto mb-4">
+            + Aggiungi riga prodotto
+          </Button>
         </div>
         <div className="flex flex-wrap gap-3">
           <Button
@@ -880,6 +880,12 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
           >
             {isCreatingLots ? 'Creazione…' : 'Conferma e crea lotti'}
           </Button>
+          {!allValid && (
+            <span data-testid="review-incomplete" className="text-xs text-gray-600 dark:text-gray-300 self-center">
+              Per creare i lotti completa prodotto, quantità, unità e lotto. Righe da completare:{' '}
+              {matchedItems.filter((i) => lineProblems(i).length > 0).map((i) => i.lineIndex + 1).join(', ')}.
+            </span>
+          )}
           {globalMessage?.type === 'success' && (
             <span className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 rounded-xl px-3 py-2 mt-3">
               {globalMessage.text}
