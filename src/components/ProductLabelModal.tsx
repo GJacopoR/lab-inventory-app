@@ -2,30 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Modal } from './ui/Modal';
 import { Button } from './ui/Button';
 import type { AllergenTag } from '../domain/inventoryTypes';
+import { ALLERGEN_NAMES } from '../domain/allergens';
 import {
   ALLERGEN_CODES,
   describeApiError,
   getProductLabelBackend,
   updateProductLabelBackend,
 } from '../repositories/recipeBackendRepository';
-
-/** Nomi italiani degli allergeni, come in LabelPreviewModal. */
-const ALLERGEN_NAMES: Record<AllergenTag, string> = {
-  cereals_containing_gluten: 'Cereali contenenti glutine',
-  crustaceans: 'Crostacei',
-  eggs: 'Uova',
-  fish: 'Pesce',
-  peanuts: 'Arachidi',
-  soybeans: 'Soia',
-  milk: 'Latte',
-  nuts: 'Noci',
-  celery: 'Sedano',
-  mustard: 'Senape',
-  sesame: 'Sesamo',
-  sulphites: 'Sulfiti',
-  lupin: 'Lupino',
-  molluscs: 'Molluschi',
-};
 
 /**
  * Nome in etichetta e allergeni di un prodotto del magazzino (PATCH /products/{id}, canEdit).
@@ -47,6 +30,10 @@ export function ProductLabelModal({
   // Il form compare solo dopo il caricamento del prodotto: un valore digitato prima verrebbe
   // sovrascritto dai dati in arrivo.
   const [loading, setLoading] = useState(productId !== null);
+  // Caricamento fallito: nessun modulo, solo "Riprova". Con il modulo vuoto "Salva" azzerava
+  // allergeni e tracce del prodotto.
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,6 +43,7 @@ export function ProductLabelModal({
     // altrimenti sovrascriverebbero ciò che l'utente sta digitando.
     let active = true;
     setLoading(true);
+    setLoadError(null);
     setError(null);
     getProductLabelBackend(productId)
       .then((p) => {
@@ -65,19 +53,19 @@ export function ProductLabelModal({
         setAllergens(p.allergens);
         setMayContain(p.mayContain);
       })
-      .catch((err) => active && setError(describeApiError(err, 'Impossibile caricare il prodotto')))
+      .catch((err) => active && setLoadError(describeApiError(err, 'Impossibile caricare il prodotto')))
       .finally(() => active && setLoading(false));
     return () => {
       active = false;
     };
-  }, [productId]);
+  }, [productId, attempt]);
 
   const toggle = (list: AllergenTag[], set: (v: AllergenTag[]) => void, code: AllergenTag) =>
     set(list.includes(code) ? list.filter((c) => c !== code) : [...list, code]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (productId === null) return;
+    if (productId === null || loading || loadError) return;
     setSaving(true);
     setError(null);
     try {
@@ -94,6 +82,16 @@ export function ProductLabelModal({
     <Modal isOpen={productId !== null} onClose={onClose} title={name ? `Etichetta: ${name}` : 'Etichetta del prodotto'} size="lg">
       {loading ? (
         <p className="text-gray-600 dark:text-gray-400">Caricamento…</p>
+      ) : loadError ? (
+        <div className="space-y-4">
+          <p role="alert" data-testid="product-label-load-error" className="text-sm text-red-600 dark:text-red-400">
+            {loadError} Gli allergeni non sono stati modificati.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={onClose}>Chiudi</Button>
+            <Button type="button" variant="primary" onClick={() => setAttempt((n) => n + 1)}>Riprova</Button>
+          </div>
+        </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
