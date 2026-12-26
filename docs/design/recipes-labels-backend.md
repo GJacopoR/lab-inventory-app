@@ -123,7 +123,9 @@ arrivano da `lan.conf` attraverso `compose.yaml` (non sono segreti):
 formato `<prefisso>AAAAMMGG-NN`).
 
 Il formato dello snapshot è quello del tipo `RecipePreparation` del frontend, salvato in JSON:
-il frontend lo passa a `LabelPreviewModal` senza trasformazioni.
+il frontend lo passa a `LabelPreviewModal` senza trasformazioni. Gli ingredienti sono in ordine di peso
+decrescente, con conversione delle unità (`LABEL_WEIGHT_G`, audit D44); l'operatore resta nello snapshot
+ma non viene stampato. Contenuto dell'etichetta: `docs/decisions/003-label-preview-flow.md`.
 
 ---
 
