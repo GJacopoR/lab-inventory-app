@@ -81,6 +81,68 @@ async def reviewed_document(db_session) -> Document:
         pass
 
 
+class TestCreateLotsUnits:
+    """D47: lotto e movimento sono nell'unità del prodotto, non in quella della riga."""
+
+    async def _create(self, client: AsyncClient, document: Document, items: list) -> object:
+        return await client.post(f"/api/v1/documents/{document.id}/create-lots", json={"items": items})
+
+    async def test_grams_on_a_kg_product(self, client: AsyncClient, admin_user, db_session, reviewed_document: Document):
+        await _login_as_admin(client)
+        burro = await _make_product(db_session, "Burro", "kg")
+        latte = await _make_product(db_session, "Latte", "Litri")
+        r = await self._create(client, reviewed_document, [
+            {"lineIndex": 0, "productId": burro.id, "lotNumber": "B1", "quantity": 500, "unit": "g"},
+            {"lineIndex": 1, "productId": latte.id, "lotNumber": "L1", "quantity": 1500, "unit": "ml"},
+            {"lineIndex": 2, "newProduct": {"name": "Zafferano", "unit": "Kg"}, "lotNumber": "Z1", "quantity": 2, "unit": "g"},
+        ])
+        assert r.status_code == 201, r.text
+        lots = r.json()["createdLots"]
+        assert [(x["quantity"], x["unit"]) for x in lots] == [(0.5, "kg"), (1.5, "Litri"), (0.002, "kg")]
+        assert [m["quantity"] for m in r.json()["createdMovements"]] == [0.5, 1.5, 0.002]
+
+        stock = (await client.get("/api/v1/inventory?search=Burro")).json()
+        assert [(s["total_quantity"], s["unit"]) for s in stock] == [(0.5, "kg")]
+        note = (await client.get(f"/api/v1/movements/{r.json()['createdMovements'][0]['movementId']}")).json()["note"]
+        assert "500 g nel documento" in note
+        zafferano = (await client.get(f"/api/v1/products/{r.json()['createdProducts'][0]['productId']}")).json()
+        assert zafferano["default_unit"] == "kg"
+
+    @pytest.mark.parametrize("unit, row, code, text", [
+        ("kg", {"quantity": 20, "unit": "pz"}, "unit_mismatch", "non si può convertire"),
+        ("l", {"quantity": 1, "unit": "kg"}, "unit_mismatch", "non si può convertire"),
+        ("kg", {"quantity": 0.5, "unit": "g"}, "unit_mismatch", "più di 3 decimali"),
+    ])
+    async def test_not_convertible_creates_nothing(
+        self, client: AsyncClient, admin_user, db_session, reviewed_document: Document, unit, row, code, text
+    ):
+        await _login_as_admin(client)
+        ok = await _make_product(db_session, "Farina", "kg")
+        product = await _make_product(db_session, "Prodotto", unit)
+        # Da qui la sessione vera dell'app (get_db, che annulla sugli errori): la fixture condivide
+        # invece una sola sessione, dove le righe non confermate resterebbero visibili.
+        app.dependency_overrides.pop(get_db, None)
+        r = await self._create(client, reviewed_document, [
+            {"lineIndex": 0, "productId": ok.id, "lotNumber": "F1", "quantity": 1, "unit": "kg"},
+            {"lineIndex": 1, "productId": product.id, "lotNumber": "P1", **row},
+        ])
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert detail["code"] == code and detail["lineIndex"] == 1
+        assert detail["message"].startswith("Riga 2: ") and text in detail["message"]
+        assert (await client.get("/api/v1/lots")).json() == [], "rollback totale: nemmeno la riga valida"
+        assert (await client.get(f"/api/v1/documents/{reviewed_document.id}")).json()["status"] == "reviewed"
+
+    async def test_new_product_with_unknown_unit(self, client: AsyncClient, admin_user, db_session, reviewed_document: Document):
+        await _login_as_admin(client)
+        r = await self._create(client, reviewed_document, [
+            {"lineIndex": 0, "newProduct": {"name": "Uova", "unit": "cartoni"}, "lotNumber": "U1", "quantity": 3, "unit": "pz"},
+        ])
+        assert r.status_code == 422
+        assert r.json()["detail"]["code"] == "invalid_unit" and r.json()["detail"]["lineIndex"] == 0
+        assert (await client.get("/api/v1/products")).json() == []
+
+
 class TestCreateLotsSuccess:
     async def test_create_lots_existing_products(
         self, client: AsyncClient, admin_user, db_session, reviewed_document: Document
