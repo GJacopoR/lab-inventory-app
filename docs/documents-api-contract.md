@@ -313,7 +313,11 @@ lettura, 401 se non autenticato.
 - `quantity`: deve essere > 0, finita, con al massimo 3 decimali e meno di 11 cifre intere
   (colonna `numeric(14,3)`, PR-9). Il rumore della virgola mobile (es. `0.30000000000000004`)
   viene arrotondato a 3 decimali; un valore con più decimali significativi (es. `1.2345`) dà 422.
-- `unit`: deve essere tra `kg`, `g`, `l`, `ml`, `pz`.
+- `unit`: deve essere tra `kg`, `g`, `l`, `ml`, `pz`. È l'unità della riga: lotto e movimento si salvano
+  nell'unità del prodotto (`default_unit`) e la quantità viene convertita (`backend/app/units.py`, D47).
+  Es. `500` `g` su un prodotto in `kg` → lotto e movimento `0.5`; la nota del movimento conserva la
+  quantità del documento. Si convertono solo kg/g e l/ml. `createdLots[].unit` è l'unità del prodotto.
+- `newProduct.unit`: una delle stesse unità, anche scritta per esteso (`Litri` → `l`).
 - `expiryDate`: opzionale, formato ISO (YYYY-MM-DD).
 
 ### Validazione di business
@@ -321,6 +325,8 @@ lettura, 401 se non autenticato.
 |--------|--------|
 | `quantity <= 0` | 422 con `lineIndex` |
 | `unit` non in `kg/g/l/ml/pz` | 422 con `lineIndex` |
+| Unità della riga non convertibile in quella del prodotto (es. `pz` su un prodotto in `kg`), o più di 3 decimali dopo la conversione | 422 `{"code": "unit_mismatch", "lineIndex", "message"}` |
+| `newProduct.unit` sconosciuta | 422 `{"code": "invalid_unit", "lineIndex", "message"}` |
 | `expiryDate` non parsabile | 422 con `lineIndex` |
 | `quantity` non finita, con più di 3 decimali o ≥ 10^11 | 422 (errore di validazione Pydantic) |
 | `lotNumber` già esistente per quel prodotto | 409 con `lineIndex` ("Riga N: lotto già esistente '...'") |
