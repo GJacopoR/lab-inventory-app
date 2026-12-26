@@ -261,8 +261,8 @@ const RecipeDetail: React.FC = () => {
                   onChange={(e) => setDateType(e.target.value as 'best_before' | 'use_by')}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
                 >
-                  <option value="best_before">Best before (TMC)</option>
-                  <option value="use_by">Scadenza (Use by)</option>
+                  <option value="best_before">Da consumarsi preferibilmente entro (TMC)</option>
+                  <option value="use_by">Da consumarsi entro (scadenza)</option>
                 </select>
               </div>
 
@@ -287,9 +287,9 @@ const RecipeDetail: React.FC = () => {
                   className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
                 >
                   <option value="refrigerated">Refrigerato</option>
-                  <option value="dry_place">Luogo aspro e secco</option>
+                  <option value="dry_place">Luogo fresco e asciutto</option>
                 </select>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Operatore (utente collegato), stabilimento, scadenza e codice lotto sono impostati dal server.</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Stabilimento, scadenza e codice lotto sono impostati dal server. L'operatore (utente collegato) resta registrato nella preparazione e non viene stampato.</p>
               </div>
             </div>
 

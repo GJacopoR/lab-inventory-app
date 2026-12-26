@@ -4,7 +4,9 @@
  *  - D39: "Chiudi" toglie ?prep= dall'URL (replace) e la modale non si riapre; la stampa
  *    automatica parte una sola volta.
  *  - D40: il PDF dell'etichetta è di 1 sola pagina in A6 e in A4, anche con un archivio lungo
- *    dietro la modale (page.pdf solo in Chromium: chromium-e2e e mobile-android).
+ *    dietro la modale (page.pdf solo in Chromium: chromium-e2e e mobile-android);
+ *  - contenuto stampato (tutti i dispositivi): "Può contenere", testi italiani, ingredienti in
+ *    ordine di peso anche con unità diverse, nessuna email dell'operatore.
  *
  * Stack E2E isolato (PostgreSQL 55433, backend 8010, frontend 5174). Credenziali dell'admin E2E
  * lette a runtime da .env.e2e (mai stampate), come negli altri spec.
@@ -62,22 +64,25 @@ async function created(res: Response): Promise<number> {
   return (await res.json()).id;
 }
 
-/** Prodotto, ricetta e preparazione via API: id della preparazione. */
-async function makePreparation(): Promise<number> {
+/** Prodotti, ricetta (30 g di sale scritti prima di 2 kg di farina) e preparazione via API: id della preparazione. */
+async function makePreparation(date_type = 'use_by', storage_condition = 'refrigerated'): Promise<number> {
   const login = await api('/api/v1/auth/login', { method: 'POST', body: { username: E2E_ADMIN_EMAIL, password: E2E_ADMIN_PASSWORD } });
   expect(login.status).toBe(200);
   const t = (await login.json()).access_token;
   const stamp = `${Date.now()}`.slice(-7);
   const productId = await created(await api('/api/v1/products', {
-    method: 'POST', token: t, body: { name: `E2E-LBL Farina ${stamp}`, default_unit: 'kg', allergens: ['cereals_containing_gluten'] },
+    method: 'POST', token: t, body: { name: `E2E-LBL Farina ${stamp}`, default_unit: 'kg', allergens: ['cereals_containing_gluten'], may_contain: ['nuts', 'soybeans'] },
+  }));
+  const saltId = await created(await api('/api/v1/products', {
+    method: 'POST', token: t, body: { name: `E2E-LBL Sale ${stamp}`, default_unit: 'kg' },
   }));
   const recipeId = await created(await api('/api/v1/recipes', {
     method: 'POST', token: t,
-    body: { name: `E2E Etichetta stampa ${stamp}`, expected_yield: 2, yield_unit: 'kg', ingredients: [{ product_id: productId, quantity: 1, unit: 'kg' }] },
+    body: { name: `E2E Etichetta stampa ${stamp}`, expected_yield: 2, yield_unit: 'kg', ingredients: [{ product_id: saltId, quantity: 30, unit: 'g' }, { product_id: productId, quantity: 2, unit: 'kg' }] },
   }));
   return created(await api(`/api/v1/recipes/${recipeId}/preparations`, {
     method: 'POST', token: t,
-    body: { produced_quantity: 2, produced_unit: 'kg', shelf_life_preset: '3_days', date_type: 'use_by', storage_condition: 'refrigerated' },
+    body: { produced_quantity: 2, produced_unit: 'kg', shelf_life_preset: '3_days', date_type, storage_condition },
   }));
 }
 
@@ -107,6 +112,22 @@ test.describe('E2E D39/D40 - Anteprima e stampa dell\'etichetta', () => {
     await page.waitForTimeout(1500);
     await expect(title).toBeHidden();
     expect(await page.evaluate(() => (window as any).__prints)).toBe(1);
+  });
+
+  test('contenuto stampato: può contenere, testi italiani, ordine di peso, nessun operatore', async ({ page }) => {
+    const prepId = await makePreparation('best_before', 'dry_place');
+    await goTo(page, `/labels?prep=${prepId}`);
+    await expect(page.getByRole('heading', { name: 'Anteprima etichetta' })).toBeVisible({ timeout: 15000 });
+    for (const block of ['.print-none.border-2', '.print-label']) {
+      const text = (await page.locator(block).textContent()) ?? '';
+      expect(text, block).toContain('Può contenere: Soia, Frutta a guscio');
+      expect(text, block).toMatch(/Da consumarsi preferibilmente entro il \d{1,2}\/\d{1,2}\/\d{4}/);
+      expect(text, block).toContain('Conservare in luogo fresco e asciutto');
+      expect(text, block).toMatch(/Farina \d+ \(Cereali contenenti glutine\), E2E-LBL Sale/);
+      expect(text, block).not.toContain(E2E_ADMIN_EMAIL);
+      expect(text, block).not.toMatch(/Best before|aspro/);
+    }
+    await expect(page.getByTestId('label-wrong-order')).toHaveCount(0);
   });
 
   test('D40: PDF di 1 sola pagina in A6 e in A4; blocco di stampa nascosto a schermo', async ({ page, browserName }, info) => {

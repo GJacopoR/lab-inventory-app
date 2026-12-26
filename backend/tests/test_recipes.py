@@ -226,6 +226,21 @@ class TestPreparations:
         second = (await client.post(f"/api/v1/recipes/{recipe['id']}/preparations", json=dict(PREP, produced_at="2026-03-10"))).json()
         assert second["lot_code"] == "L20260310-02"
 
+    async def test_ingredients_ordered_by_weight_across_units(self, client: AsyncClient, test_user, products, db_session):
+        """Peso decrescente con unità diverse (30 g dopo 2 kg); senza peso (pz) in fondo, in ordine di ricetta."""
+        uova, vaniglia = Product(name="Uova", default_unit="pz"), Product(name="Bacche di vaniglia", default_unit="pz")
+        olio = Product(name="Olio", default_unit="l")
+        db_session.add_all([uova, vaniglia, olio])
+        await db_session.commit()
+        await login(client, OPERATORE)
+        rows = [(vaniglia.id, 1, "pz"), (products["sale"], 30, "g"), (uova.id, 6, "pz"), (olio.id, 250, "ml"),
+                (products["farina"], 2, "kg"), (products["latte"], 1.5, "L ")]
+        body = recipe_body(products, ingredients=[{"product_id": p, "quantity": q, "unit": u} for p, q, u in rows])
+        recipe = (await client.post("/api/v1/recipes", json=body)).json()
+        label = (await client.post(f"/api/v1/recipes/{recipe['id']}/preparations", json=PREP)).json()["label"]
+        assert [i["itemName"] for i in label["ingredientSnapshot"]] == [
+            "Farina 00", "Latte intero", "Olio", "Sale fino", "Bacche di vaniglia", "Uova"]
+
     async def test_snapshot_is_immutable(self, client: AsyncClient, admin_user, products):
         await login(client, ADMIN)
         recipe = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
