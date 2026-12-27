@@ -68,7 +68,7 @@ accesso Docker Desktop non parte. Verificato sul pilota (2026-12-13): policy cor
 
 | Servizio | Immagine | Porte pubblicate | Volumi | Note |
 |---|---|---|---|---|
-| `web` | `<progetto>-web:<tag>`, build multi-stage da [`deploy/lan/web.Dockerfile`](../../deploy/lan/web.Dockerfile): `npm ci && npm run build` (Node 22), poi `nginx:1.27-alpine` | **443** (HTTPS) e **80** (solo redirect) su `LAN_BIND_ADDRESS` | certificati in sola lettura | Configurazione [`deploy/lan/nginx/`](../../deploy/lan/nginx/): stesse regole di `nginx/inventory.conf` (no-cache su `index.html`/`sw.js`, rate limit sul login, documenti fino a 50 MB con timeout 120 s, `/health`, `/ready`) |
+| `web` | `<progetto>-web:<tag>`, build multi-stage da [`deploy/lan/web.Dockerfile`](../../deploy/lan/web.Dockerfile): `npm ci && npm run build` (Node 22), poi `nginx:1.27-alpine` | **443** (HTTPS) e **80** (solo redirect) su `LAN_BIND_ADDRESS` | certificati in sola lettura | Configurazione [`deploy/lan/nginx/`](../../deploy/lan/nginx/): stesse regole di `nginx/inventory.conf` (no-cache su `index.html`/`sw.js`, limiti di richieste (sotto), documenti fino a 50 MB con timeout 120 s, `/health`, `/ready`) |
 | `backend` | `<progetto>-backend:<tag>` da [`deploy/lan/backend.Dockerfile`](../../deploy/lan/backend.Dockerfile) (`python:3.12-slim-bookworm` come la CI, dipendenze dal lockfile `backend/requirements.lock`, utente non root, 2 worker uvicorn) | nessuna | `uploads` → `/data/uploads` (`UPLOAD_DIR`) | Healthcheck su `/ready` (503 se il DB non risponde) |
 | `migrate` | stessa immagine del backend | nessuna | — | Una tantum prima del backend: `alembic upgrade head`; se fallisce il backend non parte |
 | `db` | `postgres:16-alpine` | nessuna | `db-data` | Healthcheck `pg_isready` |
@@ -77,6 +77,21 @@ accesso Docker Desktop non parte. Verificato sul pilota (2026-12-13): policy cor
 Tutti i servizi hanno `restart: unless-stopped` (tranne `migrate`) e log `json-file` ruotati
 (10 MB × 5 file per servizio). I volumi hanno il prefisso del progetto Compose
 (es. `inventory-lan_db-data`).
+
+**Limiti di richieste (D57)**, in [`inventory-limits.conf`](../../deploy/lan/nginx/inventory-limits.conf)
+(stessi valori in `nginx/inventory-limits.conf`, controllati da `scripts/lib/lanNginx.test.mjs`).
+Con Docker Desktop nginx vede tutti i dispositivi con lo stesso indirizzo IP: i numeri valgono per
+l'intero laboratorio, non per telefono.
+
+| Richieste | Al minuto | Raffica |
+|---|---|---|
+| Login | 20 | 10 |
+| Rinnovo della sessione e uscita | 120 | 40 |
+| Resto dell'API | 1200 | 200 |
+
+Oltre il limite nginx risponde 429 e l'app scrive "Troppe richieste in poco tempo: attendi qualche
+secondo e riprova."; la sessione resta attiva. Le password sbagliate le conta il backend, a parte
+(D28, [`runbook-m1b.md`](../runbook-m1b.md)).
 
 ## 2. Prerequisiti del server
 
@@ -254,6 +269,7 @@ verifica TLS: solo per lo stack di prova con certificato autofirmato.
 | `/ready` 200 con `"ocr": false` | OCR in avvio o fermo | `scripts/lan-compose.sh ps ocr`; l'estrazione risponde 502 finché l'OCR non è pronto |
 | Pagina Documenti: la cronologia non si carica; `GET /api/v1/documents` risponde 301 verso `/documents/` (ciclo con il 307 del backend) | Installazioni precedenti alla correzione: la location dei documenti finiva con `/` e nginx, con `proxy_pass`, risponde da sé 301 alla forma senza barra; il backend serve gli elenchi senza barra e rimanda la forma con la barra | Aggiornare il rilascio (§9). Regola della configurazione: nessuna location verso il backend con `/` finale nel prefisso (test `scripts/lib/lanNginx.test.mjs`) |
 | Con `--https-port` diversa da 443, un elenco chiesto con la barra finale (`/api/v1/products/`) porta a `https://<nome>/…` sulla 443 | Installazioni precedenti alla correzione: nginx inoltrava `Host $host`, senza porta, e il backend costruisce da lì l'URL assoluto del suo 307 | Aggiornare il rilascio (§9): nginx inoltra `Host` e `X-Forwarded-Host` come `<nome>:<porta pubblicata>` (porta da `LAN_HTTPS_PORT`, non dal client) e `X-Forwarded-Port` |
+| Righe di una fattura lunga senza prodotto abbinato, ricerche che falliscono, telefoni che al mattino sembrano scollegati | Installazioni precedenti a D57: 100 richieste al minuto per l'API e 10 per login, rinnovo e uscita, contate per tutto il laboratorio, con risposta 503 | Aggiornare il rilascio (§9); limiti nuovi in §1 |
 | 400 "Invalid host header" | Il nome usato dal browser non è `LAN_SERVER_NAME` | Usare il nome configurato (o aggiornare `lan.conf` e `up -d`) |
 
 ## 8. Backup e restore (PR-10c)
