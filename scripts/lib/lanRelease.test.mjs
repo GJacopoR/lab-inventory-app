@@ -39,13 +39,16 @@ case "$args" in
   *" stop "*) shift_done=0; for a in "$@"; do [ "$shift_done" = 1 ] && touch "$S/stopped-$a"; [ "$a" = stop ] && shift_done=1; done ;;
   *" up -d"*) rm -f "$S"/stopped-*; echo "inventory-lan-unit-backend:$(conf_tag)" > "$S/image" ;;
   *'printf "%s" "$POSTGRES_DB"'*) printf inventory ;;
-  *"pg_dump -Fc"*) printf 'PGDMP-fake-%s' "$RANDOM" ;;
-  *"SELECT version_num"*) cat "$S/rev" ;;
-  *"SELECT 1 FROM pg_database"*) echo 1 ;;
+  *"pg_dump -Fc"*) [ "\${FAKE_FAIL:-}" = pg_dump ] && exit 1; printf 'PGDMP-fake-%s' "$RANDOM" ;;
+  *"SELECT version_num"*) cat "$S/rev" || exit 1 ;;
+  *"SELECT 1 FROM pg_database"*) [ ! -f "$S/oid" ] || echo 1 ;;
+  *"SELECT oid FROM pg_database"*) [ -f "$S/db-down" ] && exit 1; [ ! -f "$S/oid" ] || cat "$S/oid" ;;
+  *dropdb*) [ "\${FAKE_FAIL:-}" = dropdb ] && exit 1; rm -f "$S/oid" "$S/rev"; if [ "\${FAKE_FAIL:-}" = db-down ]; then touch "$S/db-down"; exit 1; fi ;;
+  *createdb*) [ "\${FAKE_FAIL:-}" = createdb ] && exit 1; echo x >> "$S/oid-seq"; echo "new-$(wc -l < "$S/oid-seq" | tr -d ' ')" > "$S/oid" ;;
   *"pg_restore --list"*) cat >/dev/null; printf '1; 0 0 TABLE DATA public lots\\n' ;;
-  *"pg_restore -U"*) cat >/dev/null; [ -z "\${FAKE_RESTORE_REV:-}" ] || echo "$FAKE_RESTORE_REV" > "$S/rev" ;;
+  *"pg_restore -U"*) cat >/dev/null; [ "\${FAKE_FAIL:-}" = pg_restore ] && exit 1; [ -z "\${FAKE_RESTORE_REV:-}" ] || echo "$FAKE_RESTORE_REV" > "$S/rev" ;;
   *"pg_tables"*) printf 'lots 3\\n' ;;
-  *"tar -xzf - -C /data/uploads"*) cat >/dev/null; echo 2 ;;
+  *"tar -xzf - -C /data/uploads"*) cat >/dev/null; [ "\${FAKE_FAIL:-}" = uploads ] && exit 1; echo 2 ;;
   *"-C /data/uploads -czf - ."*) tar -C "$FAKE_UPLOADS" -czf - . ;;
   *"app.cli check-data"*) exit "\${FAKE_CHECK:-0}" ;;
   *"alembic downgrade"*) [ "\${FAKE_FAIL:-}" = downgrade ] && exit 1; echo "$last" > "$S/rev" ;;
@@ -90,6 +93,7 @@ function sandbox({ newRev = '013_next' } = {}) {
   fs.writeFileSync(path.join(bin, 'systemctl'), '#!/usr/bin/env bash\necho active\n', { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'curl'), '#!/usr/bin/env bash\necho 200\n', { mode: 0o755 });
   fs.writeFileSync(path.join(fake, 'rev'), '012_db_constraints\n');
+  fs.writeFileSync(path.join(fake, 'oid'), '16384\n');
   fs.writeFileSync(path.join(fake, 'image'), 'inventory-lan-unit-backend:v1\n');
   const conf = path.join(state, 'lan.conf');
   fs.writeFileSync(
@@ -121,11 +125,17 @@ function sandbox({ newRev = '013_next' } = {}) {
     const res = spawnSync(script(name), ['--state-dir', state, ...args], { env: { ...env, ...extra }, encoding: 'utf8' });
     return { code: res.status, out: `${res.stdout}${res.stderr}` };
   };
+  // Comandi stampati da uno script per l'operatore (rientrati, con il percorso completo), da eseguire con shell().
+  const printed = (out) => out.split('\n').filter((l) => l.startsWith(`    ${repo}/scripts/`)).map((l) => l.trim());
+  const shell = (cmds, extra = {}) => {
+    const res = spawnSync('bash', ['-c', `set -e\n${cmds.join('\n')}`], { cwd: os.tmpdir(), env: { ...env, ...extra }, encoding: 'utf8' });
+    return { code: res.status, out: `${res.stdout}${res.stderr}` };
+  };
   const confTag = () => fs.readFileSync(conf, 'utf8').match(/^LAN_IMAGE_TAG=(.*)$/m)[1];
   const head = () => git(repo, 'rev-parse', 'HEAD');
   const rev = () => fs.readFileSync(path.join(fake, 'rev'), 'utf8').trim();
   const dockerLog = () => fs.readFileSync(log, 'utf8');
-  return { dir, repo, state, fake, conf, log, run, confTag, head, rev, dockerLog, tagCommit: (t) => git(repo, 'rev-parse', `${t}^{commit}`) };
+  return { dir, repo, state, fake, conf, log, run, printed, shell, confTag, head, rev, dockerLog, tagCommit: (t) => git(repo, 'rev-parse', `${t}^{commit}`) };
 }
 
 function assertOrder(text, patterns) {
@@ -282,7 +292,7 @@ test('rollback: downgrade fallito → schema e versione attuale restano, suggeri
   assert.ok(fs.existsSync(path.join(sb.state, 'release.previous')), 'rollback ancora possibile');
 });
 
-test('rollback --restore-backup: switch a v1 poi restore del backup dell’update', () => {
+test('rollback --restore-backup: restore del backup dell’update poi switch a v1', () => {
   const sb = sandbox();
   assert.equal(sb.run('lan-update.sh', ['v2']).code, 0);
   const backup = fs.readFileSync(path.join(sb.state, 'release.previous'), 'utf8').match(/^backup=(.*)$/m)[1];
@@ -293,7 +303,203 @@ test('rollback --restore-backup: switch a v1 poi restore del backup dell’updat
   assertOrder(sb.dockerLog(), ['stop backend', 'pg_dump -Fc', 'dropdb', 'pg_restore -U', 'up -d --wait']);
   assert.ok(!/alembic downgrade/.test(sb.dockerLog()));
   assert.equal(sb.confTag(), 'v1');
+  assert.equal(sb.head(), sb.tagCommit('v1'));
   assert.equal(sb.rev(), '012_db_constraints');
+  assert.ok(!fs.existsSync(path.join(sb.state, 'release.previous')));
+});
+
+// --- rollback --restore-backup quando qualcosa manca o si rompe (D59, D35) --------------------
+const V1 = { FAKE_RESTORE_REV: '012_db_constraints' };
+
+/** Sandbox già aggiornata a v2, con il nome e la cartella del backup preso dall'update. */
+function updated() {
+  const sb = sandbox();
+  const res = sb.run('lan-update.sh', ['v2']);
+  assert.equal(res.code, 0, res.out);
+  const previous = path.join(sb.state, 'release.previous');
+  const prevText = fs.readFileSync(previous, 'utf8');
+  const backup = prevText.match(/^backup=(.*)$/m)[1];
+  fs.writeFileSync(sb.log, '');
+  return { ...sb, previous, prevText, backup, backups: path.join(sb.dir, 'backups'), backupDir: path.join(sb.dir, 'backups', backup) };
+}
+
+/** Versione in uso e release.previous come subito dopo l'update: il rollback si può rilanciare. */
+function assertStillV2(sb) {
+  assert.equal(sb.confTag(), 'v2');
+  assert.equal(sb.head(), sb.tagCommit('v2'));
+  assert.equal(fs.readFileSync(sb.previous, 'utf8'), sb.prevText);
+  assert.match(fs.readFileSync(path.join(sb.state, 'release.current'), 'utf8'), /^tag=v2$/m);
+}
+
+test('rollback --restore-backup: backup assente, rovinato o con un’altra revisione → rifiutato prima del fermo', () => {
+  const cases = {
+    assente: [(sb) => fs.rmSync(sb.backupDir, { recursive: true }), /non è un backup dentro/],
+    rovinato: [(sb) => fs.appendFileSync(path.join(sb.backupDir, 'db.dump'), 'x'), /checksum di db\.dump/],
+    'altra revisione': [
+      (sb) => fs.writeFileSync(sb.previous, (sb.prevText = sb.prevText.replace('revision=012_db_constraints', 'revision=011_altra'))),
+      /revisione Alembic '012_db_constraints' invece di '011_altra'/,
+    ],
+    'non indicato': [(sb) => fs.writeFileSync(sb.previous, (sb.prevText = sb.prevText.replace(/^backup=.*\n/m, ''))), /non indica il backup/],
+  };
+  for (const [what, [breakIt, re]] of Object.entries(cases)) {
+    const sb = updated();
+    breakIt(sb);
+    const res = sb.run('lan-rollback.sh', ['--restore-backup'], { ...V1, FAKE_NO_IMAGES: '1' });
+    assert.notEqual(res.code, 0, what);
+    assert.match(res.out, re, what);
+    assert.match(res.out, /nulla è stato fermato né modificato/, what);
+    assert.ok(!/ stop | build |dropdb|pg_dump| up -d/.test(sb.dockerLog()), `${what}: ${sb.dockerLog()}`);
+    assertStillV2(sb);
+    assert.equal(sb.rev(), '013_next', what);
+    if (what === 'altra revisione') continue;
+    // Il comando suggerito (rollback con downgrade) funziona così com'è stampato.
+    const plain = sb.shell(sb.printed(res.out));
+    assert.equal(plain.code, 0, plain.out);
+    assert.equal(sb.confTag(), 'v1');
+    assert.equal(sb.rev(), '012_db_constraints');
+  }
+});
+
+test('rollback --restore-backup: backup locale rovinato ma copia fuori sede valida → usa la copia', () => {
+  const sb = sandbox();
+  const copy = path.join(sb.dir, 'nas');
+  fs.mkdirSync(copy);
+  fs.writeFileSync(path.join(copy, '.lan-backups'), 'm');
+  fs.appendFileSync(sb.conf, `LAN_BACKUP_COPY_DIR=${copy}\n`);
+  assert.equal(sb.run('lan-update.sh', ['v2']).code, 0);
+  const [backup] = fs.readdirSync(copy).filter((n) => n.startsWith('backup-'));
+  fs.appendFileSync(path.join(sb.dir, 'backups', backup, 'uploads.tar.gz'), 'x');
+  const res = sb.run('lan-rollback.sh', ['--restore-backup'], V1);
+  assert.equal(res.code, 0, res.out);
+  assert.match(res.out, new RegExp(`Backup: ${path.join(copy, backup)}`));
+  assert.equal(sb.confTag(), 'v1');
+});
+
+test('rollback --restore-backup: restore fallito prima di toccare il DB → riparte v2, rollback ancora possibile', () => {
+  // pg_dump: fallisce il backup di sicurezza; dropdb: fallisce il primo passo dopo il fermo.
+  for (const fail of ['pg_dump', 'dropdb']) {
+    const sb = updated();
+    const res = sb.run('lan-rollback.sh', ['--restore-backup'], { ...V1, FAKE_FAIL: fail });
+    assert.notEqual(res.code, 0, fail);
+    assert.match(res.out, /prima di toccare il database/, fail);
+    assert.match(res.out, /Versione v2 di nuovo in esercizio/, fail);
+    assertOrder(sb.dockerLog(), ['stop backend', 'up -d --wait']);
+    assert.ok(!fs.existsSync(path.join(sb.fake, 'stopped-backend')), `${fail}: backend riavviato`);
+    assert.equal(fs.readFileSync(path.join(sb.fake, 'image'), 'utf8').trim(), 'inventory-lan-unit-backend:v2');
+    assertStillV2(sb);
+    assert.equal(sb.rev(), '013_next');
+    assert.ok(!fs.existsSync(path.join(sb.state, '.lock')), 'lock rilasciato');
+    assert.match(fs.readFileSync(path.join(sb.state, 'releases.log'), 'utf8'), /\trollback\tv2\tv1\tfallito: restore del backup/);
+    // Tolta la causa, lo stesso comando riesce.
+    const again = sb.run('lan-rollback.sh', ['--restore-backup'], V1);
+    assert.equal(again.code, 0, again.out);
+    assert.equal(sb.confTag(), 'v1');
+  }
+});
+
+test('rollback --restore-backup: restore fallito a DB già sostituito → servizi fermi e comandi pronti da copiare', () => {
+  // createdb: DB cancellato; pg_restore: DB ricreato ma vuoto; uploads: DB a posto, upload no.
+  for (const fail of ['createdb', 'pg_restore', 'uploads']) {
+    const broken = () => {
+      const sb = updated();
+      const res = sb.run('lan-rollback.sh', ['--restore-backup'], { ...V1, FAKE_FAIL: fail });
+      assert.notEqual(res.code, 0, fail);
+      assert.match(res.out, /cancellato o ripristinato solo in parte/, fail);
+      assert.ok(!/ up -d/.test(sb.dockerLog()), `${fail}: servizi non riavviati su un DB incompleto`);
+      assertStillV2(sb);
+      const safety = fs.readFileSync(path.join(sb.backups, 'LAST_SUCCESS'), 'utf8').trim();
+      assert.notEqual(safety, sb.backup);
+      assert.match(fs.readFileSync(path.join(sb.state, 'releases.log'), 'utf8'), new RegExp(`dati di prima in ${safety}`));
+      const cmds = sb.printed(res.out);
+      assert.equal(cmds.some((c) => c.includes('dropdb')), fail === 'pg_restore', `${fail}: ${cmds.join('\n')}`);
+      return { sb, safety, cmds };
+    };
+    // Strada 1: di nuovo il rollback a v1.
+    const one = broken();
+    const retry = one.sb.shell(one.cmds.filter((c) => /dropdb|lan-rollback/.test(c)), V1);
+    assert.equal(retry.code, 0, `${fail}: ${retry.out}`);
+    assert.equal(one.sb.confTag(), 'v1');
+    assert.equal(one.sb.head(), one.sb.tagCommit('v1'));
+    assert.equal(one.sb.rev(), '012_db_constraints');
+    assert.ok(!fs.existsSync(one.sb.previous));
+    // Strada 2: resta v2 con i dati salvati dal backup di sicurezza.
+    const two = broken();
+    const back = two.sb.shell(two.cmds.filter((c) => !c.includes('lan-rollback')), { FAKE_RESTORE_REV: '013_next' });
+    assert.equal(back.code, 0, `${fail}: ${back.out}`);
+    assert.match(back.out, new RegExp(`Backup: \\S*${two.safety}`));
+    assert.equal(two.sb.rev(), '013_next');
+    assertStillV2(two.sb);
+    assert.ok(!fs.existsSync(path.join(two.sb.fake, 'stopped-backend')));
+  }
+});
+
+test('rollback --restore-backup: PostgreSQL non risponde dopo l’errore → nessun comando che cancella dati', () => {
+  const sb = updated();
+  const res = sb.run('lan-rollback.sh', ['--restore-backup'], { ...V1, FAKE_FAIL: 'db-down' });
+  assert.notEqual(res.code, 0);
+  assert.match(res.out, /non so se il database è stato toccato/);
+  assert.ok(!sb.printed(res.out).some((c) => c.includes('dropdb')));
+  assert.ok(!/ up -d/.test(sb.dockerLog()));
+  assertStillV2(sb);
+  fs.rmSync(path.join(sb.fake, 'db-down'));
+  const again = sb.shell(sb.printed(res.out), V1);
+  assert.equal(again.code, 0, again.out);
+  assert.equal(sb.confTag(), 'v1');
+});
+
+test('rollback: database in uso incompleto → spiegato prima di fermare qualcosa', () => {
+  const sb = updated();
+  fs.rmSync(path.join(sb.fake, 'rev'));
+  const plain = sb.run('lan-rollback.sh');
+  assert.notEqual(plain.code, 0);
+  assert.match(plain.out, /manca o è incompleto.*--restore-backup/);
+  const res = sb.run('lan-rollback.sh', ['--restore-backup'], V1);
+  assert.notEqual(res.code, 0);
+  assert.match(res.out, /è incompleto/);
+  assert.ok(!/ stop |dropdb| up -d/.test(sb.dockerLog()));
+  assertStillV2(sb);
+  const fixed = sb.shell(sb.printed(res.out), V1);
+  assert.equal(fixed.code, 0, fixed.out);
+  assert.equal(sb.confTag(), 'v1');
+});
+
+test('rollback: v1 non parte dopo lo switch → release.previous resta e il comando stampato lo completa', () => {
+  for (const [args, env] of [[[], {}], [['--restore-backup'], V1]]) {
+    const sb = updated();
+    fs.writeFileSync(path.join(sb.fake, 'ready-fail'), '');
+    const res = sb.run('lan-rollback.sh', args, env);
+    assert.notEqual(res.code, 0);
+    assert.match(res.out, /completa il rollback senza --restore-backup/);
+    assert.equal(sb.confTag(), 'v1');
+    assert.ok(fs.existsSync(sb.previous));
+    fs.writeFileSync(sb.log, '');
+    const again = sb.shell(sb.printed(res.out));
+    assert.equal(again.code, 0, again.out);
+    assert.ok(!/alembic downgrade|dropdb/.test(sb.dockerLog()), 'nessun secondo downgrade o restore');
+    assert.ok(!fs.existsSync(sb.previous));
+  }
+});
+
+test('retention: un altro backup lo stesso giorno non cancella quello dell’update; dopo un nuovo update sì', () => {
+  const sb = updated();
+  const second = sb.run('lan-backup.sh');
+  assert.equal(second.code, 0, second.out);
+  assert.match(second.out, new RegExp(`conservato ${sb.backup}`));
+  assert.ok(fs.existsSync(sb.backupDir));
+  const res = sb.run('lan-rollback.sh', ['--restore-backup'], V1);
+  assert.equal(res.code, 0, res.out);
+  assert.equal(sb.confTag(), 'v1');
+
+  // Due update di fila: durante il backup del secondo il primo è ancora protetto, poi non più.
+  const two = updated();
+  const next = two.run('lan-update.sh', ['v1'], { FAKE_NEW_REV: '014_dopo' });
+  assert.equal(next.code, 0, next.out);
+  assert.match(next.out, new RegExp(`conservato ${two.backup}`));
+  const newer = fs.readFileSync(two.previous, 'utf8').match(/^backup=(.*)$/m)[1];
+  assert.notEqual(newer, two.backup);
+  assert.equal(two.run('lan-backup.sh').code, 0);
+  assert.ok(!fs.existsSync(two.backupDir), 'il backup del primo update segue di nuovo la retention');
+  assert.ok(fs.existsSync(path.join(two.backups, newer)));
 });
 
 test('rollback con schema invariato: nessun downgrade né backup, solo switch', () => {
