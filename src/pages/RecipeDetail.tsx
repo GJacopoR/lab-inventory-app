@@ -8,6 +8,7 @@ import { NumberStepper } from '../components/ui/NumberStepper';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { RecipePreparation } from '../domain/recipeTypes';
 import { useCapabilities } from '../auth/AuthContext';
+import { RecipeActions } from '../components/RecipeActions';
 import { ProductLabelModal } from '../components/ProductLabelModal';
 import { describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
 import { allergenNames } from '../domain/allergens';
@@ -155,6 +156,14 @@ const RecipeDetail: React.FC = () => {
           </button>
           <h1 className="text-3xl font-bold text-primary-800 dark:text-primary-300">{recipe.name}</h1>
         </div>
+        <RecipeActions
+          recipe={recipe}
+          onChanged={(saved) => {
+            setRefusedFor([]); // i prodotti rifiutati prima possono non essere più nella ricetta
+            if (saved) setPrepQuantity(saved.expectedYield);
+            loadDetail(recipe.id);
+          }}
+        />
         {recipe.description && <p className="text-gray-600 dark:text-gray-300">{recipe.description}</p>}
         <section>
           <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Ingredienti</h2>
@@ -224,7 +233,7 @@ const RecipeDetail: React.FC = () => {
           </table>
         </section>
 
-        {canCreate && (
+        {canCreate && !recipe.archivedAt && (
         <section className="mt-6">
           <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Preparazione</h2>
           <p className="text-gray-600 dark:text-gray-300 text-sm mb-3">

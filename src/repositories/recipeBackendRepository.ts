@@ -23,6 +23,8 @@ export interface RecipeSummary {
   expectedYield: number;
   yieldUnit: string;
   ingredientCount: number;
+  /** Data di archiviazione; assente = ricetta attiva. */
+  archivedAt?: string;
 }
 
 export interface RecipeIngredientView {
@@ -43,6 +45,8 @@ export interface RecipeIngredientView {
 export interface RecipeDetailView extends RecipeSummary {
   ingredients: RecipeIngredientView[];
   preparationCount: number;
+  /** Ultima modifica, com'è scritta dal server: si rimanda uguale per accorgersi dei conflitti (D53). */
+  updatedAt?: string;
 }
 
 export interface NewRecipeInput {
@@ -101,6 +105,7 @@ function mapSummary(d: any): RecipeSummary {
     expectedYield: d.expected_yield,
     yieldUnit: d.yield_unit,
     ingredientCount: d.ingredient_count,
+    archivedAt: d.archived_at ?? undefined,
   };
 }
 
@@ -108,6 +113,7 @@ function mapDetail(d: any): RecipeDetailView {
   return {
     ...mapSummary(d),
     preparationCount: d.preparation_count,
+    updatedAt: d.updated_at,
     ingredients: (d.ingredients ?? []).map((i: any) => ({
       id: i.id,
       productId: i.product_id,
@@ -141,24 +147,45 @@ export function mapPreparation(d: any): PreparationView {
   return { id: d.id, recipeId: d.recipe_id, lotCode: d.lot_code, voidedAt: d.voided_at ?? null, label };
 }
 
-/** Ricette attive (tutte le pagine). */
-export async function listRecipesBackend(): Promise<RecipeSummary[]> {
-  return (await fetchAllPages<any>('/recipes')).map(mapSummary);
+/** Ricette attive (tutte le pagine), con `includeArchived` anche quelle archiviate. */
+export async function listRecipesBackend(includeArchived = false): Promise<RecipeSummary[]> {
+  const params: Record<string, string> = includeArchived ? { include_archived: 'true' } : {};
+  return (await fetchAllPages<any>('/recipes', params)).map(mapSummary);
 }
 
 export async function getRecipeBackend(id: number): Promise<RecipeDetailView> {
   return mapDetail((await apiClient.get(`/recipes/${id}`)).data);
 }
 
+const recipeBody = (input: NewRecipeInput) => ({
+  name: input.name,
+  description: input.description || null,
+  expected_yield: input.expectedYield,
+  yield_unit: input.yieldUnit,
+  ingredients: input.ingredients.map((i) => ({ product_id: i.productId, quantity: i.quantity, unit: i.unit })),
+});
+
 export async function createRecipeBackend(input: NewRecipeInput): Promise<RecipeDetailView> {
-  const response = await apiClient.post('/recipes', {
-    name: input.name,
-    description: input.description || null,
-    expected_yield: input.expectedYield,
-    yield_unit: input.yieldUnit,
-    ingredients: input.ingredients.map((i) => ({ product_id: i.productId, quantity: i.quantity, unit: i.unit })),
-  });
+  return mapDetail((await apiClient.post('/recipes', recipeBody(input))).data);
+}
+
+/**
+ * Sostituisce campi e righe della ricetta (canEdit). Con `expectedUpdatedAt` il server risponde 409
+ * `recipe_changed`, senza salvare, se qualcuno l'ha modificata dopo quella lettura (D53).
+ */
+export async function updateRecipeBackend(id: number, input: NewRecipeInput, expectedUpdatedAt?: string): Promise<RecipeDetailView> {
+  const response = await apiClient.put(`/recipes/${id}`, { ...recipeBody(input), expected_updated_at: expectedUpdatedAt });
   return mapDetail(response.data);
+}
+
+/** Modifica rifiutata perché nel frattempo la ricetta è cambiata o è stata archiviata: va riletta. */
+export function isRecipeChanged(err: any): boolean {
+  return ['recipe_changed', 'recipe_archived'].includes(err?.response?.data?.detail?.code);
+}
+
+/** Archivia o ripristina una ricetta (canDelete). Le preparazioni e le loro etichette non cambiano. */
+export async function setRecipeArchivedBackend(id: number, archived: boolean): Promise<RecipeDetailView> {
+  return mapDetail((await apiClient.post(`/recipes/${id}/${archived ? 'archive' : 'restore'}`)).data);
 }
 
 /** Preparazione: scadenza, codice lotto, operatore, stabilimento e snapshot li calcola il server. */

@@ -140,6 +140,101 @@ test.describe('E2E Environment - Auth & Navigation', () => {
   });
 });
 
+test.describe('E2E D53 - Modifica, archiviazione e ripristino di una ricetta', () => {
+  /** Ricetta di un ingrediente creata via API. */
+  async function makeRecipe(token, name: string) {
+    const product = await apiFetch('/api/v1/products', { method: 'POST', token, body: { name: `${name} farina`, default_unit: 'kg' } });
+    expect(product.status).toBe(201);
+    const body = { name, description: 'Nota della ricetta', expected_yield: 5, yield_unit: 'kg',
+      ingredients: [{ product_id: (await product.json()).id, quantity: 3, unit: 'kg' }] };
+    const res = await apiFetch('/api/v1/recipes', { method: 'POST', token, body });
+    expect(res.status).toBe(201);
+    return { id: (await res.json()).id, body };
+  }
+
+  /** Navigazione client-side (il token di accesso vive in memoria). */
+  async function goTo(page, path: string) {
+    await page.evaluate((url) => {
+      window.history.pushState({}, '', url);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }, path);
+  }
+
+  test.beforeEach(async ({ page }) => {
+    await page.context().clearCookies();
+    await login(page);
+  });
+
+  test('modifica dal dettaglio: chiede prima di chiudere, conserva la descrizione, non sovrascrive un altro', async ({ page }) => {
+    const token = await getAccessToken();
+    const name = `E2E D53 Pane ${Date.now()}`;
+    const { id, body } = await makeRecipe(token, name);
+    await goTo(page, `/recipes/${id}`);
+    await page.getByRole('button', { name: 'Modifica ricetta' }).click({ timeout: 15000 });
+    const form = page.locator('form').filter({ hasText: 'Ingredienti' });
+    const quantities = form.locator('input[type="number"], input[inputmode="decimal"]');
+    await expect(form.locator('input').first()).toHaveValue(name);
+    await expect(quantities.nth(1)).toHaveValue('3');
+    await expect(form.getByTestId('ingredient-product-1-selected')).toHaveText(`${name} farina`);
+
+    // Esc con una modifica: domanda nella pagina, quanto scritto resta.
+    await form.locator('input').first().fill(`${name} bis`);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('recipe-unsaved')).toBeVisible();
+    await expect(form).toBeHidden();
+    await page.getByRole('button', { name: 'Continua a modificare' }).click();
+    await expect(form.locator('input').first()).toHaveValue(`${name} bis`);
+    await quantities.nth(1).fill('4');
+    await page.getByRole('button', { name: 'Salva modifiche' }).click();
+    await expect(page.locator('h1', { hasText: `${name} bis` })).toBeVisible({ timeout: 15000 });
+    const saved = await (await apiFetch(`/api/v1/recipes/${id}`, { token })).json();
+    expect([saved.name, saved.description, saved.ingredients[0].quantity]).toEqual([`${name} bis`, 'Nota della ricetta', 4]);
+
+    // Un altro dispositivo salva mentre la finestra è aperta: il secondo salvataggio è rifiutato.
+    await page.getByRole('button', { name: 'Modifica ricetta' }).click();
+    const other = await apiFetch(`/api/v1/recipes/${id}`, { method: 'PUT', token, body: { ...body, name: `${name} di Anna` } });
+    expect(other.status).toBe(200);
+    await form.locator('input').first().fill(`${name} di Luca`);
+    await page.getByRole('button', { name: 'Salva modifiche' }).click();
+    await expect(page.getByTestId('recipe-save-error')).toContainText('La ricetta è cambiata');
+    await page.getByRole('button', { name: 'Ricarica la ricetta' }).click();
+    await expect(page.locator('h1', { hasText: `${name} di Anna` })).toBeVisible({ timeout: 15000 });
+    expect((await (await apiFetch(`/api/v1/recipes/${id}`, { token })).json()).name).toBe(`${name} di Anna`);
+  });
+
+  test('archivia con conferma, "Mostra archiviate", ripristino (375 px)', async ({ page }) => {
+    const token = await getAccessToken();
+    const name = `E2E D53 Torta ${Date.now()}`;
+    const { id } = await makeRecipe(token, name);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await goTo(page, `/recipes/${id}`);
+    const archive = page.getByRole('button', { name: 'Archivia ricetta' });
+    await expect(archive).toBeVisible({ timeout: 15000 });
+    for (const button of [archive, page.getByRole('button', { name: 'Modifica ricetta' })]) {
+      const box = (await button.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x + box.width).toBeLessThanOrEqual(375);
+    }
+    await archive.click();
+    await expect(page.getByTestId('recipe-archive-confirm')).toContainText('si possono ristampare');
+    await page.getByRole('button', { name: 'Archivia', exact: true }).click();
+    await expect(page.getByTestId('recipe-archived')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: 'Prepara e stampa etichetta' })).toHaveCount(0);
+
+    await goTo(page, '/recipes');
+    const card = page.getByRole('link', { name: new RegExp(name) });
+    await expect(page.getByText('Caricamento…')).toHaveCount(0, { timeout: 15000 });
+    await expect(card).toHaveCount(0);
+    await page.getByLabel('Mostra archiviate').check();
+    await expect(card).toContainText('Archiviata', { timeout: 15000 });
+    await card.click();
+    await page.getByRole('button', { name: 'Ripristina ricetta' }).click({ timeout: 15000 });
+    await expect(page.getByTestId('recipe-archived')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Modifica ricetta' })).toBeVisible();
+    expect((await (await apiFetch(`/api/v1/recipes/${id}`, { token })).json()).archived_at).toBeNull();
+  });
+});
+
 test.describe('E2E Environment - Catalog API (backend-first suppliers/products)', () => {
   let token;
 
