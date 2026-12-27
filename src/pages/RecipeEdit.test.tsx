@@ -139,6 +139,62 @@ describe('Modifica di una ricetta (D53)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Pane di Anna e Luca' })).toBeInTheDocument();
   });
 
+  it('modulo riaperto mentre la ricetta si sta ancora rileggendo: ha i dati vecchi, quindi il salvataggio è rifiutato', async () => {
+    renderDetail();
+    await openEdit();
+    stored = { ...stored, name: 'Pane di Anna', updated_at: '2026-03-02T07:30:00Z' };
+    fireEvent.change(nameField(), { target: { value: 'Pane di Luca' } });
+    save();
+    await screen.findByTestId('recipe-save-error');
+
+    // Rete lenta: la rilettura arriva solo dopo che il modulo è stato riaperto sui dati di prima.
+    let deliver = () => {};
+    http.get.mockImplementationOnce(() => new Promise((resolve) => {
+      deliver = () => resolve({ data: structuredClone(stored) } as never);
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ricarica la ricetta' }));
+    await openEdit();
+    expect(nameField()).toHaveValue('Pane al latte');
+    fireEvent.change(nameField(), { target: { value: 'Pane di Luca' } });
+    deliver();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Pane di Anna' })).toBeInTheDocument();
+
+    save();
+    expect(await screen.findByTestId('recipe-save-error')).toHaveTextContent('La ricetta è cambiata dopo che l\'hai aperta.');
+    expect(http.put).toHaveBeenLastCalledWith('/recipes/7', expect.objectContaining({ expected_updated_at: baseRecipe.updated_at }));
+    expect(stored.name).toBe('Pane di Anna');
+  });
+
+  it('resa cambiata da un altro (5 kg diventa 5000 g): dopo "Ricarica la ricetta" la preparazione propone quella nuova', async () => {
+    renderDetail();
+    await openEdit();
+    stored = { ...stored, expected_yield: 5000, yield_unit: 'g', updated_at: '2026-03-02T07:30:00Z' };
+    fireEvent.change(nameField(), { target: { value: 'Pane di Luca' } });
+    save();
+    fireEvent.click(await screen.findByRole('button', { name: 'Ricarica la ricetta' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Prepara e stampa etichetta' }));
+    const proposed = () => `${quantities()[0].value} ${quantities()[0].nextElementSibling?.textContent}`;
+    await waitFor(() => expect(proposed()).toBe('5000 g'));
+  });
+
+  it('resa appena cambiata da qui: finché la ricetta non è riletta la preparazione non mescola numero nuovo e unità vecchia', async () => {
+    renderDetail();
+    await openEdit();
+    let deliver = () => {};
+    http.get.mockImplementationOnce(() => new Promise((resolve) => {
+      deliver = () => resolve({ data: { ...structuredClone(stored), yield_unit: 'g' } } as never);
+    }));
+    fireEvent.change(quantities()[0], { target: { value: '5000' } });
+    fireEvent.change(screen.getAllByDisplayValue('kg')[0], { target: { value: 'g' } });
+    save();
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Modifica ricetta' })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Prepara e stampa etichetta' }));
+    const proposed = () => `${quantities()[0].value} ${quantities()[0].nextElementSibling?.textContent}`;
+    expect(proposed()).toBe('5 kg');
+    deliver();
+    await waitFor(() => expect(proposed()).toBe('5000 g'));
+  });
+
   it('ricetta archiviata da un altro durante la modifica: si può ricaricare e la pagina la mostra archiviata', async () => {
     renderDetail();
     await openEdit();

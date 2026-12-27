@@ -14,8 +14,8 @@ export function RecipeActions({
   onChanged,
 }: {
   recipe: RecipeDetailView;
-  /** Ricetta da rileggere; `saved` è la versione appena scritta, assente se l'ha cambiata un altro. */
-  onChanged: (saved?: RecipeDetailView) => void;
+  /** Ricetta cambiata sul server, da qui o da altri: va riletta. */
+  onChanged: () => void;
 }) {
   const { canEdit, canDelete } = useCapabilities();
   const [editing, setEditing] = useState(false);
@@ -28,9 +28,9 @@ export function RecipeActions({
     setBusy(true);
     setError(null);
     try {
-      const saved = await setRecipeArchivedBackend(recipe.id, archived);
+      await setRecipeArchivedBackend(recipe.id, archived);
       setAskArchive(false);
-      onChanged(saved);
+      onChanged();
     } catch (err) {
       setError(describeApiError(err, archived ? 'Impossibile archiviare la ricetta' : 'Impossibile ripristinare la ricetta'));
     } finally {
@@ -79,9 +79,9 @@ export function RecipeActions({
           open
           recipe={recipe}
           onClose={() => setEditing(false)}
-          onSaved={(saved) => {
+          onSaved={() => {
             setEditing(false);
-            onChanged(saved);
+            onChanged();
           }}
           onReload={() => {
             setEditing(false);

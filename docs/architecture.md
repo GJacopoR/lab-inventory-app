@@ -76,9 +76,10 @@ reprint: without the backend the Labels page shows an error.
 
 **Editing and archiving a recipe (D53)**: RecipeDetail has "Modifica ricetta" (`canEdit`) and "Archivia
 ricetta" (`canDelete`, with a confirmation) in `RecipeActions`. Editing reuses the "Nuova ricetta" form
-(`CreateRecipeModal` with `recipe`) and sends the `updated_at` read when the recipe was loaded: if it changed
-meanwhile nothing is overwritten and the user reloads it. Labels already created never change. An archived
-recipe leaves the list, cannot be edited or prepared, and its labels stay reprintable; "Mostra archiviate" in
+(`CreateRecipeModal` with `recipe`) and sends the `updated_at` of the version copied into the form when it was
+opened (never the page's latest one): if the recipe changed meanwhile nothing is overwritten and the user
+reloads it. The proposed preparation quantity follows yield and unit of the recipe read again. Labels already
+created never change. An archived recipe leaves the list, cannot be edited or prepared, and its labels stay reprintable; "Mostra archiviate" in
 Recipes shows it, "Ripristina ricetta" (`canDelete`) brings it back. With unsaved data the form asks before
 closing (Escape, outside tap, close button, "Annulla"); the browser Back button does not ask.
 

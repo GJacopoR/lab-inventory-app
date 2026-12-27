@@ -31,6 +31,12 @@ const RecipeDetail: React.FC = () => {
   const [storageCond, setStorageCond] = useState<'refrigerated' | 'dry_place'>('refrigerated');
   const [showLabelModal, setShowLabelModal] = useState(false);
   const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<RecipePreparation | null>(null);
+
+  // Ricetta riletta con un'altra resa o unità (modificata qui o da altri): si propone la resa nuova (D53).
+  useEffect(() => {
+    if (detail) setPrepQuantity(detail.expectedYield);
+  }, [detail?.id, detail?.expectedYield, detail?.yieldUnit]);
+
   const { canCreate, canEdit } = useCapabilities();
 
   // Set initial quantity when recipe loads
@@ -158,9 +164,8 @@ const RecipeDetail: React.FC = () => {
         </div>
         <RecipeActions
           recipe={recipe}
-          onChanged={(saved) => {
+          onChanged={() => {
             setRefusedFor([]); // i prodotti rifiutati prima possono non essere più nella ricetta
-            if (saved) setPrepQuantity(saved.expectedYield);
             loadDetail(recipe.id);
           }}
         />

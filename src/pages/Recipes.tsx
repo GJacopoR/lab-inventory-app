@@ -183,6 +183,9 @@ export function CreateRecipeModal({
       productId: String(i.productId), productName: i.productName, query: '', quantity: i.quantity, unit: i.unit,
     })),
   );
+  // Versione dei dati copiati qui sopra: `recipe` può essere riletta mentre il modulo è aperto, e con la
+  // versione nuova il server accetterebbe i dati vecchi cancellando le modifiche degli altri.
+  const [openedVersion] = useState(recipe?.updatedAt);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<RecipeFormError[]>([]);
   const [saving, setSaving] = useState(false);
@@ -243,7 +246,7 @@ export function CreateRecipeModal({
           unit: ing.unit,
         })),
       };
-      onSaved(recipe ? await updateRecipeBackend(recipe.id, input, recipe.updatedAt) : await createRecipeBackend(input));
+      onSaved(recipe ? await updateRecipeBackend(recipe.id, input, openedVersion) : await createRecipeBackend(input));
     } catch (err) {
       setChangedElsewhere(isRecipeChanged(err));
       setSaveError(describeApiError(err, recipe ? 'Impossibile salvare le modifiche' : 'Impossibile creare la ricetta'));
