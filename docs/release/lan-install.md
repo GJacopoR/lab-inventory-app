@@ -27,7 +27,7 @@ duplica la logica: richiama gli script descritti nelle sezioni seguenti.
 
 | Comando | Script richiamato | Note |
 |---|---|---|
-| `start [--timeout S]` | `lan-compose.sh up -d --wait` | Controlla Docker attivo, `lan.conf`, segreti e certificati presenti, porte libere (o già del container `web`), umask e permessi (solo avviso); avvia `db`, `migrate`, `backend`, `web`, poi `ocr`; aspetta `/ready` attraverso nginx (default 180 s). Idempotente: con lo stack già avviato non ricrea nulla |
+| `start [--timeout S]` | `lan-compose.sh up -d --wait` | Controlla Docker attivo, `lan.conf`, segreti e certificati presenti, porte libere (o già del container `web`), umask e permessi (solo avviso); avvia `db`, `migrate`, `backend`, `web`, poi `ocr`; aspetta `/ready` attraverso nginx (default 180 s). Idempotente: con lo stack già avviato non ricrea nulla. Dopo un restore interrotto a metà si rifiuta di partire (§8.6) |
 | `stop` | `lan-compose.sh stop` | I container fermati a mano non ripartono al riavvio del computer finché non si esegue `start` |
 | `backup-schedule` | `lan-backup-macos.sh` | Solo macOS: backup pianificato e avviso (§8.4). Senza argomenti mostra il piano |
 | `status` | `lan-status.sh` | Esito 1 se c'è un problema (§9.4) |
@@ -452,6 +452,16 @@ il DB in uso non viene mai sovrascritto: la modalità è obbligatoria.
 4. Controllare login, inventario e un documento dall'interfaccia; poi riattivare il timer se
    non c'è (`--install-backup-timer`).
 
+**Restore interrotto a metà** (disco pieno, errore, Terminale chiuso, corrente mancata). Il database può
+sembrare a posto ma avere righe o documenti in meno. `--replace-live` lo segna nel file
+`.restore-incomplete` della cartella di stato, che contiene il nome del backup con i dati di prima e
+sparisce da solo quando un restore arriva in fondo. Finché c'è, `./inventory start`, backup, update e
+rollback si rifiutano di lavorare sui dati incompleti, e `./inventory status` lo segnala. Un backup in
+quel momento sarebbe parziale e potrebbe cancellare quello buono. Per uscirne: `./inventory backup`
+non salva nulla ma stampa i due comandi da copiare, che cancellano il database incompleto e
+ripristinano i dati di prima. Se risponde che il container `db` non è in esecuzione, prima
+`scripts/lan-compose.sh up -d --wait db`. Se si era interrotto un rollback vedi §9.5.
+
 Il backup e il codice devono essere compatibili: un backup con una revisione Alembic **più
 vecchia** del codice viene portato a head da `migrate` al riavvio; un backup **più recente** del
 codice va ripristinato dopo aver installato il tag di rilascio corrispondente (PR-10d).
@@ -573,11 +583,13 @@ mancano, vengono ricostruite dal commit registrato.
 |---|---|---|
 | Lo schema non è cambiato | Solo switch di codice e immagini | Conservati |
 | Lo schema è cambiato (default) | Backup di sicurezza, fermo, `alembic downgrade` alla revisione precedente **con l'immagine attuale** (che contiene le migrazioni da annullare), switch | Conservati, tranne quelli nelle colonne o tabelle che il downgrade elimina |
-| `--restore-backup` | Verifica del backup dell'update, fermo, `lan-restore.sh <backup dell'update> --replace-live` (che fa a sua volta un backup di sicurezza), switch | **Persi**: si torna allo stato del backup |
+| `--restore-backup` | Verifica del backup dell'update, fermo di `backend` e `web` (anche se non risultano attivi), `lan-restore.sh <backup dell'update> --replace-live` (che fa a sua volta un backup di sicurezza), switch | **Persi**: si torna allo stato del backup |
 
 Se il downgrade fallisce, lo schema resta com'era e riparte la versione attuale; in quel caso si
 usa `--restore-backup`. Alla fine il rollback verifica immagine, revisione Alembic e `/ready`, e solo
-allora rimuove `release.previous`: un rollback interrotto si può sempre rilanciare.
+allora rimuove `release.previous`: un rollback interrotto si può rilanciare. Due eccezioni, spiegate dai
+messaggi e in §9.5: se il restore si è rotto a metà va prima cancellato il database incompleto; se la
+versione precedente ha ancora gli script vecchi, il comando può rispondere "nessun update da annullare".
 
 Con `--restore-backup` il backup dell'update viene controllato **prima di fermare qualcosa**: deve
 esserci (nella cartella dei backup o nella copia fuori sede), superare i checksum e avere la revisione
@@ -606,8 +618,9 @@ controllo periodico (cron o monitoraggio).
 | Nuova versione non sana, rollback automatico riuscito | Versione precedente in esercizio | `scripts/lan-compose.sh logs --tail 200 backend` per la causa |
 | `--restore-backup` rifiutato: backup dell'update assente, rovinato o di un'altra revisione | Nulla è cambiato, servizio in esercizio | `scripts/lan-rollback.sh` senza `--restore-backup` |
 | `--restore-backup` fallito prima di toccare il database (backup di sicurezza non riuscito, spazio, lock) | Versione attuale di nuovo in esercizio, dati invariati | Correggere la causa e rilanciare lo stesso comando |
-| `--restore-backup` fallito a database già sostituito | Servizi **fermi**, versione e `release.previous` invariati; database incompleto. I dati di prima sono nel backup di sicurezza indicato dal messaggio e in `releases.log` | Non usare `./inventory start`. Copiare i comandi stampati: riprovare il rollback, oppure restare alla versione attuale ripristinando il backup di sicurezza. Farlo subito: un altro backup nello stesso giorno cancella quello di sicurezza (§8.2) |
-| Rollback fallito dopo lo switch (la versione precedente non parte) | Database già alla versione precedente, `release.previous` ancora presente | `./inventory logs backend`, correggere, poi `scripts/lan-rollback.sh` **senza** `--restore-backup`: completa l'avvio senza rifare il restore |
+| `--restore-backup` fallito a database già sostituito | Servizi **fermi**, versione e `release.previous` invariati; database incompleto e segnato come tale (§8.6): start, backup, update e rollback senza opzioni si rifiutano. I dati di prima sono nel backup di sicurezza indicato dal messaggio e in `releases.log` | Copiare i comandi stampati: cancellare il database incompleto, poi riprovare il rollback oppure restare alla versione attuale ripristinando il backup di sicurezza. Se anche il secondo tentativo si rompe, il messaggio indica ancora il primo backup di sicurezza, quello giusto |
+| Terminale chiuso o corrente mancata durante `--restore-backup` | Come sopra se il restore era a metà, altrimenti database completo e servizi fermi | Rilanciare lo stesso comando: se il database è incompleto si ferma, dice dove sono i dati di prima e stampa i comandi |
+| Rollback fallito dopo lo switch (la versione precedente non parte) | Database già alla versione precedente, `release.previous` ancora presente | `./inventory logs backend`, correggere, poi `scripts/lan-rollback.sh` **senza** `--restore-backup`: completa l'avvio senza rifare il restore. Se risponde "nessun update da annullare" il cambio di versione è già completo (gli script della versione precedente, se più vecchi, tolgono `release.previous` prima dell'avvio): corretta la causa, basta `./inventory start` |
 | Anche il rollback automatico fallito | Il messaggio indica il passo | Rilanciare `scripts/lan-rollback.sh`, poi `scripts/lan-rollback.sh --restore-backup`; se non basta, `git checkout --detach <tag precedente>`, `LAN_IMAGE_TAG` in `lan.conf` e `scripts/lan-restore.sh <backup dell'update> --replace-live` (il nome è in `release.previous` e in `releases.log`) |
 
 ### 9.6 Prova automatica (drill)
