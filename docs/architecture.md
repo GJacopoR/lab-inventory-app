@@ -40,7 +40,7 @@ src/
 - `AuthenticatedShell` wraps all protected routes
 - Mobile: header + collapsible nav + content
 - Desktop: sidebar (64) + main content (flex-1)
-- Includes `OfflineIndicator` and `UpdatePrompt`
+- Includes `OfflineIndicator` (in the page flow, below the mobile header: it only says that nothing can be saved, there is no offline queue) and `UpdatePrompt`
 
 ## Label/Recipe/Flow
 
@@ -145,7 +145,7 @@ The legacy tables keep the pre-backend local data for the migration page and the
 - Validation checks `version === '1.0'`, `exportedAt`, and all 10 entity arrays; the `users` array of pre-v2 backups is accepted and ignored
 - Legacy tables `lots` and `movements` are **not** included in backup
 - Restore runs in transaction: clears then bulk-adds all tables
-- Settings page provides export/import UI with confirmation dialog
+- Settings page provides export/import UI with confirmation dialog, for the legacy data of that browser only (row counts shown); the server backup is `./inventory backup` (`docs/data-safety.md`, D56)
 
 ## API client and base URL (audit D02, PR-3)
 
