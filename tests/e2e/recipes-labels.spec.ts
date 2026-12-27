@@ -191,6 +191,49 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(preview.locator('.print-may-contain')).toHaveText('Può contenere: Frutta a guscio');
   });
 
+  test('due dispositivi sullo stesso prodotto: nessun allergene cancellato, pagina della ricetta aggiornata (D58)', async ({ page }) => {
+    const stamp = Date.now().toString();
+    const t = await token();
+    const productId = await createProduct(t, `E2E-REC Farina due ${stamp}`, { allergens: ['cereals_containing_gluten'] });
+    const productUrl = `/api/v1/products/${productId}`;
+    const res = await api('/api/v1/recipes', {
+      method: 'POST', token: t,
+      body: { name: `E2E Ricetta due dispositivi ${stamp}`, expected_yield: 1, yield_unit: 'kg',
+        ingredients: [{ product_id: productId, quantity: 1, unit: 'kg' }] },
+    });
+    expect(res.status).toBe(201);
+
+    // Questo dispositivo apre la finestra; l'altro (API) aggiunge la soia e conferma.
+    await goTo(page, `/recipes/${(await res.json()).id}`);
+    const prepare = page.getByRole('button', { name: 'Prepara e stampa etichetta' });
+    await expect(prepare).toBeDisabled({ timeout: 15000 });
+    await page.locator('table').getByRole('button', { name: 'Allergeni' }).click();
+    await expect(page.getByLabel('Contiene Cereali contenenti glutine')).toBeChecked({ timeout: 15000 });
+    const both = ['cereals_containing_gluten', 'soybeans'];
+    expect((await api(productUrl, { method: 'PATCH', token: t, body: { allergens: both } })).status).toBe(200);
+    expect((await api(`${productUrl}/allergens/confirm`, {
+      method: 'POST', token: t, body: { allergens: both, may_contain: [], no_allergens: false },
+    })).status).toBe(200);
+
+    await page.getByLabel('Contiene Uova').check();
+    await page.getByRole('button', { name: 'Salva' }).click();
+    const conflict = page.getByTestId('allergens-conflict');
+    await expect(conflict).toContainText('Le tue modifiche non sono state salvate');
+    await expect(conflict).toContainText('Contiene Uova: da aggiungere');
+    await expect(page.getByLabel('Contiene Soia')).toBeChecked();
+    await expect(page.getByLabel('Contiene Uova')).not.toBeChecked();
+    await expect(page.getByTestId('allergens-state')).toContainText('Allergeni confermati il');
+    const product = await (await api(productUrl, { token: t })).json();
+    expect(product.allergens).toEqual(both);
+    expect(product.allergens_verified_at).not.toBeNull();
+
+    // Chiusa senza salvare: la ricetta mostra la conferma dell'altro dispositivo e si sblocca.
+    await page.locator('form').getByRole('button', { name: 'Chiudi' }).click();
+    await expect(page.getByTestId('allergens-to-verify')).toHaveCount(0);
+    await expect(page.locator('table')).toContainText('Soia');
+    await expect(prepare).toBeEnabled();
+  });
+
   test('(d) finestra Allergeni: caricamento fallito, nessun salvataggio possibile, "Riprova" recupera', async ({ page }) => {
     const stamp = Date.now().toString();
     const t = await token();
