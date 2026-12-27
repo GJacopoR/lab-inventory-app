@@ -116,7 +116,7 @@ describe('DocumentReviewPanel: un solo elenco di righe (D46)', () => {
     fireEvent.change(field(lines()[1], 'Lotto'), { target: { value: 'LV1' } });
     // Unità non letta: va scelta, non diventa "pz" da sola.
     expect(screen.getByTestId('review-incomplete').textContent).toContain('Righe da completare: 1, 2.');
-    fireEvent.change(within(lines()[1]).getByRole('combobox'), { target: { value: 'kg' } });
+    fireEvent.change(within(lines()[1]).getByLabelText('Unità'), { target: { value: 'kg' } });
     fireEvent.click(screen.getByRole('button', { name: 'Togli dal carico la riga 1' }));
     confirm();
     await screen.findByText('Documento collegato e lotti creati.');
