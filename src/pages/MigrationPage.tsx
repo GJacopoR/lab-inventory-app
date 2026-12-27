@@ -224,6 +224,8 @@ function RecipeImportSection() {
           </div>
           <ImportList title="Ingredienti non abbinati (riga non importata)"
             items={report.ingredientsUnmatched.map((u) => `${u.recipe}: «${u.productName}» – ${u.reason}`)} />
+          <ImportList title="Ricette importate senza ingredienti: non si possono preparare finché non li aggiungi"
+            items={report.recipesWithoutIngredients} />
           <ImportList title="Ricette rinominate (nome già usato)"
             items={report.recipesRenamed.map((r) => `«${r.from}» → «${r.to}»`)} />
           <ImportList title="Codici lotto rinominati (già presenti nel backend)"

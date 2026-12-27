@@ -173,6 +173,7 @@ describe('Dettaglio ricetta', () => {
     expect(screen.getAllByText(/Cereali contenenti glutine \(può contenere: Soia\)/).length).toBeGreaterThan(0);
     expect(screen.getAllByText('Nessun allergene').length).toBeGreaterThan(0);
     expect(screen.queryByTestId('allergens-to-verify')).toBeNull();
+    expect(screen.queryByTestId('recipe-without-ingredients')).toBeNull();
     expect(screen.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeEnabled();
   });
 
@@ -197,6 +198,18 @@ describe('Dettaglio ricetta', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confermo gli allergeni' }));
     await waitFor(() => expect(screen.queryByTestId('allergens-to-verify')).toBeNull());
     expect(screen.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeEnabled();
+  });
+
+  it('D60: ricetta senza ingredienti → preparazione disabilitata, con il motivo accanto', async () => {
+    vi.mocked(repo.getRecipeBackend).mockResolvedValue({
+      id: 7, name: 'Ricetta vuota', expectedYield: 5, yieldUnit: 'kg', ingredientCount: 0, preparationCount: 0, ingredients: [],
+    });
+    renderDetail();
+    expect(await screen.findByTestId('recipe-without-ingredients')).toHaveTextContent('Questa ricetta non ha ingredienti');
+    const prepare = screen.getByRole('button', { name: 'Prepara e stampa etichetta' });
+    expect(prepare).toBeDisabled();
+    expect(prepare).toHaveAccessibleDescription(/non ha ingredienti/);
+    expect(screen.queryByTestId('allergens-to-verify')).toBeNull();
   });
 
   it('D49: rifiuto del server (pagina vecchia) → prodotti indicati con il collegamento, nessuna navigazione', async () => {

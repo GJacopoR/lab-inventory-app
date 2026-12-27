@@ -247,7 +247,19 @@ const RecipeDetail: React.FC = () => {
               </ul>
             </div>
           )}
-          <Button variant="primary" className="px-6 py-3 text-base" onClick={() => setShowPrepModal(true)} disabled={toVerify.length > 0}>
+          {ingredients.length === 0 && (
+            <p id="recipe-without-ingredients" data-testid="recipe-without-ingredients" className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200">
+              Questa ricetta non ha ingredienti: l'etichetta uscirebbe senza elenco e senza allergeni. Aggiungi gli
+              ingredienti alla ricetta, o creane una nuova, prima di prepararla.
+            </p>
+          )}
+          <Button
+            variant="primary"
+            className="px-6 py-3 text-base"
+            onClick={() => setShowPrepModal(true)}
+            disabled={toVerify.length > 0 || ingredients.length === 0}
+            aria-describedby={ingredients.length === 0 ? 'recipe-without-ingredients' : undefined}
+          >
             Prepara e stampa etichetta
           </Button>
           {error && <p className="text-red-600 dark:text-red-400 mt-2">{error}</p>}
