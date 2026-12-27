@@ -143,7 +143,8 @@ on_exit() {
       if [ -n "${NAME:-}" ] && [ -d "$BACKUP_DIR/$NAME" ]; then
         echo "Il backup locale $NAME è completo e verificato: è fallito un passo successivo (retention o copia fuori sede)."
       fi
-      echo "I backup precedenti non sono stati toccati. Dettagli: journalctl -u $PROJECT-backup.service"
+      if [ "$(lb_os)" = Darwin ]; then DETAILS="./inventory backup-schedule status"; else DETAILS="journalctl -u $PROJECT-backup.service"; fi
+      echo "I backup precedenti non sono stati toccati. Dettagli: $DETAILS"
       echo "oppure rilancia a mano: scripts/lan-backup.sh --state-dir $STATE_DIR"
     } > "$BACKUP_DIR/BACKUP_FAILED" 2>/dev/null || true
     lb_err "backup fallito al passo '$STEP'."

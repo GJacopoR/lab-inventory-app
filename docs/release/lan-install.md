@@ -29,6 +29,7 @@ duplica la logica: richiama gli script descritti nelle sezioni seguenti.
 |---|---|---|
 | `start [--timeout S]` | `lan-compose.sh up -d --wait` | Controlla Docker attivo, `lan.conf`, segreti e certificati presenti, porte libere (o già del container `web`), umask e permessi (solo avviso); avvia `db`, `migrate`, `backend`, `web`, poi `ocr`; aspetta `/ready` attraverso nginx (default 180 s). Idempotente: con lo stack già avviato non ricrea nulla |
 | `stop` | `lan-compose.sh stop` | I container fermati a mano non ripartono al riavvio del computer finché non si esegue `start` |
+| `backup-schedule` | `lan-backup-macos.sh` | Solo macOS: backup pianificato e avviso (§8.4). Senza argomenti mostra il piano |
 | `status` | `lan-status.sh` | Esito 1 se c'è un problema (§9.4) |
 | `logs [servizio] [-n N] [-f]` | `lan-compose.sh logs` | Default: tutti i servizi, 100 righe |
 | `backup`, `restore`, `update <tag>` | `lan-backup.sh`, `lan-restore.sh`, `lan-update.sh` | Stesse opzioni degli script |
@@ -297,7 +298,8 @@ opzioni di `lan-backup.sh --help`).
 | `LAN_BACKUP_COPY_DIR` | vuota (nessuna copia) | Copia fuori sede: cartella **già montata** con il marcatore `.lan-backups` (§8.3) |
 | `LAN_BACKUP_KEEP_DAILY` | `14` | Backup giornalieri conservati (minimo 1) |
 | `LAN_BACKUP_KEEP_WEEKLY` | `8` | Backup settimanali conservati |
-| `LAN_BACKUP_SCHEDULE` | `02:00` | Orario del timer, formato `OnCalendar` di systemd (es. `02:00`, `Mon..Sat 23:30`) |
+| `LAN_BACKUP_SCHEDULE` | `02:00` | Orario del timer, formato `OnCalendar` di systemd (es. `02:00`, `Mon..Sat 23:30`). Su macOS solo `HH:MM`, un backup al giorno |
+| `LAN_BACKUP_ALERT_HOURS` | `36` | Ore senza un backup riuscito dopo le quali `status`, `doctor` e l'agente macOS avvisano |
 
 **Retention** (dopo ogni backup, nella cartella locale e nella copia): si tiene il backup più
 recente in assoluto, il più recente di ciascuno degli ultimi 14 giorni che hanno un backup e il
@@ -323,6 +325,11 @@ monta nulla da solo. Per collegarla:
    L'utente del backup (`--backup-user`) deve poterci scrivere.
 3. Impostare `LAN_BACKUP_COPY_DIR=/mnt/<nome-scelto>/<cartella>` in `lan.conf`.
 4. Provare: `scripts/lan-backup.sh` e poi `scripts/lan-backup.sh --list` (mostra entrambe le cartelle).
+
+**Su macOS** un disco USB si monta da solo in `/Volumes/<nome-disco>`: si parte dal passo 2, con
+`/Volumes/<nome-disco>/<cartella>` al posto di `/mnt/...`. macOS protegge i dischi esterni: al primo
+backup può chiedere il permesso di accesso (§8.4). Se il disco è scollegato la copia fallisce, il
+backup locale resta valido e l'agente continua ad avvisare.
 
 Il marcatore serve a riconoscere una destinazione non montata: in quel caso la cartella sotto il
 punto di montaggio è vuota, il marcatore manca e la copia **fallisce** (esito non zero e avviso)
@@ -355,7 +362,53 @@ cat <cartella dei backup>/LAST_SUCCESS                    # nome dell'ultimo bac
 Per ricevere l'avviso per email o su un sistema di monitoraggio si collega quel canale al
 journal (es. inoltro syslog) oppure si sostituisce `ExecStart` di
 `<progetto>-backup-failure.service` con il proprio comando, senza toccare gli script.
-Senza systemd (es. un NAS con Docker) si pianifica con cron, con la stessa frequenza:
+#### macOS (launchd)
+
+Su macOS non c'è systemd e l'installer **non** pianifica nulla da solo: l'agente si attiva a parte.
+
+| Comando | Effetto |
+|---|---|
+| `./inventory backup-schedule` | Solo il **piano**: controlli, percorsi e contenuto del file. Non scrive nulla |
+| `./inventory backup-schedule install` | Scrive `~/Library/LaunchAgents/lab-inventory.<progetto>.backup.plist` e lo attiva. Senza `sudo` |
+| `./inventory backup-schedule status` | Stato dell'agente, ultimo backup, ultime righe del log |
+| `./inventory backup-schedule remove` | Disattiva e cancella l'agente. I backup restano |
+
+L'agente esegue `scripts/lan-backup-watch.sh` ogni ora e all'accesso dell'utente:
+
+1. se manca il backup previsto dalle `LAN_BACKUP_SCHEDULE`, lo fa. Se a quell'ora il Mac era in stop
+   o spento, il backup parte alla prima occasione. Aspetta Docker fino a 5 minuti;
+2. se il backup fallisce mostra una **notifica** e riprova dopo un'ora;
+3. se da più di `LAN_BACKUP_ALERT_HOURS` ore non c'è un backup riuscito mostra una **finestra** con il
+   motivo, che resta fino a "Ho capito" o per un'ora. Al massimo un avviso ogni 12 ore;
+4. se fallisce solo la copia esterna, il backup locale vale e l'avviso si ripete ogni 12 ore.
+
+Lo stesso controllo è in `./inventory status` e `./inventory doctor`: backup troppo vecchio o non
+pianificato = problema, esito 1. Il log è `<stato>/backup-macos.txt` (al massimo 256 KB circa).
+
+**Piano di installazione su un Mac**
+
+1. `./inventory backup` e `./inventory restore latest --check`: un backup buono prima di cambiare qualcosa.
+2. `./inventory backup-schedule`: leggere il piano, in particolare "Controlli".
+3. `./inventory backup-schedule install`. Se il backup del giorno manca parte subito. macOS può
+   mostrare "Elementi in background aggiunti": è l'agente.
+4. Dopo qualche minuto `./inventory backup-schedule status`: agente attivo, ultimo esito 0, backup recente.
+5. Il giorno dopo `./inventory status`: nessun problema nella sezione Backup.
+6. Prova dell'avviso, facoltativa: con Docker Desktop chiuso e l'ultimo backup vecchio di oltre un
+   giorno deve comparire la notifica entro un'ora.
+
+**Impostazioni del Mac da controllare a mano** (gli script non le toccano)
+
+- Docker Desktop avviato all'accesso (Settings > General): `./inventory doctor` lo controlla.
+- L'utente deve essere collegato: l'agente e Docker Desktop funzionano solo nella sua sessione. Dopo un
+  riavvio con FileVault attivo serve la password, e fino ad allora non parte nulla.
+- In stop non gira nulla: il backup si recupera al risveglio. Per un server è meglio evitare lo stop.
+- Se backup o stato stanno in Scrivania, Documenti, Download o su un disco esterno, macOS chiede un
+  permesso. Se è stato negato: Impostazioni di Sistema > Privacy e sicurezza > File e cartelle.
+
+**Limiti**: gli avvisi si vedono solo sullo schermo di quel Mac. Se l'agente viene tolto, o si torna a una
+versione senza `scripts/lan-backup-watch.sh`, nessuno avvisa: restano `./inventory status` e `doctor`.
+
+Senza systemd né launchd (es. un NAS con Docker) si pianifica con cron, con la stessa frequenza:
 `0 2 * * * /percorso/repo/scripts/lan-backup.sh --state-dir /percorso/stato >> /percorso/backup.txt 2>&1`
 (qui l'avviso è solo `BACKUP_FAILED` e l'esito di cron).
 
@@ -518,7 +571,7 @@ ed esito), avviso `BACKUP_FAILED`, ultima prova
 di restore, copia fuori sede montata, spazio libero, timer di backup e scadenza del certificato.
 Esce con 1 se c'è un problema (servizio non sano, `/ready` diverso da 200, ultimo backup fallito
 o più vecchio di 36 ore, certificato in scadenza entro 14 giorni; soglie in
-`LAN_STATUS_BACKUP_MAX_AGE_H` e `LAN_STATUS_CERT_MIN_DAYS`), quindi si può usare anche in un
+`LAN_STATUS_BACKUP_MAX_AGE_H`, che prevale su `LAN_BACKUP_ALERT_HOURS`, e `LAN_STATUS_CERT_MIN_DAYS`), quindi si può usare anche in un
 controllo periodico (cron o monitoraggio).
 
 ### 9.5 Se qualcosa va storto

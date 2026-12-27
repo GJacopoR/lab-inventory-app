@@ -1,5 +1,5 @@
 # Funzioni comuni di backup e restore del rilascio in LAN (PR-10c, docs/release/lan-install.md §8).
-# Si include con "source" da scripts/lan-backup.sh, scripts/lan-restore.sh e scripts/lan-install.sh;
+# Si include con "source" dagli script di backup, restore, stato, installazione e da ./inventory;
 # i test stanno in scripts/lib/lanBackup.test.mjs (npm run test:scripts).
 #
 # Compatibile con bash 3.2 (macOS) e bash 5 (Linux). Nessuna funzione stampa segreti.
@@ -338,5 +338,99 @@ Description=Avviso: backup di Lab Inventory ($project) FALLITO
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/env logger -p daemon.err -t $project-backup "BACKUP FALLITO per $project: dettagli con journalctl -u $project-backup.service e in $bdir/BACKUP_FAILED. L'ultimo backup valido resta in $bdir."
+EOF
+}
+
+# --- Età dei backup e pianificazione su macOS (audit D48) ---------------------------------------
+lb_os() { echo "${LAN_OS:-$(uname -s)}"; }
+
+# date di un istante (secondi Unix) in ora locale: GNU, poi BSD.
+lb_date() { date -d "@$1" "$2" 2>/dev/null || date -r "$1" "$2"; }
+
+# Istante (secondi Unix) del nome di un backup, che è in UTC. Solo aritmetica: uguale su ogni sistema.
+lb_backup_epoch() {
+  lb_is_backup_name "$1" || { echo 0; return 1; }
+  echo "$1" | awk '{
+    y = substr($0, 8, 4) + 0; m = substr($0, 12, 2) + 0; d = substr($0, 14, 2) + 0
+    if (m <= 2) { y -= 1; m += 12 }
+    days = 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d - 1 - 719468
+    printf "%d\n", days * 86400 + substr($0, 17, 2) * 3600 + substr($0, 19, 2) * 60 + substr($0, 21, 2)
+  }'
+}
+
+# 0 se $1 è un orario giornaliero HH:MM.
+lb_is_daily_time() {
+  case "$1" in [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) return 0 ;; *) return 1 ;; esac
+}
+
+# Ultimo istante <= NOW in cui il backup era previsto. Uso: lb_last_schedule NOW HH:MM (ora locale)
+lb_last_schedule() {
+  local now="$1" h m s at
+  read -r h m s <<EOF
+$(lb_date "$now" '+%H %M %S')
+EOF
+  at=$((now - 10#$h * 3600 - 10#$m * 60 - 10#$s + 10#${2%%:*} * 3600 + 10#${2##*:} * 60))
+  [ "$at" -le "$now" ] || at=$((at - 86400))
+  echo "$at"
+}
+
+# Ore senza backup oltre le quali avvisare: LAN_BACKUP_ALERT_HOURS di lan.conf, default 36.
+lb_alert_hours() {
+  local h
+  h="$(lb_conf_get "$1" LAN_BACKUP_ALERT_HOURS)"
+  lb_is_uint "$h" && [ "$h" -ge 1 ] || h=36
+  echo "$h"
+}
+
+lb_agent_label() { echo "lab-inventory.$1.backup"; }
+lb_agent_file() { echo "${LAN_AGENTS_DIR:-$HOME/Library/LaunchAgents}/$(lb_agent_label "$1").plist"; }
+
+# active | not-loaded (file presente, agente non caricato) | missing
+lb_agent_state() {
+  if "${LAN_LAUNCHCTL:-launchctl}" print "gui/$(id -u)/$(lb_agent_label "$1")" >/dev/null 2>&1; then echo active
+  elif [ -f "$(lb_agent_file "$1")" ]; then echo not-loaded
+  else echo missing; fi
+}
+
+# Pianificazione del backup di un progetto: active | missing | not-loaded | unsupported (cron o altro).
+lb_schedule_state() {
+  if [ "$(lb_os)" = Darwin ]; then lb_agent_state "$1"
+  elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    if [ "$(systemctl is-active "$1-backup.timer" 2>/dev/null || true)" = active ]; then echo active; else echo missing; fi
+  else echo unsupported; fi
+}
+
+lb_xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+
+# Agente launchd che esegue lan-backup-watch.sh ogni ora e all'accesso.
+# Uso: lb_agent_plist LABEL ROOT STATE_DIR LOG PATH
+lb_agent_plist() {
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Generato da scripts/lan-backup-macos.sh. Backup di Lab Inventory: controllo ogni ora. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$(lb_xml "$1")</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>$(lb_xml "$2/scripts/lan-backup-watch.sh")</string>
+    <string>--state-dir</string>
+    <string>$(lb_xml "$3")</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$(lb_xml "$5")</string>
+    <key>LAN_BACKUP_LOG</key><string>$(lb_xml "$4")</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>3600</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>StandardOutPath</key><string>$(lb_xml "$4")</string>
+  <key>StandardErrorPath</key><string>$(lb_xml "$4")</string>
+</dict>
+</plist>
 EOF
 }

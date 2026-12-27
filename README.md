@@ -21,6 +21,7 @@ Sul server (Docker attivo, checkout su un tag di rilascio), un solo punto d'ingr
 ./inventory doctor                              # IP, porte, memoria Docker, umask, certificato, restart policy
 ./inventory logs backend                        # log di un servizio
 ./inventory backup                              # backup adesso
+./inventory backup-schedule                     # macOS: piano del backup pianificato (install per attivarlo)
 ./inventory update v1.2.0                       # update con backup, check-data, migrazione e rollback automatico
 ./inventory stop
 ```

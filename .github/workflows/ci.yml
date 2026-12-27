@@ -154,7 +154,8 @@ jobs:
         run: |
           for f in scripts/lan-install.sh scripts/lan-compose.sh scripts/lan-backup.sh scripts/lan-restore.sh \
             scripts/lan-backup-drill.sh scripts/lib/lan-backup-lib.sh scripts/lan-update.sh scripts/lan-rollback.sh \
-            scripts/lan-status.sh scripts/lan-update-drill.sh scripts/lib/lan-release-lib.sh; do bash -n "$f"; done
+            scripts/lan-status.sh scripts/lan-update-drill.sh scripts/lib/lan-release-lib.sh \
+            scripts/lan-backup-macos.sh scripts/lan-backup-watch.sh; do bash -n "$f"; done
           node --check scripts/lan-smoke.mjs
           python3 -m py_compile scripts/lib/lan_drill_api.py
       - name: Stato fittizio (impostazioni, valori di prova, certificato autofirmato)

@@ -10,7 +10,8 @@
 # web né OCR), poi:
 #   1. dati di esempio via API (utente, fornitore, prodotto, lotto, movimento, 2 documenti);
 #   2. fotografia "prima": righe per tabella, revisione Alembic, sha256 di ogni upload;
-#   3. lan-backup.sh e lan-backup.sh --verify;
+#   3. controllo pianificato (lan-backup-watch.sh) con l'ambiente minimo di launchd: fa il primo
+#      backup e alla seconda esecuzione non fa nulla; poi lan-backup.sh e lan-backup.sh --verify;
 #   4. lan-restore.sh --check (prova non distruttiva) e rifiuti attesi (DB in uso, percorso esterno);
 #   5. lan-restore.sh --replace-live con il DB presente (backup di sicurezza preventivo);
 #   6. distruzione del DB e degli upload, poi lan-restore.sh --replace-live;
@@ -37,7 +38,7 @@ IMAGE_TAG="local"
 KEEP=0
 SCALE=0
 
-usage() { sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 fail() { lb_err "$*"; exit 1; }
 need_value() { [ -n "${2:-}" ] || fail "$1 richiede un valore."; }
 
@@ -151,7 +152,19 @@ snapshot before
 declare_result "Tabelle / righe prima" "$(grep -c . "$WORK/before.counts") / $(awk '{s+=$2} END {print s}' "$WORK/before.counts")"
 declare_result "Upload prima" "$(grep -c . "$WORK/before.uploads") file"
 
-# --- 3. Backup e verifica -----------------------------------------------------------------------
+# --- 3. Controllo pianificato, backup e verifica ------------------------------------------------
+# Come lo lancia launchd: nessuna variabile della shell, solo HOME e un PATH ridotto.
+watch() {
+  env -i HOME="$HOME" PATH="$(dirname "$(command -v docker)"):/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    LAN_OSASCRIPT=/nonexistent /bin/bash "$ROOT/scripts/lan-backup-watch.sh" --state-dir "$STATE"
+}
+T0="$(now)"
+watch || fail "il controllo pianificato non ha fatto il backup mancante."
+[ "$(lb_list_valid "$STATE/backups" | wc -l | tr -d ' ')" = 1 ] || fail "atteso un backup dal controllo pianificato."
+[ -z "$(watch)" ] || fail "il controllo pianificato ha rifatto un backup già presente."
+[ "$(lb_list_valid "$STATE/backups" | wc -l | tr -d ' ')" = 1 ] || fail "backup in più dal controllo pianificato."
+declare_result "Controllo pianificato (ambiente di launchd)" "backup fatto una volta, $(( $(now) - T0 )) s"
+
 T0="$(now)"
 "$ROOT/scripts/lan-backup.sh" --state-dir "$STATE"
 declare_result "Backup (lan-backup.sh)" "$(( $(now) - T0 )) s"

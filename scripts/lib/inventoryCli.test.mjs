@@ -72,6 +72,14 @@ function cert(dir, { san = 'IP:127.0.0.1', days = 90 } = {}) {
     '-addext', `subjectAltName=${san}`, '-keyout', path.join(dir, 'privkey.pem'), '-out', path.join(dir, 'fullchain.pem')], { stdio: 'ignore' });
 }
 
+/** Backup completo finto di `hours` ore fa (l'unico della cartella). */
+function addBackup(state, hours) {
+  const name = `backup-${new Date(Date.now() - hours * 3600e3).toISOString().replace(/[-:]|\.\d+/g, '')}`;
+  fs.rmSync(path.join(state, 'backups'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(state, 'backups', name), { recursive: true });
+  for (const f of ['MANIFEST', 'SHA256SUMS', 'db.dump', 'uploads.tar.gz']) fs.writeFileSync(path.join(state, 'backups', name, f), 'x');
+}
+
 async function sandbox({ install = true, serverName = '127.0.0.1', certOpts } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'inventory-cli-test-')));
   const repo = path.join(dir, 'repo');
@@ -79,7 +87,7 @@ async function sandbox({ install = true, serverName = '127.0.0.1', certOpts } = 
   fs.copyFileSync(path.join(ROOT, 'inventory'), path.join(repo, 'inventory'));
   fs.chmodSync(path.join(repo, 'inventory'), 0o755);
   fs.copyFileSync(path.join(ROOT, 'scripts/lib/lan-backup-lib.sh'), path.join(repo, 'scripts/lib/lan-backup-lib.sh'));
-  for (const s of ['lan-compose.sh', 'lan-install.sh', 'lan-status.sh', 'lan-backup.sh', 'lan-restore.sh', 'lan-update.sh']) {
+  for (const s of ['lan-compose.sh', 'lan-install.sh', 'lan-status.sh', 'lan-backup.sh', 'lan-restore.sh', 'lan-update.sh', 'lan-backup-macos.sh']) {
     writeExec(path.join(repo, 'scripts', s), STUB(s));
   }
   fs.writeFileSync(path.join(repo, 'scripts/lan-restore.sh'), fs.readFileSync(path.join(repo, 'scripts/lan-restore.sh'), 'utf8')
@@ -87,6 +95,8 @@ async function sandbox({ install = true, serverName = '127.0.0.1', certOpts } = 
   writeExec(path.join(repo, 'scripts/lan-smoke.mjs'), 'console.log("smoke " + process.argv.slice(2).join(" "));\n');
   writeExec(path.join(dir, 'bin/docker'), FAKE_DOCKER);
   writeExec(path.join(dir, 'bin/curl'), FAKE_CURL);
+  // Pianificazione su macOS simulata, uguale anche in CI su Linux.
+  writeExec(path.join(dir, 'bin/launchctl'), '#!/usr/bin/env bash\n[ "${FAKE_NO_SCHEDULE:-0}" = 1 ] && exit 113; exit 0\n');
   const https = await freePort();
   const http = await freePort();
   const state = path.join(dir, 'state');
@@ -109,6 +119,7 @@ async function sandbox({ install = true, serverName = '127.0.0.1', certOpts } = 
       `LAN_BACKUP_DIR=${path.join(state, 'backups')}`,
       '',
     ].join('\n'));
+    addBackup(state, 1);
     fs.writeFileSync(path.join(state, 'release.current'), 'tag=v9.9.9\ncommit=0123456789abcdef\n');
   }
   const settings = path.join(dir, 'docker-settings.json');
@@ -127,6 +138,9 @@ async function sandbox({ install = true, serverName = '127.0.0.1', certOpts } = 
         FAKE_HTTPS_PORT: String(https),
         FAKE_HTTP_PORT: String(http),
         INVENTORY_DOCKER_SETTINGS: settings,
+        LAN_OS: 'Darwin',
+        LAN_AGENTS_DIR: path.join(dir, 'agents'),
+        LAN_LAUNCHCTL: path.join(dir, 'bin/launchctl'),
         ...env,
       },
     });
@@ -289,7 +303,7 @@ test('doctor: installazione in ordine → esito 0 con ogni sezione', async () =>
   const sb = await sandbox();
   const r = sb.run(['doctor'], { FAKE_CONTAINERS: '1' });
   assert.equal(r.code, 0, r.out);
-  for (const s of ['Docker', 'Container e riavvio automatico', 'Rete e indirizzo', 'Porte', 'Umask e permessi', 'Spazio disco', 'Certificato']) {
+  for (const s of ['Docker', 'Container e riavvio automatico', 'Rete e indirizzo', 'Porte', 'Umask e permessi', 'Spazio disco', 'Backup', 'Certificato']) {
     assert.ok(r.out.includes(`\n${s}\n`), s);
   }
   assert.match(r.out, /OK\s+backend\s+restart unless-stopped/);
@@ -327,6 +341,29 @@ test('doctor: restart policy, memoria, umask, permessi, porta e certificato sbag
   } finally {
     srv.close();
   }
+});
+
+test('doctor: backup vecchio e non pianificato → problemi con i comandi; copia esterna assente → avviso', async () => {
+  const sb = await sandbox();
+  const ok = sb.run(['doctor'], { FAKE_CONTAINERS: '1' });
+  assert.match(ok.out, /OK\s+ultimo backup\s+1 ore fa/);
+  assert.match(ok.out, /OK\s+pianificazione\s+attiva/);
+  assert.match(ok.out, /ATTENZIONE copia esterna/);
+  addBackup(sb.state, 279);
+  const r = sb.run(['doctor'], { FAKE_CONTAINERS: '1', FAKE_NO_SCHEDULE: '1' });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /PROBLEMA\s+ultimo backup\s+279 ore fa \(oltre 36\)/);
+  assert.match(r.out, /PROBLEMA\s+pianificazione\s+nessun backup automatico attivo/);
+  assert.match(r.out, /backup-schedule plan, poi \.\/inventory backup-schedule install/);
+});
+
+test('backup-schedule: senza argomenti solo il piano; comando sconosciuto → exit 2', async () => {
+  const sb = await sandbox();
+  sb.run(['backup-schedule']);
+  sb.run(['backup-schedule', 'status']);
+  assert.deepEqual(sb.calls().filter((c) => c.startsWith('lan-backup-macos')).map((c) => c.split(' | ')[0]), [
+    `lan-backup-macos.sh --state-dir ${sb.state} plan`, `lan-backup-macos.sh --state-dir ${sb.state} status`]);
+  assert.equal(sb.run(['backup-schedule', 'cancella']).code, 2);
 });
 
 test('doctor: IP del server non assegnato a questo computer → problema con cosa aggiornare', async () => {
