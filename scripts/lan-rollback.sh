@@ -236,10 +236,11 @@ if [ "$RESTORE_BACKUP" = "1" ]; then
   # --- Restore del backup dell'update -------------------------------------------------------------
   METHOD="restore del backup $PREV_BACKUP"
   STEP="restore del backup dell'update"
-  step "Fermo di$RESTART, restore di $PREV_BACKUP (lan-restore.sh --replace-live) e switch a $PREV_TAG"
-  # Con i servizi già fermi lan-restore.sh non li riavvia: ripartono dopo lo switch.
+  step "Fermo di $SERVICES, restore di $PREV_BACKUP (lan-restore.sh --replace-live) e switch a $PREV_TAG"
+  # Fermi tutti, anche se non risultano attivi: un backend che continua a riavviarsi a tratti non lo
+  # sembra. Con i servizi fermi lan-restore.sh non li riavvia: ripartono dopo lo switch.
   # shellcheck disable=SC2086
-  { [ -z "$RESTART" ] || compose stop $RESTART; } \
+  compose stop $SERVICES \
     && "$ROOT/scripts/lan-restore.sh" --state-dir "$STATE_DIR" "$RESTORE_FROM" --replace-live \
     || restore_failed
   STEP="switch a $PREV_TAG"
@@ -256,15 +257,18 @@ else
   step "Backup di sicurezza prima del downgrade"
   "$ROOT/scripts/lan-backup.sh" --state-dir "$STATE_DIR" --no-retention --no-copy
   STEP="alembic downgrade"
-  step "Fermo di$RESTART e alembic downgrade $CUR_REV -> $PREV_REV (immagine $CUR_TAG)"
+  step "Fermo di $SERVICES e alembic downgrade $CUR_REV -> $PREV_REV (immagine $CUR_TAG)"
   # shellcheck disable=SC2086
-  [ -z "$RESTART" ] || compose stop $RESTART
+  compose stop $SERVICES
   if ! compose run --rm --no-deps -T migrate alembic downgrade "$PREV_REV"; then
     lb_err "downgrade fallito: lo schema resta alla revisione $CUR_REV (transazione annullata)."
     if [ -n "$RESTART" ]; then
       # shellcheck disable=SC2086
       compose up -d --wait --wait-timeout "$WAIT_TIMEOUT" $RESTART || true
       lb_log "Versione $CUR_TAG di nuovo in esercizio. Alternativa: scripts/lan-rollback.sh --restore-backup"
+    else
+      lb_err "i servizi sono fermi. Per avviare di nuovo $CUR_TAG (alternativa: scripts/lan-rollback.sh --restore-backup):"
+      show_cmd "$CMD_COMPOSE up -d --wait db migrate $SERVICES"
     fi
     fail "alembic downgrade non riuscito."
   fi

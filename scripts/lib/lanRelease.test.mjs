@@ -30,7 +30,7 @@ args="$*"
 last="\${@: -1}"
 conf_tag() { sed -n 's/^LAN_IMAGE_TAG=//p' "$FAKE_CONF" | tail -n 1; }
 case "$args" in
-  *"ps --status running -q"*) [ -f "$S/stopped-$last" ] || { [ "$last" = web ] && [ "\${FAKE_WEB:-0}" != 1 ]; } || echo "id-$last" ;;
+  *"ps --status running -q"*) if [ "$last" = backend ] && [ -f "$S/flap" ]; then rm -f "$S/flap"; exit 0; fi; [ -f "$S/stopped-$last" ] || { [ "$last" = web ] && [ "\${FAKE_WEB:-0}" != 1 ]; } || echo "id-$last" ;;
   *"ps -a -q"*) case "$last" in web) [ "\${FAKE_WEB:-0}" = 1 ] && echo id-web ;; ocr) ;; *) echo "id-$last" ;; esac ;;
   *"ps -q backend"*) echo id-backend ;;
   *"image inspect"*) [ "\${FAKE_NO_IMAGES:-0}" = 1 ] && exit 1 ;;
@@ -431,6 +431,31 @@ test('rollback --restore-backup: restore fallito a DB già sostituito → serviz
     assertStillV2(two.sb);
     assert.ok(!fs.existsSync(path.join(two.sb.fake, 'stopped-backend')));
   }
+});
+
+test('rollback: backend che si riavvia a tratti → fermato lo stesso, riparte solo la versione precedente', () => {
+  // "flap": al primo controllo il backend non risulta attivo, subito dopo sì.
+  const flapping = () => {
+    const sb = updated();
+    fs.writeFileSync(path.join(sb.fake, 'flap'), '');
+    return sb;
+  };
+  for (const [args, env, step] of [[['--restore-backup'], V1, 'pg_dump -Fc'], [[], {}, 'alembic downgrade']]) {
+    const sb = flapping();
+    const res = sb.run('lan-rollback.sh', args, env);
+    assert.equal(res.code, 0, res.out);
+    assertOrder(sb.dockerLog(), ['stop backend', step, 'up -d --wait']);
+    assert.equal(sb.dockerLog().match(/ up -d/g).length, 1, 'un solo avvio, dopo lo switch');
+    assert.equal(sb.confTag(), 'v1');
+    assert.equal(sb.rev(), '012_db_constraints');
+  }
+  const failed = flapping();
+  const res = failed.run('lan-rollback.sh', [], { FAKE_FAIL: 'downgrade' });
+  assert.notEqual(res.code, 0);
+  assert.match(res.out, /i servizi sono fermi/);
+  assert.equal(failed.shell(failed.printed(res.out)).code, 0);
+  assert.ok(!fs.existsSync(path.join(failed.fake, 'stopped-backend')));
+  assertStillV2(failed);
 });
 
 test('rollback --restore-backup: PostgreSQL non risponde dopo l’errore → nessun comando che cancella dati', () => {
