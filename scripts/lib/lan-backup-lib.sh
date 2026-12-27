@@ -168,10 +168,11 @@ lb_retention_select() {
 }
 
 # Applica la retention a una cartella di backup. Cancella solo sottocartelle complete con nome
-# conforme, figlie dirette della cartella (marcatore obbligatorio), mai il backup più recente.
-# Uso: lb_apply_retention DIR KEEP_DAILY KEEP_WEEKLY
+# conforme, figlie dirette della cartella (marcatore obbligatorio), mai il backup più recente né
+# PROTETTO: il backup dell'ultimo update, che serve a lan-rollback.sh --restore-backup (audit D35).
+# Uso: lb_apply_retention DIR KEEP_DAILY KEEP_WEEKLY [PROTETTO]
 lb_apply_retention() {
-  local dir kd="$2" kw="$3" name target deleted=0
+  local dir kd="$2" kw="$3" protected="${4:-}" name target deleted=0
   lb_is_uint "$kd" && [ "$kd" -ge 1 ] || { lb_err "giornalieri da tenere non validi: '$kd' (minimo 1)."; return 1; }
   lb_is_uint "$kw" || { lb_err "settimanali da tenere non validi: '$kw'."; return 1; }
   dir="$(lb_abs_dir "$1")" || { lb_err "cartella dei backup inesistente: $1"; return 1; }
@@ -179,6 +180,10 @@ lb_apply_retention() {
   lb_require_marker "$dir" || return 1
   for name in $(lb_list_valid "$dir" | lb_retention_select "$kd" "$kw"); do
     lb_is_backup_name "$name" || { lb_err "nome inatteso nella retention: $name"; return 1; }
+    if [ "$name" = "$protected" ]; then
+      lb_log "Retention: conservato $name (backup dell'ultimo update, serve al rollback)."
+      continue
+    fi
     target="$dir/$name"
     [ -d "$target" ] && [ ! -L "$target" ] || continue
     [ "$(cd -P "$target/.." && pwd -P)" = "$dir" ] || { lb_err "percorso inatteso: $target"; return 1; }

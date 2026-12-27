@@ -224,9 +224,12 @@ TMP=""
 ELAPSED=$(( $(date +%s) - START_TS ))
 lb_log "Backup completato: $BACKUP_DIR/$NAME ($(du -sk "$BACKUP_DIR/$NAME" | awk '{print $1}') KiB, $ELAPSED s)."
 
+# Backup dell'ultimo update: la retention non lo cancella finché un nuovo update non riscrive
+# release.previous o un rollback riuscito non lo rimuove.
+UPDATE_BACKUP="$(lb_conf_get "$STATE_DIR/release.previous" backup)"
 if [ "$RETENTION" = "1" ]; then
   STEP="retention"
-  lb_apply_retention "$BACKUP_DIR" "$KEEP_DAILY" "$KEEP_WEEKLY"
+  lb_apply_retention "$BACKUP_DIR" "$KEEP_DAILY" "$KEEP_WEEKLY" "$UPDATE_BACKUP"
 fi
 
 if [ "$COPY" = "1" ] && [ -n "$COPY_DIR" ]; then
@@ -240,7 +243,7 @@ if [ "$COPY" = "1" ] && [ -n "$COPY_DIR" ]; then
   mv -- "$COPY_DIR/.tmp-$NAME" "$COPY_DIR/$NAME"
   lb_log "Copia fuori sede verificata: $COPY_DIR/$NAME"
   if [ "$RETENTION" = "1" ]; then
-    lb_apply_retention "$COPY_DIR" "$KEEP_DAILY" "$KEEP_WEEKLY"
+    lb_apply_retention "$COPY_DIR" "$KEEP_DAILY" "$KEEP_WEEKLY" "$UPDATE_BACKUP"
   fi
   rm -f -- "$COPY_DIR/BACKUP_FAILED"
 elif [ -z "$COPY_DIR" ]; then
