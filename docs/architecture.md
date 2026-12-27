@@ -68,7 +68,9 @@ list needs the explicit choice "Non contiene nessuno dei 14 allergeni". Any chan
 traces resets it. "Salva" sends only the changed fields and, with the lists, the ones loaded when the
 window was opened (`seen_allergens`, `seen_may_contain`): if another device changed them meanwhile the
 server answers 409 `allergens_changed` and writes nothing, and the window shows the server list and the
-changes to redo (D58). Clients that do not send the `seen_*` fields are not checked. Closing the window
+changes to redo (D58). The confirmation stays disabled until each of them is redone or given up with "Non
+servono più", and the window cannot be closed or edited while a request is running, so a refusal is always
+seen. Clients that do not send the `seen_*` fields are not checked. Closing the window
 reloads the recipe. `POST /recipes/{id}/preparations` answers 409 `allergens_unverified` with the products
 to verify; RecipeDetail lists them with a link to the window. New products (catalog, documents)
 start "to verify". Labels created before migration 014 can be reprinted, with a warning on screen.
