@@ -71,7 +71,7 @@ describe('Ricette', () => {
     await addPickedIngredient(1, '3');
     fireEvent.click(screen.getByRole('button', { name: 'Aggiungi' }));
     fireEvent.change(screen.getByLabelText('Prodotto ingrediente 2'), { target: { value: 'Cozze' } });
-    fireEvent.change(screen.getAllByLabelText('Value')[2], { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Quantità ingrediente 2'), { target: { value: '2' } });
     fireEvent.change(screen.getAllByDisplayValue('Unità').at(-1)!, { target: { value: 'kg' } });
     fireEvent.submit(screen.getByRole('button', { name: 'Crea' }).closest('form')!);
     const errors = await screen.findByTestId('recipe-form-errors');
@@ -128,7 +128,7 @@ async function openCreateModal(name: string) {
   fireEvent.click(await screen.findByRole('button', { name: 'Nuova ricetta' }));
   const dialog = await screen.findByText('Nome');
   fireEvent.change(dialog.parentElement!.querySelector('input')!, { target: { value: name } });
-  fireEvent.change(screen.getAllByLabelText('Value')[0], { target: { value: '5' } });
+  fireEvent.change(screen.getByLabelText('Resa prevista'), { target: { value: '5' } });
   fireEvent.change(screen.getByDisplayValue('Unità'), { target: { value: 'kg' } });
 }
 
@@ -138,7 +138,7 @@ async function addPickedIngredient(row: number, quantity: string) {
   fireEvent.change(screen.getByLabelText(`Prodotto ingrediente ${row}`), { target: { value: 'Far' } });
   fireEvent.click(await screen.findByRole('button', { name: /Farina 00/ }));
   await screen.findByTestId(`ingredient-product-${row}-selected`);
-  fireEvent.change(screen.getAllByLabelText('Value')[row], { target: { value: quantity } });
+  fireEvent.change(screen.getByLabelText(`Quantità ingrediente ${row}`), { target: { value: quantity } });
 }
 
 describe('Dettaglio ricetta', () => {
