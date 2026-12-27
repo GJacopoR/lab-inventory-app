@@ -463,4 +463,55 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
     expect(doc.has_review).toBe(true);
     expect(doc.review_version).toBe(1);
   });
+
+  test('E2E-OCR-03. correzioni e riga rimossa nel primo blocco, 500 g su un prodotto in kg: lotti giusti (D46, D47)', async ({ page }) => {
+    const runId = Date.now();
+    const existing = await (await apiFetch('/api/v1/products', {
+      method: 'POST', token, body: { name: `E2E Burro ${runId}`, default_unit: 'kg' },
+    })).json();
+    await login(page);
+    await gotoDocuments(page);
+    tempFile = makeOcrImage();
+    documentId = await uploadAndGetDocumentId(page, tempFile);
+    await runOcr(page);
+    const { rows, count } = await expectReviewWithItems(page);
+    expect(count).toBe(OCR_FIXTURE_PRODUCTS.length);
+
+    // Primo blocco ("Review documento"): corregge la riga 1 e toglie la riga 3.
+    const first = page.locator('div:has(> h2:has-text("Review documento")) tbody tr');
+    await first.nth(0).locator('input[placeholder="Quantità"]').fill('7.5');
+    await first.nth(0).locator('input[placeholder="Lotto"]').fill(`E2E-FIX-${runId}-1`);
+    await page.getByRole('button', { name: `Rimuovi ${OCR_FIXTURE_PRODUCTS[2].name}` }).locator('visible=true').click();
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).locator('input[placeholder="Quantità"]')).toHaveValue('7.5');
+
+    // Secondo blocco: riga 1 prodotto nuovo in kg, riga 2 prodotto esistente in kg con 500 g.
+    await rows.nth(0).locator('input[placeholder="Nome nuovo prodotto"]').fill(`E2E Olio ${runId}`);
+    await rows.nth(0).locator('input[placeholder="Unità (es. kg)"]').fill('kg');
+    await rows.nth(0).locator('select').selectOption('kg');
+    await rows.nth(1).getByLabel('Cerca prodotto esistente, riga 2').fill(existing.name);
+    await page.getByRole('button', { name: new RegExp(existing.name) }).first().click();
+    await rows.nth(1).locator('input[placeholder="Quantità"]').fill('500');
+    await rows.nth(1).locator('input[placeholder="Lotto"]').fill(`E2E-FIX-${runId}-2`);
+    await rows.nth(1).locator('select').selectOption('pz');
+    await expect(rows.nth(1).getByTestId('review-unit-error')).toContainText('non si può convertire');
+    const createLotsButton = page.getByRole('button', { name: 'Conferma e crea lotti' });
+    await expect(createLotsButton).toBeDisabled();
+    await rows.nth(1).locator('select').selectOption('g');
+    await expect(rows.nth(1).getByTestId('review-stock-hint')).toHaveText('500 g = 0,5 kg in magazzino');
+
+    // Senza "Salva revisione": la conferma salva da sé le modifiche, poi crea i lotti.
+    await createLotsButton.click();
+    await expect(page.locator('text=Documento collegato e lotti creati.').first()).toBeVisible({ timeout: 30000 });
+
+    const lots = await (await apiFetch(`/api/v1/lots?search=E2E-FIX-${runId}`, { token })).json();
+    expect(lots.map((l: any) => [l.lot_number, l.quantity])).toEqual([[`E2E-FIX-${runId}-1`, 7.5], [`E2E-FIX-${runId}-2`, 0.5]]);
+    expect(lots[1].product_id).toBe(existing.id);
+    const stock = await (await apiFetch(`/api/v1/movements/stock-by-document?document_id=${documentId}`, { token })).json();
+    expect(stock.find((x: any) => x.document_id === documentId).movements_count).toBe(2);
+    const review = await (await apiFetch(`/api/v1/documents/${documentId}/review`, { token })).json();
+    expect(review.items.map((i: any) => [i.quantity, i.unit, i.lotCode])).toEqual([
+      [7.5, 'kg', `E2E-FIX-${runId}-1`], [500, 'g', `E2E-FIX-${runId}-2`],
+    ]);
+  });
 });

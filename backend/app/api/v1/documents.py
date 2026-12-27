@@ -19,6 +19,7 @@ from app.config import settings
 from app.database import get_db
 from app.db_errors import LOT_UNIQUE_CONSTRAINT, SKU_UNIQUE_INDEX, violated_constraint
 from app.storage import InvalidStoragePath, document_file_path, ensure_upload_dir
+from app.units import UnitConversionError, canonical_unit, convert_quantity
 from app.models import CapabilityEnum, Document, Lot, Movement, Product, Supplier, User
 from app.schemas.document import (
     CreateLotsRequest,
@@ -561,6 +562,14 @@ async def _build_create_lots_response(
     )
 
 
+def _line_error(line_index: int, code: str, message: str) -> HTTPException:
+    """422 legato a una riga: il frontend lo mostra sulla riga `lineIndex` (da 0)."""
+    return HTTPException(
+        status_code=HTTP_422_UNPROCESSABLE,
+        detail={"code": code, "lineIndex": line_index, "message": f"Riga {line_index + 1}: {message}."},
+    )
+
+
 async def _lot_exists(db: AsyncSession, product_id: int, lot_number: str) -> bool:
     """Verifica applicativa (check-then-insert) di un lotto già esistente per (prodotto, numero)."""
     result = await db.execute(
@@ -578,8 +587,11 @@ async def _create_lot_with_movement(
     unit: str,
     expiry_date: Optional[datetime],
     document_id: int,
+    note: Optional[str] = None,
 ) -> tuple[Lot, Movement]:
     """Crea un lotto e il relativo movimento di carico (IN), in un'unica transazione.
+
+    `quantity` è già nell'unità del prodotto (`unit`), vedi app.units.
 
     Solleva LotAlreadyExists se (product_id, lot_number) esiste già: prima con il controllo
     applicativo (primo filtro), poi con il vincolo UNIQUE del DB (migrazione 012), che copre
@@ -612,7 +624,7 @@ async def _create_lot_with_movement(
         document_id=document_id,
         type="IN",
         quantity=quantity,
-        note=f"Carico da documento {document_id}",
+        note=note or f"Carico da documento {document_id}",
     )
     db.add(movement)
     await db.flush()  # ottiene movement.id
@@ -688,6 +700,11 @@ async def create_lots(
                     status_code=HTTP_422_UNPROCESSABLE,
                     detail=f"Riga {item.lineIndex}: data di scadenza non valida",
                 )
+        if item.newProduct is not None and canonical_unit(item.newProduct.unit) not in VALID_UNITS:
+            raise _line_error(
+                item.lineIndex, "invalid_unit",
+                f"unità del nuovo prodotto non valida '{item.newProduct.unit}': usa kg, g, l, ml o pz",
+            )
         lot_number = item.lotNumber or f"LOT-{document_id}-{item.lineIndex}"
         validated_items.append(
             {
@@ -738,7 +755,7 @@ async def create_lots(
             product = Product(
                 name=np.name,
                 sku=np.sku,
-                default_unit=np.unit,
+                default_unit=canonical_unit(np.unit),
                 default_supplier_id=np.default_supplier_id,
             )
             db.add(product)
@@ -759,11 +776,22 @@ async def create_lots(
 
         # Valida che il prodotto esista.
         result = await db.execute(select(Product).where(Product.id == product_id))
-        if result.scalar_one_or_none() is None:
+        product_row = result.scalar_one_or_none()
+        if product_row is None:
             raise HTTPException(
                 status_code=HTTP_422_UNPROCESSABLE,
                 detail=f"Riga {item['lineIndex']}: prodotto non esistente",
             )
+
+        # Lotto e movimento sono nell'unità del prodotto (D47): 500 g su un prodotto in kg = 0,5.
+        product_unit = product_row.default_unit
+        try:
+            quantity = convert_quantity(item["quantity"], item["unit"], product_unit)
+        except UnitConversionError as exc:
+            raise _line_error(item["lineIndex"], "unit_mismatch", str(exc)) from exc
+        note = f"Carico da documento {document_id}"
+        if canonical_unit(item["unit"]) != canonical_unit(product_unit):
+            note += f" ({item['quantity']:g} {item['unit']} nel documento)"
 
         # Valida fornitore comune se fornito.
         supplier_id = lots_in.supplierId
@@ -781,10 +809,11 @@ async def create_lots(
                 product_id,
                 supplier_id,
                 item["lotNumber"],
-                item["quantity"],
-                item["unit"],
+                quantity,
+                product_unit,
                 item["expiryDate"],
                 document_id,
+                note,
             )
         except LotAlreadyExists:
             # Rollback totale tramite get_db (eccezione dell'endpoint): nessun prodotto, lotto o
@@ -801,7 +830,7 @@ async def create_lots(
                 lotNumber=lot.lot_number,
                 productId=product_id,
                 quantity=lot.quantity,
-                unit=item["unit"],
+                unit=product_unit,
             )
         )
         created_movements.append(
