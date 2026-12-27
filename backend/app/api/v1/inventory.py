@@ -5,7 +5,7 @@ La giacenza è quella di GET /movements/stock: IN − OUT per (prodotto, lotto),
 Aggregazione, ricerca, filtro scadenza e paginazione avvengono lato server, così la
 pagina Inventario non deve scaricare l'intero catalogo né l'intero ledger.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_capability
 from app.database import get_db
+from app.lab_time import lab_day_start, lab_today
 from app.models import CapabilityEnum, Lot, Movement, Product, Supplier
 from app.schemas.inventory import InventoryDetail, InventoryItem, InventoryLotRow
 
@@ -79,11 +80,13 @@ async def list_inventory(
     if search:
         pattern = f"%{search}%"
         stmt = stmt.where(or_(Product.name.ilike(pattern), Product.sku.ilike(pattern)))
-    now = datetime.now(timezone.utc)
+    # La scadenza è un giorno: il lotto è scaduto dal giorno dopo, nel fuso del laboratorio (D43).
+    today = lab_today()
     if expiry == "expired":
-        stmt = stmt.having(earliest < now)
+        stmt = stmt.having(earliest < lab_day_start(today))
     elif expiry == "expiring":
-        stmt = stmt.having(and_(earliest >= now, earliest <= now + timedelta(days=EXPIRING_DAYS)))
+        after_last_day = lab_day_start(today + timedelta(days=EXPIRING_DAYS + 1))
+        stmt = stmt.having(and_(earliest >= lab_day_start(today), earliest < after_last_day))
     stmt = stmt.order_by(Product.name, Product.id).offset(skip).limit(limit)
 
     rows = (await db.execute(stmt)).all()

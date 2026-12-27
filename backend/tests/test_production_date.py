@@ -1,6 +1,6 @@
-"""D43: data di produzione nel giorno del laboratorio (Europe/Rome), non in UTC."""
+"""D43: data di produzione e lotti scaduti nel giorno del laboratorio (Europe/Rome), non in UTC."""
 from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 from httpx import AsyncClient
@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from app import config
 from app.config import Settings, settings
 from app.lab_time import lab_day_start, lab_today
-from app.models import Product
+from app.models import Lot, Movement, Product
 
 from .lab_clock import stop_clock
 
@@ -127,3 +127,43 @@ class TestProductionDate:
         # Stesso giorno di un rifiuto, con una durata valida: il numero di lotto è ancora il primo.
         r = await client.post(recipe_url, json=dict(PREP, produced_at="2026-12-20", shelf_life_preset="7_days"))
         assert r.status_code == 201 and r.json()["lot_code"] == "L20261220-01"
+
+
+class TestInventoryExpiryDay:
+    """Un lotto che scade il 27 vale per tutto il 27: è scaduto dal 28, contando i giorni a Roma."""
+
+    async def _ids(self, client, expiry):
+        r = await client.get("/api/v1/inventory", params={"expiry": expiry})
+        assert r.status_code == 200, r.text
+        return {row["name"] for row in r.json()}
+
+    async def test_filters_use_the_day_in_rome(self, client, test_user, db_session, monkeypatch):
+        # La data scritta dall'operatore è salvata come mezzanotte del server: UTC nel container,
+        # Roma quando il backend gira su un computer in Italia.
+        rome = ZoneInfo("Europe/Rome")
+        lots = {
+            "scade 27 (UTC)": datetime(2026, 12, 27, tzinfo=timezone.utc),
+            "scade 27 (Roma)": datetime(2026, 12, 27, tzinfo=rome),
+            "scade 26/01": datetime(2027, 1, 26, tzinfo=timezone.utc),
+            "scade 27/01": datetime(2027, 1, 27, tzinfo=timezone.utc),
+        }
+        for name, expiry in lots.items():
+            product = Product(name=name, default_unit="kg")
+            db_session.add(product)
+            await db_session.flush()
+            lot = Lot(product_id=product.id, lot_number="A", quantity=1, expiry_date=expiry)
+            db_session.add(lot)
+            await db_session.flush()
+            db_session.add(Movement(product_id=product.id, lot_id=lot.id, type="IN", quantity=1))
+        await db_session.commit()
+        assert (await client.post("/api/v1/auth/login", json=OPERATORE)).status_code == 200
+        day27 = {"scade 27 (UTC)", "scade 27 (Roma)"}
+
+        for utc in ("2026-12-26T23:30", "2026-12-27T11:00", "2026-12-27T22:59"):    # il 27 a Roma
+            stop_clock(monkeypatch, utc)
+            assert await self._ids(client, "expired") == set(), utc
+            assert await self._ids(client, "expiring") == day27 | {"scade 26/01"}, utc
+
+        stop_clock(monkeypatch, "2026-12-27T23:30")                                  # 00:30 del 28
+        assert await self._ids(client, "expired") == day27
+        assert await self._ids(client, "expiring") == {"scade 26/01", "scade 27/01"}
