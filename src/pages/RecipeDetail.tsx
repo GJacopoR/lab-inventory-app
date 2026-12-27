@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRecipes, usePreparations } from '../hooks/useRecipes';
 import { Button } from '../components/ui/Button';
@@ -31,6 +31,8 @@ const RecipeDetail: React.FC = () => {
   const [storageCond, setStorageCond] = useState<'refrigerated' | 'dry_place'>('refrigerated');
   /** Data di produzione AAAA-MM-GG, sempre visibile e inviata al server (D43). */
   const [producedAt, setProducedAt] = useState(localToday);
+  /** Data diversa da oggi in un modulo chiuso dal rifiuto per gli allergeni: riaprendolo resta. */
+  const keepDate = useRef(false);
   const [showLabelModal, setShowLabelModal] = useState(false);
   const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<RecipePreparation | null>(null);
   const { canCreate, canEdit } = useCapabilities();
@@ -52,7 +54,8 @@ const RecipeDetail: React.FC = () => {
   // A ogni apertura del modulo la data riparte da oggi: la pagina può restare aperta per giorni (D43).
   useEffect(() => {
     if (!showPrepModal) return;
-    setProducedAt(localToday());
+    if (!keepDate.current) setProducedAt(localToday());
+    keepDate.current = false;
     setError(null);
   }, [showPrepModal]);
 
@@ -93,6 +96,7 @@ const RecipeDetail: React.FC = () => {
       if (products) {
         // La pagina era aperta da prima di una modifica: si torna al dettaglio con i collegamenti.
         setRefusedFor(products);
+        keepDate.current = producedAt !== today;
         setShowPrepModal(false);
         loadDetail(detail.id);
       } else {

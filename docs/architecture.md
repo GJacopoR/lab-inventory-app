@@ -45,7 +45,7 @@ src/
 ## Label/Recipe/Flow
 
 1. **RecipeDetail**: View recipe (from `GET /api/v1/recipes/{id}`), click "Prepara e stampa etichetta"
-2. **Modal**: Enter quantity, production date (today each time the modal opens, editable), shelf life, storage; the resulting expiry is shown before confirming (D43, `src/util/labelDates.ts`)
+2. **Modal**: Enter quantity, production date (today each time the modal opens, editable; a date already changed is kept when the server refused for unverified allergens), shelf life, storage; the resulting expiry is shown before confirming (D43, `src/util/labelDates.ts`)
 3. **Create**: `POST /api/v1/recipes/{id}/preparations` (`recipeBackendRepository.createPreparationBackend`); the server computes lot code, expiry, operator, plant code and the label snapshot (PR-12b; before PR-12b the preparation was saved in IndexedDB)
 4. **Redirect**: Navigate to `/labels?prep=<id>` (backend preparation id)
 5. **Labels page**: Auto-opens preview modal once per `?prep=` id and triggers `window.print()` after 500ms, once. "Chiudi" removes `?prep=` with `navigate('/labels', { replace: true })`, so the modal does not reopen and Back does not return to it (D39)

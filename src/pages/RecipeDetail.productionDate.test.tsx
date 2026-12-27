@@ -21,6 +21,11 @@ vi.mock('../repositories/recipeBackendRepository', async (importOriginal) => {
   };
 });
 
+// Finestra degli allergeni ridotta alla conferma: qui conta il modulo che si riapre dopo.
+vi.mock('../components/ProductLabelModal', () => ({
+  ProductLabelModal: ({ onSaved }: { onSaved: () => void }) => <button onClick={onSaved}>Conferma allergeni</button>,
+}));
+
 import * as repo from '../repositories/recipeBackendRepository';
 import fixture from '../test/fixtures/backendPreparation.json';
 import RecipeDetail from './RecipeDetail';
@@ -148,5 +153,41 @@ describe('Data di produzione nel modulo di preparazione (D43)', () => {
     await screen.findByRole('button', { name: 'Prepara etichetta' }); // finito "Creazione…"
     expect(within(form()).getByText('Dati non validi: La data di produzione (27/12/2026) è nel futuro: oggi è il 26/12/2026.')).toBeInTheDocument();
     expect(screen.getByLabelText(DATE_FIELD)).toHaveValue('2026-12-27');
+  });
+
+  describe('rifiuto per allergeni da verificare: il modulo si chiude e si riapre dopo la conferma', () => {
+    const refusedThenVerified = async () => {
+      submit();
+      fireEvent.click(await screen.findByRole('button', { name: 'Verifica Farina 00' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Conferma allergeni' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeEnabled());
+    };
+
+    beforeEach(() => {
+      create.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+        code: 'allergens_unverified', message: 'Allergeni da verificare', products: [{ id: 11, name: 'Farina 00' }],
+      } } } });
+    });
+
+    it('la data scelta resta, come la durata; dopo "Annulla" si riparte da oggi', async () => {
+      renderPage();
+      await openForm();
+      setDate('2026-12-26');
+      setShelfLife('3_days');
+      await refusedThenVerified();
+
+      expect(await openForm()).toHaveValue('2026-12-26');
+      expect(expiry()).toHaveTextContent('Scadenza: 29/12/2026');
+      fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+      expect(await openForm()).toHaveValue('2026-12-27');
+    });
+
+    it('con la data di oggi e il modulo riaperto il giorno dopo, propone il giorno nuovo', async () => {
+      renderPage();
+      await openForm();
+      await refusedThenVerified();
+      setClock(2026, 12, 28, 8);
+      expect(await openForm()).toHaveValue('2026-12-28');
+    });
   });
 });
