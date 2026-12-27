@@ -21,18 +21,18 @@
 #                              rollback automatico (scripts/lan-update.sh).
 #   doctor                     Controlla IP, porte, memoria di Docker, umask e permessi, spazio
 #                              disco, backup, certificato e restart policy, con cosa correggere.
+#   users [list|add|password|role|disable|enable] [utente]
+#                              Utenti e accessi: senza argomenti li elenca; le password si digitano.
 #   install [opzioni]          Prima installazione (scripts/lan-install.sh --help).
-#   smoke [opzioni]            Smoke test attraverso nginx (scripts/lan-smoke.mjs; credenziali in
-#                              LAN_SMOKE_USER e LAN_SMOKE_PASSWORD).
+#   smoke [opzioni]            Smoke test (lan-smoke.mjs; LAN_SMOKE_USER e LAN_SMOKE_PASSWORD).
 #   help                       Questo aiuto.
 #
 # Cartella di stato (lan.conf, secrets/, certs/), in ordine: --state-dir, variabile LAN_STATE_DIR,
 # percorso scritto nel file .inventory-state accanto a questo script (una riga, ignorato da git),
 # altrimenti deploy/lan/state.
 #
-# Tutti i comandi girano con umask 022: i file che creano nel checkout (git checkout di update,
-# esportazioni per la build) restano leggibili dai container. La cartella di stato e i backup
-# impostano da sé i propri permessi privati (700/600).
+# Tutti i comandi girano con umask 022: i file che creano nel checkout restano leggibili dai
+# container. La cartella di stato e i backup impostano da sé i propri permessi privati (700/600).
 set -euo pipefail
 
 ORIG_UMASK="$(umask)"
@@ -246,6 +246,27 @@ cmd_update() {
 }
 
 cmd_install() { "$SCRIPTS/lan-install.sh" --state-dir "$STATE_DIR" "$@"; }
+
+# --- users ----------------------------------------------------------------------------------
+# Comandi di backend/app/cli.py in un container backend, come fa lan-install.sh per il primo
+# admin: la password si digita nel terminale e non passa da qui.
+cmd_users() {
+  local action="${1:-list}" cli max=1
+  [ $# -eq 0 ] || shift
+  case "$action" in
+    list) cli=list-users; max=0 ;;
+    add) cli=create-user ;;
+    password) cli=set-password ;;
+    role) cli=set-role; max=2 ;;
+    disable) cli=disable-user ;;
+    enable) cli=enable-user ;;
+    *) die_usage "users: list, add, password, role, disable o enable." ;;
+  esac
+  [ $# -le "$max" ] || die_usage "troppi argomenti per users $action (le password non si scrivono nel comando: vengono chieste)."
+  require_conf; docker_ready
+  [ -n "$(compose ps --status running -q db 2>/dev/null || true)" ] || die "il database è fermo: avvia prima con ./inventory start"
+  compose run --rm --no-deps backend python -m app.cli "$cli" "$@"
+}
 
 cmd_smoke() {
   require_conf
@@ -538,6 +559,7 @@ case "$CMD" in
   restore) cmd_restore "$@" ;;
   update) cmd_update "$@" ;;
   doctor) cmd_doctor "$@" ;;
+  users) cmd_users "$@" ;;
   install) cmd_install "$@" ;;
   smoke) cmd_smoke "$@" ;;
   help|-h|--help) usage ;;

@@ -366,7 +366,9 @@ if [ "$CREATE_ADMIN" = "1" ]; then
     read -r answer
     case "$answer" in
       s|S|si|sì|SI|Sì)
-        "$LAN_COMPOSE" --state-dir "$STATE_DIR" run --rm --no-deps backend python -m app.cli create-user ;;
+        # Un utente già presente o una password rifiutata non fermano l'installazione.
+        "$LAN_COMPOSE" --state-dir "$STATE_DIR" run --rm --no-deps backend python -m app.cli create-user \
+          || echo "Nessun utente creato (motivo qui sopra). Più tardi: ./inventory --state-dir $STATE_DIR users add" ;;
       *) echo "Saltato." ;;
     esac
   else
