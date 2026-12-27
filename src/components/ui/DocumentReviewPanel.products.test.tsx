@@ -61,4 +61,35 @@ describe('DocumentReviewPanel: abbinamento prodotti lato server', () => {
     await waitFor(() => expect(screen.queryByTestId('review-product-0')).toBeNull());
     expect(screen.getByLabelText('Cerca prodotto esistente, riga 1')).toBeInTheDocument();
   });
+
+  it('ricerca non riuscita (429): lo dice con le righe, non insiste da sola e "Riprova" la ripete (D57)', async () => {
+    list.mockRejectedValue(Object.assign(new Error('429'), { response: { status: 429, data: '<html></html>' } }));
+    render(<DocumentReviewPanel documentId={9} />);
+    fireEvent.click(screen.getByRole('button', { name: /OCR/ }));
+
+    const alert = await screen.findByTestId('review-match-error');
+    expect(alert).toHaveTextContent('Ricerca dei prodotti non riuscita per le righe 1, 2');
+    expect(alert).toHaveTextContent('Troppe richieste in poco tempo');
+    // Dopo il primo 429 non si cercano gli altri nomi, e la ricerca non riparte da sola.
+    await new Promise((r) => setTimeout(r, 700));
+    expect(list).toHaveBeenCalledTimes(1);
+
+    list.mockImplementation(async (filter?: any) =>
+      filter?.search === 'Zucchero di canna' ? [{ id: 3812, name: 'Zucchero di canna', defaultUnit: 'kg' }] : [],
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Riprova la ricerca' }));
+    expect(await screen.findByRole('button', { name: 'Usa prodotto esistente: Zucchero di canna' })).toBeInTheDocument();
+    expect(screen.queryByTestId('review-match-error')).toBeNull();
+  });
+
+  it('una sola ricerca non riuscita (500): le altre righe si abbinano lo stesso', async () => {
+    list.mockImplementation(async (filter?: any) => {
+      if (filter?.search === 'Zucchero di canna') return [{ id: 3812, name: 'Zucchero di canna', defaultUnit: 'kg' }];
+      throw Object.assign(new Error('500'), { response: { status: 500, data: {} } });
+    });
+    render(<DocumentReviewPanel documentId={9} />);
+    fireEvent.click(screen.getByRole('button', { name: /OCR/ }));
+    expect(await screen.findByRole('button', { name: 'Usa prodotto esistente: Zucchero di canna' })).toBeInTheDocument();
+    expect(screen.getByTestId('review-match-error')).toHaveTextContent('non riuscita per la riga 2');
+  });
 });

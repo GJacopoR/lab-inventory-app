@@ -119,6 +119,9 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   // undefined = da cercare, null = nessuna corrispondenza.
   const [suggestions, setSuggestions] = useState<Record<string, { productId: number; name: string; unit: string } | null>>({});
   const [matching, setMatching] = useState(false);
+  // Nomi (normalizzati) con ricerca non riuscita: non sono "nessuna corrispondenza" (D57).
+  const [failedNames, setFailedNames] = useState<string[]>([]);
+  const [matchError, setMatchError] = useState('');
   // Nomi dei prodotti scelti, per mostrarli nella riga.
   const [productNames, setProductNames] = useState<Record<number, string>>({});
   const [isCreatingLots, setIsCreatingLots] = useState(false);
@@ -185,7 +188,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   const productNamesKey = JSON.stringify(Array.from(new Set(matchedItems.map((i) => i.productName))).sort());
   useEffect(() => {
     const names: string[] = JSON.parse(productNamesKey);
-    const pending = names.filter((n) => n && !(normalizeName(n) in suggestions));
+    const pending = names.filter((n) => n && !(normalizeName(n) in suggestions) && !failedNames.includes(normalizeName(n)));
     if (pending.length === 0) {
       setMatching(false);
       return;
@@ -196,6 +199,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     const timer = setTimeout(async () => {
       setMatching(true);
       const found: Record<string, { productId: number; name: string; unit: string } | null> = {};
+      let failure: any = null;
       for (const rawName of pending) {
         const normalized = normalizeName(rawName);
         try {
@@ -205,11 +209,17 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             results.find((p) => normalizeName(p.name).includes(normalized)) ??
             null;
           found[normalized] = best ? { productId: best.id, name: best.name, unit: best.defaultUnit } : null;
-        } catch {
-          found[normalized] = null; // non blocca: si può cercare a mano o creare il prodotto
+        } catch (err: any) {
+          failure = err; // non blocca: si può riprovare, cercare a mano o creare il prodotto
+          // Troppe richieste o rete assente: le ricerche che restano fallirebbero allo stesso modo.
+          if (!err?.response || err.response.status === 429) break;
         }
       }
       if (!active) return;
+      if (failure) {
+        setMatchError(apiErrorMessage(failure, 'Il server non ha risposto alla ricerca.'));
+        setFailedNames((prev) => [...prev, ...pending.map(normalizeName).filter((n) => !(n in found))]);
+      }
       setSuggestions((prev) => ({ ...prev, ...found }));
       setMatching(false);
     }, delay);
@@ -217,7 +227,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       active = false;
       clearTimeout(timer);
     };
-  }, [productNamesKey, suggestions]);
+  }, [productNamesKey, suggestions, failedNames]);
 
   /** Dopo la creazione dei lotti (nuovi prodotti) gli abbinamenti si ricalcolano. */
   const refreshMatches = useCallback(() => setSuggestions({}), []);
@@ -719,6 +729,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     );
   };
 
+  const unsearched = matchedItems.filter((i) => !i.productId && failedNames.includes(normalizeName(i.productName)));
   const allValid = matchedItems.every((i) => lineProblems(i).length === 0);
   const createLotsDisabled =
     isCreatingLots ||
@@ -855,6 +866,17 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             <div className="flex items-center gap-2 mb-4" role="status">
               <div className="animate-spin rounded-full h-4 w-4 border-2 border-primary-600 border-t-transparent" />
               <span className="text-gray-700 dark:text-gray-300">Ricerca dei prodotti corrispondenti…</span>
+            </div>
+          )}
+          {!matching && unsearched.length > 0 && (
+            <div className="mb-4 p-3 text-sm text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-xl" role="alert" data-testid="review-match-error">
+              <p>
+                Ricerca dei prodotti non riuscita per {unsearched.length === 1 ? 'la riga' : 'le righe'}{' '}
+                {unsearched.map((i) => i.lineIndex + 1).join(', ')}: potrebbero essere già in catalogo. {matchError}
+              </p>
+              <button type="button" onClick={() => setFailedNames([])} disabled={isCreatingLots} className="min-h-[44px] font-medium underline disabled:opacity-50">
+                Riprova la ricerca
+              </button>
             </div>
           )}
           {matchedItems.map((item) => renderItemRow(item))}
