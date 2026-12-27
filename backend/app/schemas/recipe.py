@@ -178,6 +178,8 @@ class ImportReport(BaseModel):
     recipes_existing: int = 0
     recipes_renamed: List[Dict[str, str]] = Field(default_factory=list)
     ingredients_unmatched: List[Dict[str, str]] = Field(default_factory=list)
+    # Nomi delle ricette importate senza alcuna riga: da completare, il server non le prepara (D60).
+    recipes_without_ingredients: List[str] = Field(default_factory=list)
     preparations_created: int = 0
     preparations_existing: int = 0
     preparations_without_recipe: List[str] = Field(default_factory=list)

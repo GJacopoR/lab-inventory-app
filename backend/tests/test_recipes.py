@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api.v1.recipes import expiry_date, next_lot_code
 from app.auth.security import hash_password
 from app.config import settings
-from app.models import Movement, Product, RecipePreparation, RoleEnum, User
+from app.models import Movement, Product, Recipe, RecipePreparation, RoleEnum, User
 
 ADMIN = {"username": "admin", "password": "adminpass123"}
 OPERATORE = {"username": "testuser", "password": "testpass123"}
@@ -271,6 +271,26 @@ class TestPreparations:
         await client.post(f"/api/v1/recipes/{recipe['id']}/archive")
         r = await client.post(f"/api/v1/recipes/{recipe['id']}/preparations", json=PREP)
         assert r.status_code == 409 and r.json()["detail"]["code"] == "recipe_archived"
+
+    async def test_recipe_without_ingredients_is_refused(self, client: AsyncClient, test_user, products, db_session):
+        """D60: ricetta senza ingredienti (versioni vecchie, import): 409, nessuna preparazione, nessun lotto consumato."""
+        empty = Recipe(name="Ricetta vuota", expected_yield=5, yield_unit="kg")
+        db_session.add(empty)
+        await db_session.commit()
+        await login(client, OPERATORE)
+        r = await client.post(f"/api/v1/recipes/{empty.id}/preparations", json=PREP)
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "recipe_without_ingredients"
+        assert "non ha ingredienti" in r.json()["detail"]["message"]
+        assert (await client.get("/api/v1/preparations")).json() == []
+        # Il rifiuto non ha consumato numeri: il primo lotto del giorno è ancora il -01.
+        full = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
+        made = await client.post(f"/api/v1/recipes/{full['id']}/preparations", json=PREP)
+        assert made.json()["lot_code"].endswith("-01"), made.text
+        # Aggiunti gli ingredienti, la stessa ricetta si prepara.
+        fixed = await client.put(f"/api/v1/recipes/{empty.id}", json=recipe_body(products, name="Ricetta vuota"))
+        assert fixed.status_code == 200, fixed.text
+        assert (await client.post(f"/api/v1/recipes/{empty.id}/preparations", json=PREP)).status_code == 201
 
     async def test_list_order_filters_and_validation(self, client: AsyncClient, test_user, products):
         await login(client, OPERATORE)
