@@ -203,7 +203,16 @@ case "$MODE" in
     compose stop backend web
     trap 'code=$?; if [ $code -ne 0 ]; then lb_err "restore interrotto: il DB $LIVE_DB o gli upload possono essere incompleti. Stato precedente salvato in: $SAFETY (scripts/lan-restore.sh $SAFETY --replace-live)."; fi; [ "$LOCKED" = "0" ] || lb_lock_release "$LOCK_DIR"; exit $code' EXIT
     T0="$(date +%s)"
-    drop_db "$LIVE_DB"
+    # Da qui il DB in uso è incompleto finché il marcatore resta. Se lo era già, i dati di prima sono
+    # quelli salvati allora, non lo stato attuale.
+    MARK="$STATE_DIR/$LB_RESTORE_MARK"
+    if lb_restore_incomplete "$STATE_DIR"; then
+      SAFETY="$(lb_conf_get "$MARK" safety)"
+    else
+      LIVE_OID="$(lb_live_oid)"
+      printf 'safety=%s\noid_before=%s\n' "$SAFETY" "$LIVE_OID" > "$MARK"
+    fi
+    drop_db "$LIVE_DB" || { lb_restore_incomplete "$STATE_DIR" || rm -f -- "$MARK"; fail "cancellazione del database $LIVE_DB non riuscita."; }
     restore_into "$LIVE_DB"
     check_revision "$LIVE_DB"
     print_counts "$LIVE_DB"
@@ -215,6 +224,7 @@ case "$MODE" in
     rm -f -- "$STATE_DIR/.restore-upload-count"
     [ "$GOT" = "$M_FILES" ] || fail "upload ripristinati $GOT, attesi $M_FILES."
     lb_log "Upload ripristinati: $GOT file in $(( $(date +%s) - T0 )) s."
+    rm -f -- "$MARK"
     if [ -n "$RESTART" ]; then
       # shellcheck disable=SC2086
       compose up -d --wait --wait-timeout 300 $RESTART

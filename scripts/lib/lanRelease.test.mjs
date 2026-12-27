@@ -46,7 +46,7 @@ case "$args" in
   *dropdb*) [ "\${FAKE_FAIL:-}" = dropdb ] && exit 1; rm -f "$S/oid" "$S/rev"; if [ "\${FAKE_FAIL:-}" = db-down ]; then touch "$S/db-down"; exit 1; fi ;;
   *createdb*) [ "\${FAKE_FAIL:-}" = createdb ] && exit 1; echo x >> "$S/oid-seq"; echo "new-$(wc -l < "$S/oid-seq" | tr -d ' ')" > "$S/oid" ;;
   *"pg_restore --list"*) cat >/dev/null; printf '1; 0 0 TABLE DATA public lots\\n' ;;
-  *"pg_restore -U"*) cat >/dev/null; [ "\${FAKE_FAIL:-}" = pg_restore ] && exit 1; [ -z "\${FAKE_RESTORE_REV:-}" ] || echo "$FAKE_RESTORE_REV" > "$S/rev" ;;
+  *"pg_restore -U"*) cat >/dev/null; [ "\${FAKE_FAIL:-}" = pg_restore ] && exit 1; [ -z "\${FAKE_RESTORE_REV:-}" ] || echo "$FAKE_RESTORE_REV" > "$S/rev"; [ "\${FAKE_FAIL:-}" = midway ] && exit 1 ;;
   *"pg_tables"*) printf 'lots 3\\n' ;;
   *"tar -xzf - -C /data/uploads"*) cat >/dev/null; [ "\${FAKE_FAIL:-}" = uploads ] && exit 1; echo 2 ;;
   *"-C /data/uploads -czf - ."*) tar -C "$FAKE_UPLOADS" -czf - . ;;
@@ -389,6 +389,7 @@ test('rollback --restore-backup: restore fallito prima di toccare il DB → ripa
     assertStillV2(sb);
     assert.equal(sb.rev(), '013_next');
     assert.ok(!fs.existsSync(path.join(sb.state, '.lock')), 'lock rilasciato');
+    assert.ok(!fs.existsSync(path.join(sb.state, '.restore-incomplete')), `${fail}: database non segnato come incompleto`);
     assert.match(fs.readFileSync(path.join(sb.state, 'releases.log'), 'utf8'), /\trollback\tv2\tv1\tfallito: restore del backup/);
     // Tolta la causa, lo stesso comando riesce.
     const again = sb.run('lan-rollback.sh', ['--restore-backup'], V1);
@@ -398,8 +399,9 @@ test('rollback --restore-backup: restore fallito prima di toccare il DB → ripa
 });
 
 test('rollback --restore-backup: restore fallito a DB già sostituito → servizi fermi e comandi pronti da copiare', () => {
-  // createdb: DB cancellato; pg_restore: DB ricreato ma vuoto; uploads: DB a posto, upload no.
-  for (const fail of ['createdb', 'pg_restore', 'uploads']) {
+  // createdb: DB cancellato; pg_restore: DB ricreato ma vuoto; midway: revisione già scritta, dati no;
+  // uploads: DB a posto, upload no.
+  for (const fail of ['createdb', 'pg_restore', 'midway', 'uploads']) {
     const broken = () => {
       const sb = updated();
       const res = sb.run('lan-rollback.sh', ['--restore-backup'], { ...V1, FAKE_FAIL: fail });
@@ -411,7 +413,7 @@ test('rollback --restore-backup: restore fallito a DB già sostituito → serviz
       assert.notEqual(safety, sb.backup);
       assert.match(fs.readFileSync(path.join(sb.state, 'releases.log'), 'utf8'), new RegExp(`dati di prima in ${safety}`));
       const cmds = sb.printed(res.out);
-      assert.equal(cmds.some((c) => c.includes('dropdb')), fail === 'pg_restore', `${fail}: ${cmds.join('\n')}`);
+      assert.equal(cmds.some((c) => c.includes('dropdb')), fail !== 'createdb', `${fail}: ${cmds.join('\n')}`);
       return { sb, safety, cmds };
     };
     // Strada 1: di nuovo il rollback a v1.
@@ -431,6 +433,51 @@ test('rollback --restore-backup: restore fallito a DB già sostituito → serviz
     assertStillV2(two.sb);
     assert.ok(!fs.existsSync(path.join(two.sb.fake, 'stopped-backend')));
   }
+});
+
+test('restore interrotto a metà: nessun comando riesce sui dati incompleti, i dati di prima restano nel primo backup', () => {
+  // La revisione di v1 è già nel database quando pg_restore si rompe: sembra a posto, ma mancano dati.
+  const MIDWAY = { ...V1, FAKE_FAIL: 'midway' };
+  const lastBackup = (sb) => fs.readFileSync(path.join(sb.backups, 'LAST_SUCCESS'), 'utf8').trim();
+  const sb = updated();
+  const first = sb.run('lan-rollback.sh', ['--restore-backup'], MIDWAY);
+  assert.notEqual(first.code, 0);
+  assert.equal(sb.rev(), '012_db_constraints');
+  const safety = lastBackup(sb);
+  fs.writeFileSync(sb.log, '');
+  const next = [['lan-rollback.sh'], ['lan-rollback.sh', '--restore-backup'], ['lan-backup.sh'], ['lan-update.sh', 'v1'], ['lan-restore.sh', sb.backup, '--replace-live']];
+  for (const [name, ...args] of next) {
+    const res = sb.run(name, args, V1);
+    assert.notEqual(res.code, 0, `${name} ${args}: ${res.out}`);
+    assert.match(res.out, /è incompleto/, name);
+    assert.ok(res.out.includes(`I dati di prima sono in ${safety}.`), `${name}: ${res.out}`);
+    assert.doesNotMatch(res.out, /COMPLETATO/, name);
+  }
+  assert.ok(!/ stop |dropdb|pg_dump| up -d|-T migrate/.test(sb.dockerLog()), sb.dockerLog());
+  assert.equal(lastBackup(sb), safety);
+  assertStillV2(sb);
+  assert.match(sb.run('lan-status.sh').out, new RegExp(`restore\\s+interrotto a metà.*${safety}.*PROBLEMA`));
+  // Un secondo tentativo che si rompe indica ancora il primo backup di sicurezza, che funziona.
+  const second = sb.shell(sb.printed(first.out).filter((c) => /dropdb|lan-rollback/.test(c)), MIDWAY);
+  assert.notEqual(second.code, 0);
+  assert.match(second.out, new RegExp(`con i dati di prima, salvati in ${safety}:`));
+  const back = sb.shell(sb.printed(second.out).filter((c) => !c.includes('lan-rollback')), { FAKE_RESTORE_REV: '013_next' });
+  assert.equal(back.code, 0, back.out);
+  assertStillV2(sb);
+  assert.equal(sb.run('lan-rollback.sh').code, 0, 'dati completi: il rollback è di nuovo possibile');
+
+  // Lo stesso per un restore lanciato a mano, senza che lan-rollback.sh se ne accorga: conta il marcatore.
+  const manual = updated();
+  assert.notEqual(manual.run('lan-restore.sh', [manual.backup, '--replace-live'], MIDWAY).code, 0);
+  assert.notEqual(manual.run('lan-rollback.sh').code, 0);
+  assert.equal(manual.confTag(), 'v2');
+  const help = manual.run('lan-backup.sh');
+  const fixed = manual.shell(manual.printed(help.out), { FAKE_RESTORE_REV: '013_next' });
+  assert.equal(fixed.code, 0, fixed.out);
+  assert.equal(manual.run('lan-backup.sh').code, 0);
+  // Marcatore rimasto ma database mai toccato (stesso OID): nessun blocco.
+  fs.writeFileSync(path.join(manual.state, '.restore-incomplete'), `safety=${safety}\noid_before=${fs.readFileSync(path.join(manual.fake, 'oid'), 'utf8')}`);
+  assert.equal(manual.run('lan-backup.sh').code, 0);
 });
 
 test('rollback: backend che si riavvia a tratti → fermato lo stesso, riparte solo la versione precedente', () => {
@@ -495,6 +542,8 @@ test('rollback: v1 non parte dopo lo switch → release.previous resta e il coma
     const res = sb.run('lan-rollback.sh', args, env);
     assert.notEqual(res.code, 0);
     assert.match(res.out, /completa il rollback senza --restore-backup/);
+    // Dopo lo switch il comando è quello di v1, che può cancellare release.previous prima dell'avvio.
+    assert.match(res.out, /'nessun update da annullare'.*\.\/inventory start/);
     assert.equal(sb.confTag(), 'v1');
     assert.ok(fs.existsSync(sb.previous));
     fs.writeFileSync(sb.log, '');

@@ -140,6 +140,8 @@ cmd_start() {
   cert_dir="$(conf LAN_CERT_DIR)"; cert_dir="${cert_dir:-$STATE_DIR/certs}"
   [ -f "$cert_dir/fullchain.pem" ] && [ -f "$cert_dir/privkey.pem" ] \
     || die "certificati mancanti in $cert_dir (fullchain.pem, privkey.pem): docs/release/lan-install.md §4."
+  ! lb_restore_incomplete "$STATE_DIR" \
+    || die "un restore si è interrotto a metà e il database è incompleto: non avvio il servizio. $(lb_restore_note "$STATE_DIR") Cosa fare: docs/release/lan-install.md §9.5."
   local http_port
   http_port="$(conf LAN_HTTP_PORT)"
   for port in "$(https_port)" "${http_port:-80}"; do

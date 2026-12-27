@@ -159,6 +159,17 @@ lb_clean_stale_tmp "$BACKUP_DIR"
 STEP="controllo del container db"
 db_running || fail "il container db del progetto $PROJECT non è in esecuzione (scripts/lan-compose.sh --state-dir $STATE_DIR ps)."
 
+# Un backup parziale sembrerebbe buono e, con la retention, cancellerebbe quello con i dati di prima.
+if lb_restore_incomplete "$STATE_DIR"; then
+  STEP="controllo del database in uso (incompleto per un restore interrotto)"
+  SAFETY="$(lb_conf_get "$STATE_DIR/$LB_RESTORE_MARK" safety)"
+  lb_is_backup_name "$SAFETY" || SAFETY=latest
+  lb_err "il database in uso è incompleto: un restore si è interrotto a metà, un backup adesso sarebbe parziale. $(lb_restore_note "$STATE_DIR") Per ripartire cancella il database incompleto e rifai il restore:"
+  printf '    %s\n' "$(lb_drop_live_cmd "$ROOT" "$STATE_DIR")" \
+    "$(printf '%q/scripts/lan-restore.sh --state-dir %q' "$ROOT" "$STATE_DIR") $SAFETY --replace-live" >&2
+  exit 1
+fi
+
 NAME="backup-$(date -u +%Y%m%dT%H%M%SZ)"
 while [ -e "$BACKUP_DIR/$NAME" ]; do
   sleep 1

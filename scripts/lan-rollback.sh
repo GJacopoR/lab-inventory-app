@@ -19,7 +19,8 @@
 #     (scripts/lan-restore.sh --replace-live). Si perdono i dati scritti dopo l'update. Il backup
 #     viene verificato PRIMA di fermare i servizi: se manca o non è valido non cambia nulla. Tag,
 #     checkout e release.previous cambiano solo a restore riuscito; se il restore fallisce prima di
-#     toccare il database riparte la versione attuale, altrimenti lo script stampa i comandi.
+#     toccare il database riparte la versione attuale, altrimenti lo script stampa i comandi. Un
+#     database lasciato a metà da un restore viene riconosciuto e rifiutato finché non è rifatto.
 #
 # Le immagini della versione precedente (<prefisso>-backend:<tag>) di solito sono ancora sul
 # server; se mancano vengono ricostruite dal commit registrato.
@@ -42,7 +43,7 @@ STATE_DIR="${LAN_STATE_DIR:-$ROOT/deploy/lan/state}"
 RESTORE_BACKUP=0
 WAIT_TIMEOUT=300
 
-usage() { sed -n '2,30p' "$HERE/lan-rollback.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,31p' "$HERE/lan-rollback.sh" | sed 's/^# \{0,1\}//'; }
 fail() { lb_err "$*"; exit 1; }
 need_value() { [ -n "${2:-}" ] || fail "$1 richiede un valore."; }
 step() { echo; lb_log "==> $*"; }
@@ -83,8 +84,6 @@ db_sh() { compose exec -T db sh -c "$@"; }
 running() { [ -n "$(compose ps --status running -q "$1" 2>/dev/null)" ]; }
 has_container() { [ -n "$(compose ps -a -q "$1" 2>/dev/null)" ]; }
 db_revision() { db_sh 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT version_num FROM alembic_version"' | tr -d '\r' | head -n 1; }
-# OID del database in uso: cambia quando lan-restore.sh lo cancella e lo ricrea, vuoto se non c'è.
-db_oid() { db_sh "psql -U \"\$POSTGRES_USER\" -d postgres -Atc \"SELECT oid FROM pg_database WHERE datname = '\$POSTGRES_DB'\"" | tr -d '\r' | head -n 1; }
 
 # Comandi da copiare così come sono, stampati quando serve l'intervento di una persona.
 SD="--state-dir $(printf '%q' "$STATE_DIR")"
@@ -92,7 +91,7 @@ CMD_ROLLBACK="$(printf '%q' "$ROOT")/scripts/lan-rollback.sh $SD"
 CMD_BACKUP="$(printf '%q' "$ROOT")/scripts/lan-backup.sh $SD"
 CMD_RESTORE="$(printf '%q' "$ROOT")/scripts/lan-restore.sh $SD"
 CMD_COMPOSE="$(printf '%q' "$ROOT")/scripts/lan-compose.sh $SD"
-CMD_DROP_DB="$CMD_COMPOSE exec -T db sh -c 'dropdb -U \"\$POSTGRES_USER\" --force --if-exists \"\$POSTGRES_DB\"'"
+CMD_DROP_DB="$(lb_drop_live_cmd "$ROOT" "$STATE_DIR")"
 show_cmd() { printf '    %s\n' "$@" >&2; }
 
 # Stampa il percorso del backup dell'update se c'è, è integro e ha la revisione Alembic della
@@ -130,6 +129,7 @@ on_exit() {
     if [ "$SWITCHED" = "1" ]; then
       lb_err "il database è già alla revisione di $PREV_TAG. Corretta la causa (./inventory logs backend), completa il rollback senza --restore-backup:"
       show_cmd "$CMD_ROLLBACK"
+      lb_err "se risponde 'nessun update da annullare' il cambio di versione è già completo: basta ./inventory start."
     fi
   fi
   lr_cleanup_reexec
@@ -152,14 +152,20 @@ if [ "$RESTORE_BACKUP" = "1" ]; then
   lb_log "Backup dell'update verificato: $RESTORE_FROM (revisione $PREV_REV)."
 fi
 STEP="lettura del database in uso"
-DB_OID="$(db_oid)" || fail "PostgreSQL non risponde: nulla è stato fermato né modificato."
+DB_OID="$(lb_live_oid)" || fail "PostgreSQL non risponde: nulla è stato fermato né modificato."
 CUR_REV=""
-[ -z "$DB_OID" ] || CUR_REV="$(db_revision)" || CUR_REV=""
+NOTE=""
+# Un database rimasto a metà può avere già la revisione della versione precedente: conta il marcatore.
+if lb_restore_incomplete "$STATE_DIR"; then
+  NOTE="$(lb_restore_note "$STATE_DIR")"
+elif [ -n "$DB_OID" ]; then
+  CUR_REV="$(db_revision)" || CUR_REV=""
+fi
 if [ -z "$CUR_REV" ] && [ "$RESTORE_BACKUP" != "1" ]; then
-  fail "il database in uso manca o è incompleto (un restore interrotto?): il downgrade non è possibile, usa $CMD_ROLLBACK --restore-backup"
+  fail "il database in uso manca o è incompleto (un restore interrotto?): il downgrade non è possibile, usa $CMD_ROLLBACK --restore-backup${NOTE:+ ($NOTE)}"
 elif [ -z "$CUR_REV" ] && [ -n "$DB_OID" ]; then
-  # lan-restore.sh non riuscirebbe a farne il backup di sicurezza e si fermerebbe lì.
-  lb_err "il database in uso è incompleto (un restore interrotto?). Controlla che ci sia il backup di sicurezza con i dati (primo comando), poi cancella il database incompleto e rilancia:"
+  # Il backup di sicurezza di lan-restore.sh sarebbe parziale: lan-backup.sh si rifiuta di farlo.
+  lb_err "il database in uso è incompleto (un restore interrotto?). ${NOTE:+$NOTE }Controlla che ci sia il backup di sicurezza con i dati (primo comando), poi cancella il database incompleto e rilancia:"
   show_cmd "$CMD_BACKUP --list" "$CMD_DROP_DB" "$CMD_ROLLBACK --restore-backup"
   exit 1
 fi
@@ -197,8 +203,8 @@ switch_release() {
 # Restore fallito dopo il fermo: tag, checkout e release.previous sono ancora quelli attuali.
 # Finché il database è lo stesso di prima (OID) lan-restore.sh non ha toccato né dati né upload.
 restore_failed() {
-  local oid safety=""
-  if ! oid="$(db_oid)"; then
+  local oid safety
+  if ! oid="$(lb_live_oid)"; then
     lb_err "PostgreSQL non risponde: non so se il database è stato toccato. I servizi sono fermi, $CUR_TAG e release.previous non sono cambiati. Riavvia il database e rilancia, i controlli si ripetono:"
     show_cmd "$CMD_COMPOSE up -d --wait db" "$CMD_ROLLBACK --restore-backup"
     exit 1
@@ -214,17 +220,18 @@ restore_failed() {
     fi
     exit 1
   fi
-  [ -z "$DB_OID" ] || safety="$(cat "$BACKUP_DIR/LAST_SUCCESS" 2>/dev/null || true)"
+  safety="$(lb_conf_get "$STATE_DIR/$LB_RESTORE_MARK" safety)"
+  lb_is_backup_name "$safety" || safety=""
   STEP="$STEP${safety:+ (dati di prima in $safety)}"
   lb_err "il database in uso è stato cancellato o ripristinato solo in parte. I servizi restano fermi: non avviarli (./inventory start) prima di aver finito con una delle strade qui sotto. $CUR_TAG e release.previous non sono cambiati."
-  if [ -n "$oid" ] && [ -z "$(db_revision 2>/dev/null || true)" ]; then
+  if [ -n "$oid" ]; then
     lb_err "in ogni caso, prima cancella il database incompleto:"
     show_cmd "$CMD_DROP_DB"
   fi
   lb_err "1) corretta la causa (per esempio il disco pieno), riprova il rollback a $PREV_TAG:"
   show_cmd "$CMD_ROLLBACK --restore-backup"
   if [ -n "$safety" ]; then
-    lb_err "2) oppure resta a $CUR_TAG con i dati di prima, salvati in $safety (se un tentativo precedente era già fallito, usa il backup indicato da quello: è in releases.log):"
+    lb_err "2) oppure resta a $CUR_TAG con i dati di prima, salvati in $safety:"
     show_cmd "$CMD_RESTORE $safety --replace-live" "$CMD_COMPOSE up -d --wait db migrate $SERVICES"
   fi
   exit 1
