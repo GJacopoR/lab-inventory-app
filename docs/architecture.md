@@ -262,8 +262,9 @@ Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic m
 **Quantity fields of recipes and preparations (D50).** `NumberStepper` is a text field with the decimal
 keyboard: comma or dot, at most 3 decimals, no thousands separator (`src/util/decimal.ts`). An empty or
 invalid text reports 0 and shows what to fix, so the "> 0" checks stop the save; the previous number never
-stays in place. A cleared preparation quantity is refused, not replaced by the recipe yield. The field,
-the preparation lists and the label show a decimal comma ("Quantità netta: 0,5 kg").
+stays in place. A cleared preparation quantity is refused, not replaced by the recipe yield (the yield is
+proposed again only when the preparation window is reopened). The field, the preparation lists and the label
+show a decimal comma ("Quantità netta: 0,5 kg").
 
 ## Inventory: read-only from the backend (PR-6, audit D06)
 

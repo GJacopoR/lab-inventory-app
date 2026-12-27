@@ -113,6 +113,26 @@ describe('Preparazione', () => {
     expect(vi.mocked(repo.createPreparationBackend).mock.calls[0]).toEqual([7, expect.objectContaining({ producedQuantity: 0.5 })]);
   });
 
+  it('chiusa dopo il rifiuto e riaperta: ripropone la resa senza avviso; una quantità scritta invece resta', async () => {
+    const reopen = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Prepara e stampa etichetta' }));
+      return screen.getByLabelText('Quantità preparata');
+    };
+    fireEvent.change(await openPreparation(), { target: { value: '' } });
+    submit();
+    expect(await screen.findByTestId('prep-quantity-error')).toBeInTheDocument();
+    const reopened = reopen();
+    expect(reopened).toHaveValue('2,5');
+    expect(screen.queryByTestId('prep-quantity-error')).toBeNull();
+    // Svuotata di nuovo: con la finestra aperta non si riempie da sola e l'avviso aspetta l'invio.
+    fireEvent.change(reopened, { target: { value: '' } });
+    expect(reopened).toHaveValue('');
+    expect(screen.queryByTestId('prep-quantity-error')).toBeNull();
+    fireEvent.change(reopened, { target: { value: '0,75' } });
+    expect(reopen()).toHaveValue('0,75');
+  });
+
   it('un\'altra ricetta riparte dalla sua resa', async () => {
     fireEvent.change(await openPreparation(), { target: { value: '9' } });
     goTo('/recipes/8');

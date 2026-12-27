@@ -39,6 +39,12 @@ const RecipeDetail: React.FC = () => {
   useEffect(() => {
     if (detail) setPrepQuantity(detail.expectedYield);
   }, [detail?.id, detail?.expectedYield]);
+  // Solo riaprendo la finestra: se il campo era rimasto vuoto si ripropone la resa e l'avviso riparte.
+  useEffect(() => {
+    if (!showPrepModal) return;
+    setQuantityRefused(false);
+    if (detail && !(prepQuantity > 0)) setPrepQuantity(detail.expectedYield);
+  }, [showPrepModal]);
 
   useEffect(() => {
     if (id) {
