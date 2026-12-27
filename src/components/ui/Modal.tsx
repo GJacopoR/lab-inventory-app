@@ -1,4 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
+
+/** Open modals, bottom to top: Escape closes only the last one (D53). */
+const openModals: object[] = [];
 
 interface ModalProps {
   isOpen: boolean;
@@ -10,7 +13,7 @@ interface ModalProps {
 
 /**
  * Modal component for forms and dialogs.
- * - Closes on escape key press
+ * - Closes on escape key press (only the top one when modals are stacked)
  * - Shows backdrop overlay
  * - Responsive sizing
  * - Dark mode support
@@ -22,20 +25,26 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   size = 'md',
 }) => {
+  // Latest onClose without re-running the effect: a re-render must not change the stack order.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
   // Close on escape key
   useEffect(() => {
+    if (!isOpen) return;
+    const self = {};
+    openModals.push(self);
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && openModals[openModals.length - 1] === self) closeRef.current();
     };
-    if (isOpen) {
-      document.addEventListener('keydown', handleEscape);
-      document.body.style.overflow = 'hidden';
-    }
+    document.addEventListener('keydown', handleEscape);
+    document.body.style.overflow = 'hidden';
     return () => {
+      openModals.splice(openModals.indexOf(self), 1);
       document.removeEventListener('keydown', handleEscape);
-      document.body.style.overflow = '';
+      if (openModals.length === 0) document.body.style.overflow = '';
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
