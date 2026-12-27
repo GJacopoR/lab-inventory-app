@@ -23,6 +23,7 @@ Sul server (Docker attivo, checkout su un tag di rilascio), un solo punto d'ingr
 ./inventory backup                              # backup adesso
 ./inventory backup-schedule                     # macOS: piano del backup pianificato (install per attivarlo)
 ./inventory update v1.2.0                       # update con backup, check-data, migrazione e rollback automatico
+./inventory users                               # utenti: elenco, nuovo, password, ruolo, disattiva
 ./inventory stop
 ```
 

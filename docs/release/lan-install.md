@@ -22,6 +22,7 @@ duplica la logica: richiama gli script descritti nelle sezioni seguenti.
 ./inventory backup                              # backup adesso (§8); --list, --verify
 ./inventory restore latest --check              # prova di restore (§8.6)
 ./inventory update v1.2.0                       # update a un tag di rilascio (§9.2)
+./inventory users                               # elenco degli utenti; add, password, role, disable, enable (§6)
 ./inventory stop                                # ferma i container; dati e volumi restano
 ```
 
@@ -34,6 +35,7 @@ duplica la logica: richiama gli script descritti nelle sezioni seguenti.
 | `logs [servizio] [-n N] [-f]` | `lan-compose.sh logs` | Default: tutti i servizi, 100 righe |
 | `backup`, `restore`, `update <tag>` | `lan-backup.sh`, `lan-restore.sh`, `lan-update.sh` | Stesse opzioni degli script |
 | `doctor` | `lan-install.sh --check-permissions` più controlli propri | Vedi sotto. Esito 1 se c'è almeno un PROBLEMA |
+| `users [list\|add\|password\|role\|disable\|enable]` | `lan-compose.sh run --rm --no-deps backend python -m app.cli …` | Utenti e accessi (§6, Utenti). Serve il database avviato e, per le password, un terminale |
 | `install`, `smoke` | `lan-install.sh`, `lan-smoke.mjs` | `smoke` prende `--base` e `--http-base` da `lan.conf` |
 
 **Cartella di stato**: `--state-dir <cartella>` (prima del comando), altrimenti `LAN_STATE_DIR`,
@@ -189,7 +191,7 @@ Lo script, in ordine:
 8. controlla `/ready` attraverso nginx (200) e riporta lo stato dell'OCR;
 9. se il terminale è interattivo, propone di creare il primo admin con
    `python -m app.cli create-user` (email, ruolo e password chiesti dal prompt, mai sulla riga
-   di comando);
+   di comando). Se l'utente esiste già lo dice, non cambia nulla e l'installazione prosegue;
 10. installa il timer di backup se c'è systemd e la cartella delle unità è scrivibile; altrimenti
    indica il comando con `sudo` (o cron, §8.4).
 
@@ -201,11 +203,7 @@ Opzioni: `scripts/lan-install.sh --help` (porte, indirizzo di bind, nome del pro
 immagine e memoria dell'OCR, cartella dei certificati, backup: `--backup-dir`,
 `--backup-copy-dir`, `--backup-schedule`, `--backup-user`, `--no-backup-timer`).
 
-Primo admin in un secondo momento:
-
-```bash
-scripts/lan-compose.sh run --rm --no-deps backend python -m app.cli create-user
-```
+Primo admin in un secondo momento: `./inventory users add` (§6, Utenti).
 
 ## 6. Esercizio
 
@@ -234,6 +232,32 @@ Controlla `/health`, `/ready`, `index.html` e `sw.js` senza cache, deep link del
 redirect da HTTP, login con cookie `Secure` e `HttpOnly`, upload da 20 MB, e con
 `--ocr-fixture` anche OCR, review, create-lots e inventario. `--insecure` disattiva la
 verifica TLS: solo per lo stack di prova con certificato autofirmato.
+
+### Utenti
+
+Non c'è una pagina dell'app per gli utenti: si gestiscono dal server (D54). Se il nome manca viene
+chiesto; la password si digita due volte, almeno 8 caratteri, e non compare a video né nella riga
+di comando.
+
+```bash
+./inventory users                                   # elenco: utente, ruolo, attivo o disattivato, data di creazione
+./inventory users add                               # nuovo utente: email, ruolo, password
+./inventory users password mario@azienda.it         # password nuova
+./inventory users role mario@azienda.it operatore   # ruolo: admin, operatore, lettura
+./inventory users disable mario@azienda.it          # chi lascia il laboratorio
+./inventory users enable mario@azienda.it           # riattiva, con la password che aveva
+```
+
+- **disable**: l'utente non entra più e i dispositivi già collegati sono esclusi alla prima
+  richiesta. I dati che ha registrato restano: gli utenti non si cancellano.
+- **password**: tutte le sessioni dell'utente si chiudono. Un dispositivo già collegato può
+  lavorare ancora per i minuti che restano al suo accesso (al massimo 15), poi deve rientrare con
+  la password nuova. Per escludere subito qualcuno: `disable`.
+- **role**: vale dalla richiesta successiva; i pulsanti si aggiornano ricaricando l'app.
+- **add** su un utente che esiste già: esito 1, password e ruolo restano quelli di prima.
+- L'unico amministratore attivo non si può disattivare né declassare.
+
+Esiti: 0 fatto, 1 rifiutato o annullato, 2 database non raggiungibile.
 
 ### Rotazione dei segreti
 
