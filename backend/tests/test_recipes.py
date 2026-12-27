@@ -3,10 +3,11 @@ import asyncio
 from datetime import date, datetime, timezone
 
 import pytest
+from fastapi import HTTPException
 from httpx import AsyncClient
 from sqlalchemy.exc import IntegrityError
 
-from app.api.v1.recipes import expiry_date, next_lot_code
+from app.api.v1.recipes import expiry_date, get_recipe, next_lot_code, update_recipe
 from app.auth.security import hash_password
 from app.config import settings
 from app.models import Movement, Product, RecipePreparation, RoleEnum, User
@@ -174,6 +175,26 @@ class TestRecipes:
         assert [(i["product_id"], i["quantity"], i["position"]) for i in updated["ingredients"]] == [
             (products["latte"], 2.0, 0), (products["farina"], 3.5, 1)]
 
+    async def test_update_conflict_when_recipe_changed_meanwhile(self, client: AsyncClient, test_user, products):
+        """D53: due persone aprono la stessa ricetta; chi salva per secondo non cancella le modifiche del primo."""
+        await login(client, OPERATORE)
+        recipe = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
+        url, seen = f"/api/v1/recipes/{recipe['id']}", recipe["updated_at"]
+        first = await client.put(url, json=recipe_body(products, expected_yield=6, expected_updated_at=seen))
+        assert first.status_code == 200, first.text
+        assert first.json()["updated_at"] != seen
+        second = await client.put(url, json=recipe_body(products, name="Altro nome", expected_updated_at=seen))
+        assert second.status_code == 409, second.text
+        assert second.json()["detail"]["code"] == "recipe_changed"
+        got = (await client.get(url)).json()
+        assert got["name"] == "Pane al latte" and got["expected_yield"] == 6.0, "resta la prima modifica"
+        assert len(got["ingredients"]) == 3
+        # Riletta la ricetta, la modifica passa; senza il campo (client vecchi) nessun controllo.
+        again = await client.put(url, json=recipe_body(products, name="Altro nome", expected_updated_at=got["updated_at"]))
+        assert again.status_code == 200 and again.json()["name"] == "Altro nome"
+        assert (await client.put(url, json=recipe_body(products))).status_code == 200
+        assert (await client.put(url, json=recipe_body(products, expected_updated_at="ieri"))).status_code == 422
+
     async def test_list_archive_restore_and_rbac(self, client: AsyncClient, test_user, admin_user, lettura_user, products):
         await login(client, OPERATORE)
         recipe = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
@@ -302,6 +323,28 @@ class TestPreparations:
         monkeypatch.setattr(settings, "lot_code_prefix", "PROD")
         r = await client.post(f"/api/v1/recipes/{recipe['id']}/preparations", json=dict(PREP, produced_at="2026-04-01"))
         assert r.json()["lot_code"] == "PROD20260401-03"
+
+
+async def test_concurrent_updates_only_one_wins(client: AsyncClient, test_user, products):
+    """D53: due salvataggi nello stesso istante, partiti dalla stessa lettura: uno solo passa."""
+    import app.database as db_module
+    from app.schemas.recipe import RecipeUpdateIn
+
+    await login(client, OPERATORE)
+    recipe = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
+
+    async def save(name: str) -> str:
+        data = RecipeUpdateIn(**recipe_body(products, name=name, expected_updated_at=recipe["updated_at"]))
+        async with db_module.AsyncSessionLocal() as session:
+            try:
+                return (await update_recipe(recipe["id"], data, test_user, session)).name
+            except HTTPException as exc:
+                return exc.detail["code"]
+
+    results = await asyncio.gather(save("Di Anna"), save("Di Luca"))
+    assert results.count("recipe_changed") == 1, results
+    async with db_module.AsyncSessionLocal() as session:
+        assert (await get_recipe(recipe["id"], test_user, session)).name in results
 
 
 async def test_concurrent_lot_codes_are_unique(setup_database):
