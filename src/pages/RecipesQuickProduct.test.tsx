@@ -134,6 +134,27 @@ describe('creazione del prodotto', () => {
     expect(screen.getAllByDisplayValue('g')).toHaveLength(1);
   });
 
+  it('"Cambia" toglie anche l\'unità: il prodotto creato dopo porta la sua', async () => {
+    const input = await searchIngredient('sale');
+    fireEvent.click(screen.getByRole('button', { name: /Sale grosso/ }));
+    expect(screen.getAllByDisplayValue('kg')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cambia' }));
+    expect(input).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('kg')).toBeNull();
+    const again = screen.getByLabelText('Prodotto ingrediente 1');
+    fireEvent.focus(again);
+    fireEvent.change(again, { target: { value: 'Sale fino' } });
+    await waitFor(() => expect(screen.queryByText('Ricerca…')).toBeNull());
+    fireEvent.click(createEntry()!);
+    const dialog = within(await screen.findByTestId('quick-product-form'));
+    fireEvent.change(dialog.getByLabelText('Unità di misura'), { target: { value: 'g' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Crea prodotto' }));
+    expect(await screen.findByTestId('ingredient-product-1-selected')).toHaveTextContent('Sale fino');
+    await waitFor(() => expect(screen.getAllByDisplayValue('g')).toHaveLength(1));
+    expect(screen.queryByDisplayValue('kg')).toBeNull();
+  });
+
   it('allergeni chiusi senza conferma con Esc: resta la ricetta con il prodotto scelto', async () => {
     const dialog = await openDialog();
     fireEvent.change(dialog.getByLabelText('Unità di misura'), { target: { value: 'kg' } });

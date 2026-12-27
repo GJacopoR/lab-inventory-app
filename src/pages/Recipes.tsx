@@ -265,6 +265,8 @@ function CreateRecipeModal({
                       onChange={(p) => {
                         updateIngredient(idx, 'productId', p ? String(p.id) : '');
                         updateIngredient(idx, 'productName', p ? p.name : '');
+                        // L'unità era del prodotto tolto: il prossimo porta la sua.
+                        if (!p) updateIngredient(idx, 'unit', '');
                         if (p && !ing.unit && ['kg', 'g', 'l', 'ml', 'pz'].includes(p.defaultUnit)) {
                           updateIngredient(idx, 'unit', p.defaultUnit);
                         }
