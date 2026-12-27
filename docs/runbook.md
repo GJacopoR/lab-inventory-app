@@ -17,6 +17,7 @@ On the LAN server everything goes through `./inventory` (details and checks:
 - `./inventory status` - containers, health, version, URL, last backup (date and outcome), disk
 - `./inventory doctor` - stable IP, ports, Docker memory, umask, disk, certificate, restart policy; exit 1 on problems
 - `./inventory logs [service] [-n N] [-f]`, `./inventory backup`, `./inventory restore <backup|latest> <mode>`
+- `./inventory backup-schedule [plan|install|status|remove]` - macOS only: hourly check that runs the missing daily backup and warns after `LAN_BACKUP_ALERT_HOURS` (default 36) without one; `plan` (default) changes nothing (`docs/release/lan-install.md` §8.4)
 - `./inventory update <tag>` - then `./inventory restore latest --check` (the update backup replaces the same-day one, audit D35)
 - `./inventory stop`
 
