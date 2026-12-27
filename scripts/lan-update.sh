@@ -17,8 +17,8 @@
 #      versione precedente;
 #   6. switch: LAN_IMAGE_TAG=TAG in lan.conf, "git checkout --detach TAG", avvio di backend e web
 #      con attesa dei controlli di salute, /ready dal backend e, se c'è web, attraverso nginx;
-#   7. se il passo 6 fallisce: rollback automatico (scripts/lan-rollback.sh), salvo
-#      --no-auto-rollback.
+#   7. se il passo 6 fallisce: copia dei log di TAG in <stato>/logs/ e rollback automatico
+#      (scripts/lan-rollback.sh), salvo --no-auto-rollback.
 # Il servizio OCR non viene toccato (immagine in LAN_OCR_IMAGE). La versione precedente resta
 # in release.previous per lan-rollback.sh; ogni update finisce in releases.log.
 #
@@ -87,22 +87,22 @@ newcompose() { (cd "$BUILD_DIR" && LAN_IMAGE_TAG="$TAG" docker compose -f "$BUIL
 db_sh() { compose exec -T db sh -c "$@"; }
 running() { [ -n "$(compose ps --status running -q "$1" 2>/dev/null)" ]; }
 has_container() { [ -n "$(compose ps -a -q "$1" 2>/dev/null)" ]; }
-# Copia dei log della versione che sta per fermarsi (D26): i container nuovi partono con i log vuoti.
+# Copia dei log della versione $1 che sta per fermarsi (D26): i container nuovi partono con i log vuoti.
 # Per ogni servizio le ultime 100.000 righe, al massimo 10 MB; restano gli ultimi 5 file.
 save_logs() {
-  local dir="$STATE_DIR/logs" file tmp s old
-  file="$dir/$CUR_TAG-$(date -u +%Y%m%dT%H%M%SZ).txt"
+  local tag="$1" dir="$STATE_DIR/logs" file tmp s old
+  file="$dir/$tag-$(date -u +%Y%m%dT%H%M%SZ).txt"
   tmp="$file.tmp"
   mkdir -p "$dir" && chmod 700 "$dir" || return 1
   (umask 077 && : > "$tmp") || return 1
   for s in $SERVICES; do
-    { echo "=== $s ($CUR_TAG)" && compose logs --no-color --timestamps --tail 100000 "$s" 2>&1 | tail -c 10000000; } >> "$tmp" \
+    { echo "=== $s ($tag)" && compose logs --no-color --timestamps --tail 100000 "$s" 2>&1 | tail -c 10000000; } >> "$tmp" \
       || { rm -f -- "$tmp"; return 1; }
   done
   mv -- "$tmp" "$file" || return 1
   # shellcheck disable=SC2012
   ls -1t "$dir"/*-????????T??????Z.txt | tail -n +6 | while IFS= read -r old; do rm -f -- "$old"; done
-  lb_log "Log della versione $CUR_TAG salvati in $file."
+  lb_log "Log della versione $tag salvati in $file."
 }
 db_revision() { db_sh 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT version_num FROM alembic_version"' | tr -d '\r' | head -n 1; }
 
@@ -184,7 +184,7 @@ esac
 REV_BEFORE="$(db_revision)"
 RESTART=""
 for s in $SERVICES; do if running "$s"; then RESTART="$RESTART $s"; fi; done
-save_logs || lb_log "Attenzione: log della versione $CUR_TAG non salvati; l'update prosegue."
+save_logs "$CUR_TAG" || lb_log "Attenzione: log della versione $CUR_TAG non salvati; l'update prosegue."
 STEP="migrazione"
 step "Fermo di$RESTART e migrazione (revisione attuale ${REV_BEFORE:-nessuna})"
 T_DOWN="$(date +%s)"
@@ -243,6 +243,8 @@ if [ "$healthy" != "1" ]; then
   if [ "$AUTO_ROLLBACK" = "1" ]; then
     STEP="controlli di salute di $TAG (rollback automatico eseguito)"
     lb_err "la nuova versione non è sana: rollback automatico a $CUR_TAG."
+    # Il rollback ricrea i container: il motivo del guasto è solo nei loro log.
+    save_logs "$TAG" || lb_log "Attenzione: log della versione $TAG non salvati; il rollback prosegue."
     lb_lock_release "$STATE_DIR"
     "$ROOT/scripts/lan-rollback.sh" --state-dir "$STATE_DIR" --wait-timeout "$WAIT_TIMEOUT" \
       || lb_err "anche il rollback automatico è fallito: vedi docs/release/lan-install.md §9.5."

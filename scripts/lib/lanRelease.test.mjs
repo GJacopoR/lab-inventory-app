@@ -206,6 +206,28 @@ test('update: log non salvabili → avviso, l’update va avanti e non lascia fi
   assert.equal(blocked.confTag(), 'v2');
 });
 
+test('update: nuova versione non sana → i suoi log si salvano prima del rollback automatico (D26)', () => {
+  const sb = sandbox();
+  fs.writeFileSync(path.join(sb.fake, 'ready-fail'), '');
+  const res = sb.run('lan-update.sh', ['v2']);
+  assert.match(res.out, /ROLLBACK COMPLETATO: v2 -> v1/);
+  // Il rollback ricrea i container: dopo, i log della v2 non ci sono più.
+  assertOrder(sb.dockerLog(), ['up -d --wait', 'logs --no-color', 'alembic downgrade']);
+  const dir = path.join(sb.state, 'logs');
+  const names = fs.readdirSync(dir).sort();
+  assert.deepEqual(names.map((n) => n.replace(/\d{8}T\d{6}Z/, 'DATA')), ['v1-DATA.txt', 'v2-DATA.txt']);
+  assert.match(fs.readFileSync(path.join(dir, names[1]), 'utf8'), /=== backend \(v2\)\n.*riga di backend\n/);
+  assert.ok(res.out.includes(`Log della versione v2 salvati in ${path.join(dir, names[1])}.`), res.out);
+
+  // Log non salvabili: il rollback si fa lo stesso.
+  const failing = sandbox();
+  fs.writeFileSync(path.join(failing.fake, 'ready-fail'), '');
+  const other = failing.run('lan-update.sh', ['v2'], { FAKE_FAIL: 'logs' });
+  assert.match(other.out, /log della versione v2 non salvati; il rollback prosegue/);
+  assert.match(other.out, /ROLLBACK COMPLETATO: v2 -> v1/);
+  assert.equal(failing.confTag(), 'v1');
+});
+
 test('update con web: build di backend e web, /ready controllato anche attraverso nginx', () => {
   const sb = sandbox();
   fs.writeFileSync(path.join(sb.dir, 'bin', 'curl'), '#!/usr/bin/env bash\necho "curl $*" >> "$FAKE_LOG"\nprintf 200\n', { mode: 0o755 });
