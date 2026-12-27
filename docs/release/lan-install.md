@@ -237,7 +237,8 @@ verifica TLS: solo per lo stack di prova con certificato autofirmato.
 
 Non c'è una pagina dell'app per gli utenti: si gestiscono dal server (D54). Se il nome manca viene
 chiesto; la password si digita due volte, almeno 8 caratteri, e non compare a video né nella riga
-di comando.
+di comando. Per `add` e `password` serve un terminale (da un altro computer `ssh -t`, non `ssh`), senza
+`|` o `>`: altrimenti il comando si rifiuta, perché la password si vedrebbe mentre la si digita.
 
 ```bash
 ./inventory users                                   # elenco: utente, ruolo, attivo o disattivato, data di creazione
@@ -256,6 +257,7 @@ di comando.
 - **role**: vale dalla richiesta successiva; i pulsanti si aggiornano ricaricando l'app.
 - **add** su un utente che esiste già: esito 1, password e ruolo restano quelli di prima.
 - L'unico amministratore attivo non si può disattivare né declassare.
+- Dopo un restore sui dati in uso gli utenti tornano quelli del backup: ricontrollarli (§8.6).
 
 Esiti: 0 fatto, 1 rifiutato o annullato, 2 database non raggiungibile.
 
@@ -469,6 +471,17 @@ il DB in uso non viene mai sovrascritto: la modalità è obbligatoria.
 Il backup e il codice devono essere compatibili: un backup con una revisione Alembic **più
 vecchia** del codice viene portato a head da `migrate` al riavvio; un backup **più recente** del
 codice va ripristinato dopo aver installato il tag di rilascio corrispondente (PR-10d).
+
+**Utenti dopo un restore.** `--replace-live` e il rollback con `--restore-backup` (§9.3) riportano anche
+gli utenti allo stato del backup: chi è stato disattivato dopo il backup torna attivo e valgono di nuovo
+le password e i ruoli di allora. Tornano anche le sessioni: un dispositivo già collegato al momento del
+backup, e non più usato da allora, può rientrare senza password finché la sessione non scade (7 giorni);
+gli altri devono fare di nuovo l'accesso. Appena finito il restore:
+
+1. `./inventory users`: confrontare l'elenco con le persone che lavorano davvero in laboratorio;
+2. ripetere `users disable` per chi se n'è andato;
+3. ripetere `users password` e `users role` per i cambi fatti dopo il backup, e `users add` per gli
+   utenti creati dopo. `users password` chiude anche le sessioni tornate valide.
 
 ### 8.7 Prova di restore mensile, RPO e RTO
 
