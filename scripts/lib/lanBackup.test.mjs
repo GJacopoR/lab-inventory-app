@@ -33,7 +33,8 @@ case "$args" in
     if [ "\${FAKE_FAIL:-}" = read-counters ]; then echo "psql: errore simulato" >&2; exit 2; fi
     echo "\${FAKE_LIVE_COUNTERS:-t}" ;;
   *"FROM users ORDER BY id"*) if [ -e "$FAKE_LOG.dropped" ]; then echo '1|1700000000.5'; else echo "\${FAKE_LIVE_INSTALLATION-1|1700000000.5}"; fi ;;
-  *"SELECT day, last_value FROM lot_code_counters"*) printf '2026-12-26|7\n2026-12-27|104\n' ;;
+  *"SELECT day, last_value FROM lot_code_counters"*)
+    if [ -e "$FAKE_LOG.dropped" ]; then printf '%s\n' "\${FAKE_BACKUP_ROWS-2026-12-27|99}"; else printf '2026-12-26|7\n2026-12-27|104\n'; fi ;;
   *"psql"*"-f -"*) cat > "$FAKE_LOG.sql"; if [ "\${FAKE_FAIL:-}" = raise-counters ]; then echo "psql: errore simulato" >&2; exit 3; fi ;;
   *"SELECT 1 FROM pg_database"*) case "$args" in *restore_check_*|*"'restored'"*) ;; *) [ "\${FAKE_LIVE_EXISTS:-1}" = 1 ] && echo 1 ;; esac ;;
   *"pg_restore --list"*) cat >/dev/null; printf ';\\n1; 0 0 TABLE DATA public lots\\n' ;;
@@ -404,6 +405,8 @@ test('restore --replace-live: ultimi codici lotto sconosciuti → margine di 50 
     'server appena reinstallato, ancora senza utenti': { FAKE_LIVE_INSTALLATION: '' },
     'DB in uso senza contatori': { FAKE_LIVE_COUNTERS: 'f' },
     'contatori del DB in uso non leggibili': { FAKE_FAIL: 'read-counters' },
+    'stessa installazione ma più vecchia del backup: manca un giorno': { FAKE_BACKUP_ROWS: '2026-12-27|99\n2026-12-28|5' },
+    'stessa installazione ma più vecchia del backup: valore più alto': { FAKE_BACKUP_ROWS: '2026-12-26|10\n2026-12-27|99' },
   };
   for (const [label, env] of Object.entries(cases)) {
     const res = restoreLive(env);
@@ -445,7 +448,17 @@ test('restore --replace-live interrotto a metà: il successivo non si fida dei c
   const broken = restoreLive({ FAKE_FAIL: 'pg_restore' }, sb);
   assert.notEqual(broken.code, 0);
   assert.match(broken.out, /restore interrotto/);
-  assert.match(restoreLive({}, sb).sql, /last_value \+ 50;/);
+  const retry = (env = {}) => {
+    fs.rmSync(`${sb.log}.sql`, { force: true });
+    fs.rmSync(`${sb.log}.dropped`, { force: true });
+    const res = run(RESTORE, ['--state-dir', sb.state, broken.backup, '--replace-live'], sb.env, env);
+    return { ...res, sql: fs.existsSync(`${sb.log}.sql`) ? fs.readFileSync(`${sb.log}.sql`, 'utf8') : '' };
+  };
+  // Con il DB incompleto ancora al suo posto il restore può anche rifiutarsi: mai contatori presi da lì.
+  const again = retry();
+  assert.doesNotMatch(again.sql, /GREATEST/);
+  if (again.code === 0) assert.match(again.sql, /last_value \+ 50;/);
+  else assert.match(retry({ FAKE_LIVE_EXISTS: '0' }).sql, /last_value \+ 50;/);
 });
 
 // --- Timer systemd ------------------------------------------------------------------------

@@ -96,13 +96,15 @@ db_sql() { db_sh 'psql -U "$POSTGRES_USER" -d "$1" -qAtc "$2"' sh "$1" "$2" | tr
 # ripetono codici già stampati dopo il backup: due prodotti diversi con lo stesso lotto. Perciò si
 # leggono i contatori del DB in uso prima di cancellarlo e, dopo il restore, nessun giorno resta
 # sotto quei valori. Se il DB in uso non c'è, non si legge, è di un'altra installazione (server
-# perso e appena reinstallato) o è quello lasciato a metà da un restore interrotto, gli ultimi
-# numeri non si possono sapere: si lascia un margine.
+# perso e appena reinstallato), è più vecchio del backup (server di riserva ripristinato tempo fa) o è
+# quello lasciato a metà da un restore interrotto, gli ultimi numeri non si possono sapere: si lascia
+# un margine.
 LOT_CODE_MARGIN=50
 # Giorni prima del backup compresi nel margine: una preparazione si può registrare anche dopo, con
 # la vera data di produzione (al massimo un anno prima), più un giorno per il fuso orario.
 LOT_CODE_PAST_DAYS=367
 SQL_HAS_COUNTERS="SELECT to_regclass('public.lot_code_counters') IS NOT NULL"
+SQL_COUNTERS="SELECT day, last_value FROM lot_code_counters ORDER BY day"
 # Il primo utente creato identifica l'installazione: gli utenti non si cancellano.
 SQL_INSTALLATION="SELECT id, extract(epoch FROM created_at) FROM users ORDER BY id LIMIT 1"
 LIVE_INSTALLATION=""
@@ -117,14 +119,25 @@ read_lot_counters() {
   [ ! -e "$COUNTERS_PENDING" ] || return 1
   [ "$(db_sql "$LIVE_DB" "$SQL_HAS_COUNTERS")" = "t" ] || return 1
   installation="$(db_sql "$LIVE_DB" "$SQL_INSTALLATION")" || return 1
-  counters="$(db_sql "$LIVE_DB" "SELECT day, last_value FROM lot_code_counters ORDER BY day")" || return 1
+  counters="$(db_sql "$LIVE_DB" "$SQL_COUNTERS")" || return 1
   LIVE_INSTALLATION="$installation"
   LIVE_COUNTERS="$counters"
 }
 
+# 0 se i contatori del DB in uso ($1) hanno tutti i giorni di quelli del backup ($2), con valori almeno
+# uguali. I contatori non diminuiscono mai: altrimenti il DB in uso era più vecchio del backup.
+counters_cover() {
+  printf '%s\n' "$1" '#' "$2" | awk -F'|' '
+    $0 == "#" { backup = 1; next }
+    NF != 2 { next }
+    !backup { live[$1] = $2 + 0; next }
+    !($1 in live) || live[$1] < $2 + 0 { older = 1 }
+    END { exit older + 0 }'
+}
+
 # Dopo il restore. Restituisce 1 se la numerazione non è stata riportata avanti.
 raise_lot_counters() {
-  local has installation day values="" sql
+  local has installation restored day values="" sql
   has="$(db_sql "$LIVE_DB" "$SQL_HAS_COUNTERS")" || return 1
   if [ "$has" != "t" ]; then
     lb_log "Codici lotto: il backup è di una versione senza numerazione automatica."
@@ -132,7 +145,8 @@ raise_lot_counters() {
     return 0
   fi
   installation="$(db_sql "$LIVE_DB" "$SQL_INSTALLATION")" || return 1
-  if [ -n "$LIVE_INSTALLATION" ] && [ "$installation" = "$LIVE_INSTALLATION" ]; then
+  restored="$(db_sql "$LIVE_DB" "$SQL_COUNTERS")" || return 1
+  if [ -n "$LIVE_INSTALLATION" ] && [ "$installation" = "$LIVE_INSTALLATION" ] && counters_cover "$LIVE_COUNTERS" "$restored"; then
     values="$(printf '%s\n' "$LIVE_COUNTERS" | awk -F'|' 'NF == 2 { printf "%s(\047%s\047, %d)", sep, $1, $2; sep = ", " }')"
     [ -n "$values" ] || return 0
     sql="INSERT INTO lot_code_counters (day, last_value) VALUES $values
@@ -149,7 +163,7 @@ raise_lot_counters() {
   if [ -n "$values" ]; then
     lb_log "Codici lotto: la numerazione prosegue da dove era arrivata, nessun codice già stampato si ripete."
   else
-    lb_log "ATTENZIONE: gli ultimi codici lotto stampati dopo il backup non si possono sapere (il database in uso mancava, era incompleto o di un'altra installazione)."
+    lb_log "ATTENZIONE: gli ultimi codici lotto stampati dopo il backup non si possono sapere (il database in uso mancava, era incompleto, di un'altra installazione o più vecchio del backup)."
     lb_log "Per non ripeterli la numerazione salta avanti di $LOT_CODE_MARGIN: un codice come ...-$((LOT_CODE_MARGIN + 1)) è normale. Fai subito un backup nuovo (scripts/lan-backup.sh): contiene la numerazione aggiornata."
   fi
 }
