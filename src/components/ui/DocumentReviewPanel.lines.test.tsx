@@ -70,6 +70,50 @@ const useProduct = async (name: string) =>
 const confirm = () => fireEvent.click(screen.getByRole('button', { name: 'Conferma e crea lotti' }));
 const sentItems = () => vi.mocked(createLots).mock.calls[0][1].items;
 
+describe('DocumentReviewPanel: salvataggio e carico in rapida successione (D64)', () => {
+  /** Rilettura della revisione tenuta ferma: è la finestra in cui il tocco partiva dalla versione vecchia. */
+  function holdReload() {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(getReview).mockImplementation(async () => {
+      await gate;
+      return { ...saved, reviewedAt: null, reviewedBy: 1 } as never;
+    });
+    return release;
+  }
+
+  it('fino alla rilettura niente messaggio di successo e niente tocchi; poi un solo salvataggio e i lotti', async () => {
+    await openReview([ocrItem('a', 'Burro', 12, 'kg')]);
+    await useProduct('Burro');
+    const release = holdReload();
+    fireEvent.click(screen.getByRole('button', { name: 'Salva revisione' }));
+    await screen.findByRole('button', { name: 'Salvataggio…' });
+    await waitFor(() => expect(getReview).toHaveBeenCalled());
+    expect(screen.queryByText('Revisione salvata con successo.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Conferma e crea lotti' })).toBeDisabled();
+    expect(field(lines()[0], 'Quantità')).toBeDisabled();
+
+    release();
+    await screen.findByText('Revisione salvata con successo.');
+    confirm();
+    await waitFor(() => expect(createLots).toHaveBeenCalledTimes(1));
+    expect(saveReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('salvata ma non riletta: resta salvata e il carico riparte dalla versione nuova', async () => {
+    await openReview([ocrItem('a', 'Burro', 12, 'kg')]);
+    await useProduct('Burro');
+    vi.mocked(getReview).mockRejectedValue(new Error('Network Error'));
+    fireEvent.click(screen.getByRole('button', { name: 'Salva revisione' }));
+    await screen.findByText('Revisione salvata con successo.');
+    fireEvent.change(field(lines()[0], 'Quantità'), { target: { value: '15' } });
+    confirm();
+    await waitFor(() => expect(createLots).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(saveReview).mock.calls.map((c) => c[1].version)).toEqual([0, 1]);
+    expect(sentItems()[0].quantity).toBe(15);
+  });
+});
+
 describe('DocumentReviewPanel: un solo elenco di righe (D46)', () => {
   it('quantità e lotto corretti nel primo blocco: li vede il secondo, la revisione salvata e il carico', async () => {
     await openReview([ocrItem('a', 'Burro', 12, 'kg')]);

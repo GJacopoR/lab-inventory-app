@@ -122,6 +122,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   // Nomi dei prodotti scelti, per mostrarli nella riga.
   const [productNames, setProductNames] = useState<Record<number, string>>({});
   const [isCreatingLots, setIsCreatingLots] = useState(false);
+  // Salvataggio e rilettura in corso: niente tocchi né modifiche, partirebbero dalla versione vecchia (D64).
+  const [savingReview, setSavingReview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [globalMessage, setGlobalMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -297,6 +299,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   const handleSaveReview = useCallback(async (): Promise<boolean> => {
     if (!review) return false;
     clearMessages();
+    setSavingReview(true);
     try {
       const header: ReviewHeader = review.header as ReviewHeader;
       const items: ReviewLineItem[] = (review.items as unknown as ReviewLineItem[]).map((item, idx) => ({
@@ -304,11 +307,19 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         id: item.id ?? `line-${idx}`,
       }));
       await saveReview(documentId, { header, items, version: review.version });
+      // Il messaggio solo dopo la rilettura: chi toccava subito "Conferma e crea lotti" rimandava la
+      // versione vecchia e riceveva un conflitto con sé stesso (D64).
+      const fresh = await getReview(documentId).catch(() => null);
+      if (fresh) loadServerReview(fresh);
+      else {
+        // Salvata ma non riletta (rete): i dati a schermo sono quelli salvati, la versione è la successiva.
+        setReview((prev: any) => ({ ...prev, version: review.version + 1 }));
+        setDirty(false);
+      }
       setGlobalMessage({
         text: 'Revisione salvata con successo.',
         type: 'success',
       });
-      loadServerReview(await getReview(documentId));
       return true;
     } catch (err: any) {
       const status = err?.response?.status;
@@ -331,6 +342,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       }
       setError(apiErrorMessage(err, 'Errore durante il salvataggio della review.'));
       return false;
+    } finally {
+      setSavingReview(false);
     }
   }, [documentId, review, clearMessages, setConflictVersion]);
 
@@ -817,7 +830,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     const items = review?.items ?? ocrResult?.items ?? [];
 
     return (
-      <>
+      <fieldset disabled={savingReview} aria-busy={savingReview} className="min-w-0 space-y-6">
         <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-6">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
             Review documento
@@ -870,7 +883,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             disabled={isCreatingLots || !review}
             className="w-full sm:w-auto"
           >
-            Salva revisione
+            {savingReview ? 'Salvataggio…' : 'Salva revisione'}
           </Button>
           <Button
             onClick={handleCreateLots}
@@ -921,7 +934,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             </div>
           )}
         </div>
-      </>
+      </fieldset>
     );
   };
 
