@@ -113,14 +113,15 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await page.getByRole('button', { name: 'Nuova ricetta' }).click();
     const modal = page.locator('form').filter({ hasText: 'Ingredienti' });
     await modal.locator('input').first().fill(recipeName);
-    await modal.getByLabel('Value').first().fill('5');
+    // Quantità con la virgola (D50): il browser rifiutava 1,5 e 0,5.
+    await modal.getByLabel('Resa prevista', { exact: true }).fill('1,5');
     await modal.locator('select').first().selectOption('kg');
     await modal.getByRole('button', { name: 'Aggiungi' }).click();
     // Ingrediente cercato nel backend (D31), non scelto da un elenco precaricato.
     await modal.getByLabel('Prodotto ingrediente 1').fill(productName);
     await modal.getByRole('button', { name: new RegExp(productName) }).click();
     await expect(modal.getByTestId('ingredient-product-1-selected')).toHaveText(productName);
-    await modal.getByLabel('Value').nth(1).fill('3');
+    await modal.getByLabel('Quantità ingrediente 1', { exact: true }).fill('0,5');
     await modal.locator('select').nth(1).selectOption('kg');
     await modal.getByRole('button', { name: 'Crea' }).click();
 
@@ -128,8 +129,20 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(page.locator('h1', { hasText: recipeName })).toBeVisible({ timeout: 15000 });
     await expect(page.locator('table').getByText(productName)).toBeVisible();
 
+    // Quantità svuotata: resta vuota e la preparazione è rifiutata (prima usava la resa).
+    await page.getByRole('button', { name: 'Prepara e stampa etichetta' }).click();
+    const prepared = page.getByLabel('Quantità preparata', { exact: true });
+    await expect(prepared).toHaveValue('1,5');
+    await prepared.fill('');
+    await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+    await expect(page.getByTestId('prep-quantity-error')).toBeVisible();
+    await expect(prepared).toHaveValue('');
+    await prepared.fill('0,75');
+    await page.getByRole('button', { name: 'Annulla' }).click();
+
     const preview = await prepareFromDetail(page);
     await expect(preview.locator('.print-title')).toHaveText(recipeName);
+    await expect(preview.locator('.print-qty')).toHaveText('Quantità netta: 0,75 kg');
     // Data UTC, come il server (recipes.py: produced_at = datetime.now(timezone.utc).date() quando il
     // client non la invia). Con la data locale il test falliva tra le 00:00 e le 01:00 ora italiana
     // (le 02:00 con l'ora legale): il lotto era già "di ieri" in UTC.
@@ -148,6 +161,7 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     const prepId = Number(new URL(page.url()).searchParams.get('prep'));
     const saved = await (await api(`/api/v1/preparations/${prepId}`, { token: t })).json();
     await expect(preview.locator('.print-lot')).toHaveText(saved.lot_code);
+    expect(saved.produced_quantity).toBe(0.75);
     // Codice lotto e data di produzione usano lo stesso giorno.
     expect(saved.lot_code.slice(1, 9)).toBe(String(saved.produced_at).replace(/-/g, ''));
   });
@@ -289,18 +303,18 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await page.getByRole('button', { name: 'Nuova ricetta' }).click();
     const modal = page.locator('form').filter({ hasText: 'Ingredienti' });
     await modal.locator('input').first().fill(recipeName);
-    await modal.getByLabel('Value').first().fill('5');
+    await modal.getByLabel('Resa prevista', { exact: true }).fill('5');
     await modal.locator('select').first().selectOption('kg');
     await modal.getByRole('button', { name: 'Aggiungi' }).click();
     await modal.getByLabel('Prodotto ingrediente 1').fill(productName);
     await modal.getByRole('button', { name: new RegExp(productName) }).click();
-    await modal.getByLabel('Value').nth(1).fill('3');
+    await modal.getByLabel('Quantità ingrediente 1', { exact: true }).fill('3');
     await modal.getByRole('button', { name: 'Aggiungi' }).click();
     const missing = modal.getByLabel('Prodotto ingrediente 2');
     await missing.fill(`Cozze non in catalogo ${stamp}`);
     // Invio nel campo di ricerca non invia il modulo.
     await missing.press('Enter');
-    await modal.getByLabel('Value').nth(2).fill('2');
+    await modal.getByLabel('Quantità ingrediente 2', { exact: true }).fill('2');
     await modal.locator('select').nth(2).selectOption('kg');
     await modal.getByRole('button', { name: 'Crea' }).click();
 
