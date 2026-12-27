@@ -7,7 +7,8 @@
 # revisione Alembic, ultimo backup (età, fallimenti, prova di restore), copia fuori sede,
 # timer di backup, scadenza del certificato e spazio libero. Non modifica nulla.
 # Esito 0 se tutto è in ordine, 1 se c'è almeno un problema (servizi non sani, /ready non 200,
-# ultimo backup fallito o più vecchio di LAN_STATUS_BACKUP_MAX_AGE_H ore, default 36,
+# ultimo backup fallito o più vecchio di LAN_BACKUP_ALERT_HOURS ore (lan.conf, default 36; variabile
+# LAN_STATUS_BACKUP_MAX_AGE_H per una sola esecuzione), backup non pianificato,
 # certificato in scadenza entro LAN_STATUS_CERT_MIN_DAYS giorni, default 14): adatto anche a
 # un controllo periodico.
 set -euo pipefail
@@ -21,14 +22,14 @@ if [ "${1:-}" = "--state-dir" ]; then
   [ -n "${2:-}" ] || { lb_err "--state-dir richiede una cartella."; exit 2; }
   STATE_DIR="$2"; shift 2
 fi
-case "${1:-}" in -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 [ $# -eq 0 ] || { lb_err "opzione sconosciuta: $1"; exit 2; }
 
 CONF="$STATE_DIR/lan.conf"
 [ -f "$CONF" ] || { lb_err "$CONF non trovato."; exit 1; }
 STATE_DIR="$(lb_abs_dir "$STATE_DIR")"
 CONF="$STATE_DIR/lan.conf"
-MAX_AGE_H="${LAN_STATUS_BACKUP_MAX_AGE_H:-36}"
+MAX_AGE_H="${LAN_STATUS_BACKUP_MAX_AGE_H:-$(lb_alert_hours "$CONF")}"
 CERT_MIN_DAYS="${LAN_STATUS_CERT_MIN_DAYS:-14}"
 
 PROBLEMS=0
@@ -109,9 +110,7 @@ if [ -z "$last" ]; then
   bad "ultimo backup" "nessun backup in $BDIR"
 else
   d="${last#backup-}"
-  epoch="$(date -u -d "${d:0:4}-${d:4:2}-${d:6:2} ${d:9:2}:${d:11:2}:${d:13:2}" +%s 2>/dev/null \
-    || date -u -j -f '%Y%m%dT%H%M%SZ' "$d" +%s 2>/dev/null || echo 0)"
-  age_h=$(( ($(date +%s) - epoch) / 3600 ))
+  age_h=$(( ($(date +%s) - $(lb_backup_epoch "$last")) / 3600 ))
   when="${d:0:4}-${d:4:2}-${d:6:2} ${d:9:2}:${d:11:2} UTC"
   if [ "$age_h" -le "$MAX_AGE_H" ]; then ok "ultimo backup" "$last ($when, $age_h h fa)"; else bad "ultimo backup" "$last ($when, $age_h h fa, oltre $MAX_AGE_H h)"; fi
   # Un backup fallito è già segnalato sopra (BACKUP_FAILED) come problema.
@@ -129,7 +128,13 @@ fi
 if [ -d "$BDIR" ]; then
   ok "spazio libero" "$(df -Pk "$BDIR" | awk 'NR == 2 {printf "%.1f GB su %.1f GB", $4 / 1048576, $2 / 1048576}') ($BDIR)"
 fi
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+if [ "$(lb_os)" = Darwin ]; then
+  case "$(lb_agent_state "$PROJECT")" in
+    active) ok "backup pianificato" "attivo (launchd, controllo ogni ora)" ;;
+    not-loaded) bad "backup pianificato" "agente presente ma non caricato: ./inventory backup-schedule install" ;;
+    *) bad "backup pianificato" "NO: ./inventory backup-schedule plan per vedere cosa installa" ;;
+  esac
+elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   t="$(systemctl is-active "$PROJECT-backup.timer" 2>/dev/null || true)"
   [ "$t" = "active" ] && ok "timer di backup" "attivo" || bad "timer di backup" "${t:-assente} ($PROJECT-backup.timer)"
 else

@@ -338,23 +338,47 @@ function withCert(sb, days) {
     '-keyout', path.join(certs, 'privkey.pem'), '-out', path.join(certs, 'fullchain.pem')], { stdio: 'ignore' });
 }
 
-test('status: tutto in ordine → esito 0; backup fallito o certificato in scadenza → esito 1', () => {
+/** Pianificazione su macOS simulata: "launchctl print" riesce solo se l'agente è attivo. */
+function schedule(sb, active) {
+  const file = path.join(sb.dir, 'launchctl');
+  fs.writeFileSync(file, `#!/usr/bin/env bash\nexit ${active ? 0 : 113}\n`, { mode: 0o755 });
+  return { LAN_OS: 'Darwin', LAN_LAUNCHCTL: file, LAN_AGENTS_DIR: path.join(sb.dir, 'agents') };
+}
+
+test('status: backup non pianificato su macOS → esito 1 con il comando; soglia da lan.conf', () => {
   const sb = sandbox();
   withCert(sb, 90);
   assert.equal(sb.run('lan-backup.sh').code, 0);
-  const res = sb.run('lan-status.sh');
+  const res = sb.run('lan-status.sh', [], schedule(sb, false));
+  assert.equal(res.code, 1, res.out);
+  assert.match(res.out, /backup pianificato\s+NO: \.\/inventory backup-schedule plan.*PROBLEMA/);
+  const [name] = fs.readdirSync(path.join(sb.dir, 'backups')).filter((n) => n.startsWith('backup-'));
+  const old = new Date(Date.now() - 30 * 3600e3).toISOString().replace(/[-:]|\.\d+/g, '');
+  fs.renameSync(path.join(sb.dir, 'backups', name), path.join(sb.dir, 'backups', `backup-${old}`));
+  assert.equal(sb.run('lan-status.sh', [], schedule(sb, true)).code, 0, '30 ore: entro le 36 predefinite');
+  fs.appendFileSync(path.join(sb.state, 'lan.conf'), 'LAN_BACKUP_ALERT_HOURS=24\n');
+  assert.match(sb.run('lan-status.sh', [], schedule(sb, true)).out, /30 h fa, oltre 24 h/);
+});
+
+test('status: tutto in ordine → esito 0; backup fallito o certificato in scadenza → esito 1', () => {
+  const sb = sandbox();
+  withCert(sb, 90);
+  const sched = schedule(sb, true);
+  assert.equal(sb.run('lan-backup.sh').code, 0);
+  const res = sb.run('lan-status.sh', [], sched);
   assert.equal(res.code, 0, res.out);
+  assert.match(res.out, /backup pianificato\s+attivo/);
   assert.match(res.out, /in esercizio\s+v1/);
   assert.match(res.out, /revisione Alembic\s+012_db_constraints/);
   assert.match(res.out, /ultimo backup\s+backup-\d{8}T\d{6}Z \(\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, 0 h fa\)/);
   assert.match(res.out, /esito ultimo backup\s+OK/);
   assert.match(res.out, /URL\s+https:\/\//);
   assert.match(res.out, /Esito: OK/);
-  const soon = sb.run('lan-status.sh', [], { LAN_STATUS_CERT_MIN_DAYS: '120' });
+  const soon = sb.run('lan-status.sh', [], { ...sched, LAN_STATUS_CERT_MIN_DAYS: '120' });
   assert.equal(soon.code, 1);
   assert.match(soon.out, /entro 120 giorni/);
   fs.writeFileSync(path.join(sb.dir, 'backups', 'BACKUP_FAILED'), 'Backup FALLITO il ...\nPasso: pg_dump\n');
-  const failed = sb.run('lan-status.sh');
+  const failed = sb.run('lan-status.sh', [], sched);
   assert.equal(failed.code, 1);
   assert.match(failed.out, /ultimo backup\s+FALLITO/);
   assert.doesNotMatch(failed.out, /esito ultimo backup\s+OK/);

@@ -14,11 +14,14 @@ const LIB = path.join(ROOT, 'scripts/lib/lan-backup-lib.sh');
 const BACKUP = path.join(ROOT, 'scripts/lan-backup.sh');
 const RESTORE = path.join(ROOT, 'scripts/lan-restore.sh');
 const INSTALL = path.join(ROOT, 'scripts/lan-install.sh');
+const WATCH = path.join(ROOT, 'scripts/lan-backup-watch.sh');
+const MACOS = path.join(ROOT, 'scripts/lan-backup-macos.sh');
 
 const FAKE_DOCKER = `#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 args="$*"
 case "$args" in
+  info) [ "\${FAKE_DOCKER_DOWN:-0}" = 1 ] && exit 1; exit 0 ;;
   *"ps --status running -q"*) [ "\${FAKE_DB_DOWN:-0}" = 1 ] || echo fakeid ;;
   *'printf "%s" "$POSTGRES_DB"'*) printf inventory ;;
   *"pg_dump -Fc"*) if [ "\${FAKE_FAIL:-}" = pg_dump ]; then echo "pg_dump: errore simulato" >&2; exit 1; fi; printf 'PGDMP-fake-dump-%s' "$RANDOM" ;;
@@ -406,4 +409,179 @@ test('timer: rifiutato senza lan.conf e con orario non valido', () => {
   assert.notEqual(bad.code, 0);
   assert.match(bad.out, /non valido/);
   assert.deepEqual(fs.readdirSync(units), []);
+});
+
+// --- Backup pianificato su macOS (D48): controllo orario, avvisi, agente launchd --------------
+// launchctl e osascript finti: nessun agente reale, nessuna notifica. Ora locale fissa (Europe/Rome).
+function macSandbox(conf = '') {
+  const sb = sandbox();
+  const agents = path.join(sb.dir, 'LaunchAgents');
+  const loaded = path.join(sb.dir, 'loaded');
+  const alerts = path.join(sb.dir, 'alerts.txt');
+  fs.writeFileSync(alerts, '');
+  fs.writeFileSync(path.join(sb.dir, 'bin', 'launchctl'), `#!/usr/bin/env bash
+echo "launchctl $*" >> "$FAKE_LOG"
+case "$1" in
+  print) [ -f "${loaded}" ] || exit 113; echo "	last exit code = 0" ;;
+  bootstrap) [ "\${FAKE_BOOTSTRAP_FAIL:-0}" = 1 ] && exit 5; touch "${loaded}" ;;
+  bootout) [ -f "${loaded}" ] || exit 3; rm -f "${loaded}" ;;
+esac
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(sb.dir, 'bin', 'osascript'), `#!/usr/bin/env bash
+kind=notifica; grep -q 'display alert' && kind=avviso
+echo "$kind | $3" >> "${alerts}"
+`, { mode: 0o755 });
+  fs.appendFileSync(path.join(sb.state, 'lan.conf'), conf);
+  Object.assign(sb.env, {
+    LAN_OS: 'Darwin', LAN_AGENTS_DIR: agents, LAN_LAUNCHCTL: path.join(sb.dir, 'bin/launchctl'),
+    LAN_OSASCRIPT: path.join(sb.dir, 'bin/osascript'), LAN_BACKUP_DOCKER_WAIT_S: '0', TZ: 'Europe/Rome',
+  });
+  return {
+    ...sb, agents,
+    alerts: () => fs.readFileSync(alerts, 'utf8').trim().split('\n').filter(Boolean),
+    watch: (now, extra = {}) => run(WATCH, ['--state-dir', sb.state], sb.env, { ...(now ? { LAN_NOW: String(Date.parse(now) / 1000) } : {}), ...extra }),
+    mac: (...args) => run(MACOS, ['--state-dir', sb.state, ...args], sb.env),
+    // Backup completo finto, con la data voluta nel nome.
+    addBackup: (name) => {
+      const d = path.join(sb.backups, name);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(sb.backups, '.lan-backups'), '');
+      for (const f of ['MANIFEST', 'SHA256SUMS', 'db.dump', 'uploads.tar.gz']) fs.writeFileSync(path.join(d, f), 'x');
+    },
+  };
+}
+
+test('età dei backup e ultimo orario previsto (anno bisestile, ora solare e legale)', () => {
+  for (const [name, iso] of [['backup-20261215T015322Z', '2026-12-15T01:53:22Z'], ['backup-20280229T235959Z', '2028-02-29T23:59:59Z'], ['backup-20270101T000000Z', '2027-01-01T00:00:00Z']]) {
+    assert.equal(lib(`lb_backup_epoch ${name}`).out.trim(), String(Date.parse(iso) / 1000), name);
+  }
+  const env = { ...process.env, TZ: 'Europe/Rome' };
+  const last = (iso, at) => new Date(Number(lib(`lb_last_schedule ${Date.parse(iso) / 1000} ${at}`, env).out) * 1000).toISOString();
+  assert.equal(last('2026-12-27T08:00:00+01:00', '02:00'), '2026-12-27T01:00:00.000Z');
+  assert.equal(last('2026-12-27T01:59:59+01:00', '02:00'), '2026-12-26T01:00:00.000Z');
+  assert.equal(last('2026-07-10T08:09:08+02:00', '08:09'), '2026-07-10T06:09:00.000Z');
+  for (const bad of ['24:00', '2:00', 'Mon..Sat 23:30', '02:60', '']) assert.notEqual(lib(`lb_is_daily_time "${bad}"`).code, 0, bad);
+});
+
+test('controllo orario: fa il backup mancante una sola volta, poi non scrive nulla', () => {
+  const sb = macSandbox();
+  const first = sb.watch();
+  assert.equal(first.code, 0, first.out);
+  assert.match(first.out, /non ancora fatto \(ultimo: nessuno\)/);
+  assert.equal(backupNames(sb.backups).length, 1);
+  assert.deepEqual([sb.watch().out, sb.watch().code], ['', 0]);
+  assert.equal(backupNames(sb.backups).length, 1);
+  assert.deepEqual(sb.alerts(), []);
+});
+
+test('controllo orario: recupera il backup saltato solo dopo l\'orario previsto', () => {
+  const sb = macSandbox();
+  sb.addBackup('backup-20261226T010500Z'); // 02:05 del 26 a Roma
+  assert.equal(sb.watch('2026-12-27T01:30:00+01:00').out, '', 'prima delle 02:00 il backup del 26 basta');
+  assert.equal(backupNames(sb.backups).length, 1);
+  // Mac acceso alle 09:00: il backup delle 02:00 è saltato e parte adesso.
+  const r = sb.watch('2026-12-27T09:00:00+01:00');
+  assert.match(r.out, /previsto alle 02:00 non ancora fatto \(ultimo: backup-20261226T010500Z\): lo eseguo/);
+  assert.equal(backupNames(sb.backups).length, 2);
+});
+
+test('avviso: backup fallito → notifica, al massimo una ogni 12 ore', () => {
+  const sb = macSandbox();
+  sb.addBackup('backup-20261226T010500Z');
+  const at = (t) => sb.watch(t, { FAKE_FAIL: 'pg_dump' });
+  const first = at('2026-12-27T09:00:00+01:00');
+  assert.equal(first.code, 1);
+  assert.equal(sb.alerts().length, 1);
+  assert.match(sb.alerts()[0], /^notifica \| Il backup non è completo: errore al passo: pg_dump/);
+  assert.match(sb.alerts()[0], /L'ultimo backup riuscito è del 26\/12\/2026 alle 02:05/);
+  assert.equal(at('2026-12-27T10:00:00+01:00').code, 1);
+  assert.equal(sb.alerts().length, 1, 'stesso avviso non ripetuto dopo un\'ora');
+});
+
+test('avviso: nessun backup da più di 36 ore → finestra che resta, con il motivo; soglia da lan.conf', () => {
+  const sb = macSandbox();
+  sb.addBackup('backup-20261225T140000Z');
+  const down = { FAKE_DOCKER_DOWN: '1' };
+  assert.equal(sb.watch('2026-12-27T02:30:00+01:00', down).code, 1); // 35,5 ore: solo notifica
+  assert.equal(sb.watch('2026-12-27T04:00:00+01:00', down).code, 1); // 37 ore
+  assert.equal(sb.watch('2026-12-27T05:00:00+01:00', down).code, 1);
+  assert.equal(sb.watch('2026-12-27T16:30:00+01:00', down).code, 1); // 12 ore dopo il primo avviso
+  assert.deepEqual(sb.alerts().map((a) => a.split(' | ')[0]), ['notifica', 'avviso', 'avviso']);
+  assert.match(sb.alerts()[1], /Nessun backup riuscito nelle ultime 36 ore\..*Motivo: Docker non risponde/);
+  // Tornato a posto: l'avviso si azzera.
+  assert.equal(sb.watch().code, 0);
+  assert.equal(fs.existsSync(path.join(sb.state, 'backup-watch.state')), false);
+
+  const early = macSandbox('LAN_BACKUP_ALERT_HOURS=20\n');
+  early.addBackup('backup-20261226T010500Z');
+  early.watch('2026-12-27T02:30:00+01:00', down);
+  assert.match(early.alerts()[0], /^avviso \| Nessun backup riuscito nelle ultime 20 ore/);
+  const none = macSandbox();
+  none.watch(null, down);
+  assert.match(none.alerts()[0], /^avviso \| .*Non esiste nessun backup/);
+});
+
+test('avviso: copia esterna fallita → il backup locale vale, ma si continua ad avvisare', () => {
+  const sb = macSandbox();
+  fs.appendFileSync(path.join(sb.state, 'lan.conf'), `LAN_BACKUP_COPY_DIR=${path.join(sb.dir, 'non-montata')}\n`);
+  assert.equal(sb.watch().code, 1);
+  assert.equal(backupNames(sb.backups).length, 1);
+  assert.match(sb.alerts()[0], /copia fuori sede.*Il backup locale è valido/);
+  assert.equal(sb.watch().code, 1, 'non torna silenzioso all\'ora dopo');
+  assert.equal(backupNames(sb.backups).length, 1, 'il backup locale non si ripete');
+});
+
+test('controllo orario: con un altro backup in corso aspetta, senza avvisi', () => {
+  const sb = macSandbox();
+  fs.mkdirSync(path.join(sb.backups, '.lock'), { recursive: true });
+  fs.writeFileSync(path.join(sb.backups, '.lan-backups'), '');
+  fs.writeFileSync(path.join(sb.backups, '.lock/pid'), String(process.pid));
+  const r = sb.watch();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /in corso/);
+  assert.deepEqual(sb.alerts(), []);
+});
+
+test('agente macOS: plan (anche senza argomenti) non scrive e non carica nulla', () => {
+  const sb = macSandbox();
+  for (const args of [[], ['plan']]) {
+    const r = sb.mac(...args);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /PIANO \(nessuna modifica\)/);
+    assert.match(r.out, /agente\s+lab-inventory\.inventory-lan-unit\.backup: non installato/);
+    assert.match(r.out, /<key>StartInterval<\/key><integer>3600<\/integer>/);
+  }
+  assert.equal(fs.existsSync(sb.agents), false);
+  assert.doesNotMatch(fs.readFileSync(sb.log, 'utf8'), /launchctl (bootstrap|bootout|enable|load)/);
+  assert.deepEqual(fs.readdirSync(sb.state), ['lan.conf']);
+});
+
+test('agente macOS: install idempotente, plist valido, remove lascia i backup', () => {
+  const sb = macSandbox();
+  sb.addBackup('backup-20261226T010500Z');
+  assert.equal(sb.mac('install').code, 0);
+  const file = path.join(sb.agents, 'lab-inventory.inventory-lan-unit.backup.plist');
+  const plist = fs.readFileSync(file, 'utf8');
+  assert.ok(plist.includes(`<string>${WATCH}</string>`) && plist.includes(`<string>${sb.state}</string>`));
+  assert.ok(plist.includes(`<key>PATH</key><string>${path.join(sb.dir, 'bin')}:`), 'cartella di docker nel PATH');
+  assert.match(plist, /<key>RunAtLoad<\/key><true\/>/);
+  assert.match(sb.mac('install').out, /già installato e aggiornato/);
+  const boots = () => (fs.readFileSync(sb.log, 'utf8').match(/launchctl bootstrap/g) || []).length;
+  assert.equal(boots(), 1);
+  assert.match(sb.mac('status').out, /agente\s+\S+: attivo[\s\S]*ultimo esito\s+0[\s\S]*ultimo backup\s+backup-20261226T010500Z/);
+  assert.equal(sb.mac('remove').code, 0);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(backupNames(sb.backups), ['backup-20261226T010500Z']);
+  assert.match(sb.mac('remove').out, /Nessun agente/);
+});
+
+test('agente macOS: rifiutato su Linux, senza installazione e con un orario non giornaliero', () => {
+  const sb = macSandbox();
+  assert.match(run(MACOS, ['--state-dir', sb.state, 'install'], sb.env, { LAN_OS: 'Linux' }).out, /solo su macOS/);
+  assert.match(run(MACOS, ['--state-dir', path.join(sb.dir, 'vuota'), 'install'], sb.env).out, /non trovato/);
+  fs.appendFileSync(path.join(sb.state, 'lan.conf'), 'LAN_BACKUP_SCHEDULE=Mon..Sat 23:30\n');
+  const bad = sb.mac('install');
+  assert.notEqual(bad.code, 0);
+  assert.match(bad.out, /serve un orario HH:MM/);
+  assert.equal(fs.existsSync(sb.agents), false);
 });

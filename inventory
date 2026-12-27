@@ -12,12 +12,15 @@
 #                              (scripts/lan-status.sh). Esito 1 se c'è un problema.
 #   logs [servizio] [-n N] [-f]  Ultime N righe (default 100) dei log: db, migrate, backend, web, ocr.
 #   backup [opzioni]           Backup adesso (scripts/lan-backup.sh; --list, --verify).
+#   backup-schedule [plan|install|remove|status]
+#                              Backup pianificato su macOS (scripts/lan-backup-macos.sh). Senza
+#                              argomenti mostra solo il piano. Su Linux: timer di systemd.
 #   restore <backup|latest> <--check|--target-db NOME|--replace-live> [opzioni]
 #                              Restore (scripts/lan-restore.sh).
 #   update <tag> [opzioni]     Update a un tag di rilascio con backup, check-data, migrazione e
 #                              rollback automatico (scripts/lan-update.sh).
 #   doctor                     Controlla IP, porte, memoria di Docker, umask e permessi, spazio
-#                              disco, certificato e restart policy, con cosa correggere.
+#                              disco, backup, certificato e restart policy, con cosa correggere.
 #   install [opzioni]          Prima installazione (scripts/lan-install.sh --help).
 #   smoke [opzioni]            Smoke test attraverso nginx (scripts/lan-smoke.mjs; credenziali in
 #                              LAN_SMOKE_USER e LAN_SMOKE_PASSWORD).
@@ -42,7 +45,7 @@ SCRIPTS="$ROOT/scripts"
 
 SERVICES="db migrate backend web ocr"
 
-usage() { sed -n '2,32p' "$ROOT/inventory" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,35p' "$ROOT/inventory" | sed 's/^# \{0,1\}//'; }
 die() { echo "Errore: $*" >&2; exit 1; }
 die_usage() { echo "Errore: $*" >&2; echo "Aiuto: ./inventory help" >&2; exit 2; }
 
@@ -217,6 +220,13 @@ cmd_logs() {
 
 # --- backup, restore, update, install, smoke --------------------------------------------------
 cmd_backup() { require_conf; docker_ready; "$SCRIPTS/lan-backup.sh" --state-dir "$STATE_DIR" "$@"; }
+
+cmd_backup_schedule() {
+  [ $# -le 1 ] || die_usage "backup-schedule accetta un solo argomento: plan, install, remove o status."
+  case "${1:-plan}" in plan|install|remove|status) ;; *) die_usage "backup-schedule: plan, install, remove o status." ;; esac
+  require_conf
+  "$SCRIPTS/lan-backup-macos.sh" --state-dir "$STATE_DIR" "${1:-plan}"
+}
 
 cmd_restore() {
   if [ $# -eq 0 ]; then
@@ -442,6 +452,31 @@ doctor_disk() {
   done
 }
 
+doctor_backup() {
+  local bdir last age limit
+  echo "Backup"
+  bdir="$(conf LAN_BACKUP_DIR)"; bdir="${bdir:-$STATE_DIR/backups}"
+  limit="$(lb_alert_hours "$CONF")"
+  last="$(lb_list_valid "$bdir" 2>/dev/null | head -n 1 || true)"
+  if [ -z "$last" ]; then d_bad "ultimo backup" "nessun backup in $bdir"; d_fix "./inventory backup"
+  else
+    age=$(( ($(date +%s) - $(lb_backup_epoch "$last")) / 3600 ))
+    if [ "$age" -gt "$limit" ]; then d_bad "ultimo backup" "$age ore fa (oltre $limit): $last"; d_fix "./inventory backup, poi controlla la pianificazione"
+    else d_ok "ultimo backup" "$age ore fa: $last"; fi
+  fi
+  case "$(lb_schedule_state "$(conf COMPOSE_PROJECT_NAME)")" in
+    active) d_ok "pianificazione" "attiva" ;;
+    unsupported) d_warn "pianificazione" "né systemd né launchd: controlla cron (lan-install.md §8.4)" ;;
+    *) d_bad "pianificazione" "nessun backup automatico attivo"
+       if [ "$(lb_os)" = Darwin ]; then d_fix "./inventory backup-schedule plan, poi ./inventory backup-schedule install"
+       else d_fix "sudo scripts/lan-install.sh --state-dir $STATE_DIR --install-backup-timer"; fi ;;
+  esac
+  if [ -z "$(conf LAN_BACKUP_COPY_DIR)" ]; then
+    d_warn "copia esterna" "assente: se si perde questo computer si perdono anche i backup"
+    d_fix "imposta LAN_BACKUP_COPY_DIR in lan.conf (lan-install.md §8.3)"
+  fi
+}
+
 doctor_cert() {
   local cert_dir cert name end text
   echo "Certificato"
@@ -479,6 +514,7 @@ cmd_doctor() {
   if docker info >/dev/null 2>&1; then echo; doctor_ports; fi
   echo; doctor_permissions
   echo; doctor_disk
+  echo; doctor_backup
   echo; doctor_cert
   echo
   if [ "$D_BAD" -eq 0 ]; then
@@ -498,6 +534,7 @@ case "$CMD" in
   status) cmd_status "$@" ;;
   logs) cmd_logs "$@" ;;
   backup) cmd_backup "$@" ;;
+  backup-schedule) cmd_backup_schedule "$@" ;;
   restore) cmd_restore "$@" ;;
   update) cmd_update "$@" ;;
   doctor) cmd_doctor "$@" ;;

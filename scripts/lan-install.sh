@@ -119,6 +119,7 @@ timer_units() { echo "$T_PROJECT-backup.service $T_PROJECT-backup.timer $T_PROJE
 timer_install() {
   local tmp f changed=0
   timer_conf
+  [ "$(lb_os)" != Darwin ] || [ "$SYSTEMD_DIR_SET" = "1" ] || fail "su macOS: ./inventory backup-schedule plan, poi install (lan-install.md §8.4)."
   systemd_available || fail "systemd non disponibile: pianifica scripts/lan-backup.sh con cron (lan-install.md §8)."
   [ -d "$SYSTEMD_DIR" ] && [ -w "$SYSTEMD_DIR" ] || fail "$SYSTEMD_DIR non scrivibile: rilancia con sudo."
   tmp="$(mktemp -d)"
@@ -252,6 +253,8 @@ else
     echo "LAN_BACKUP_KEEP_DAILY=14"
     echo "LAN_BACKUP_KEEP_WEEKLY=8"
     echo "LAN_BACKUP_SCHEDULE=${BACKUP_SCHEDULE_OPT:-02:00}"
+    echo "# Ore senza un backup riuscito dopo le quali status, doctor e l'agente macOS avvisano."
+    echo "LAN_BACKUP_ALERT_HOURS=36"
     echo "# Etichette delle preparazioni (PR-12a): codice stabilimento stampato in etichetta e"
     echo "# prefisso dei codici lotto (<prefisso>AAAAMMGG-NN). Dopo una modifica: lan-compose.sh up -d backend."
     echo "LAN_LABEL_PLANT_CODE="
@@ -376,6 +379,10 @@ fi
 step "Timer di backup"
 if [ "$BACKUP_TIMER" = "0" ]; then
   echo "Saltato (--no-backup-timer). Backup a mano: scripts/lan-backup.sh --state-dir $STATE_DIR"
+elif [ "$(lb_os)" = Darwin ] && [ "$SYSTEMD_DIR_SET" = "0" ]; then
+  echo "ATTENZIONE: il backup NON è ancora pianificato. Su macOS si attiva a parte (lan-install.md §8.4):"
+  echo "  scripts/lan-backup-macos.sh --state-dir $STATE_DIR plan      # mostra cosa installa"
+  echo "  scripts/lan-backup-macos.sh --state-dir $STATE_DIR install"
 elif ! systemd_available; then
   echo "systemd non disponibile su questo sistema: timer non installato."
   echo "Pianifica il backup con cron (lan-install.md §8): scripts/lan-backup.sh --state-dir $STATE_DIR"
