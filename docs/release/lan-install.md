@@ -310,6 +310,16 @@ di circa 8 settimane. La pulizia cancella **solo** sottocartelle complete con no
 simbolici, mai altri file; l'ultimo backup valido non viene mai cancellato, e un backup fallito
 non avvia la pulizia.
 
+Per ogni giorno (UTC) resta quindi **solo il backup più recente**, anche tra quelli fatti a mano:
+
+- il **backup dell'ultimo update** (quello indicato in `release.previous`, §9.3) non viene mai
+  cancellato, né in locale né nella copia, qualunque cosa succeda nello stesso giorno. Torna a
+  seguire le regole normali quando un nuovo update ne registra un altro o dopo un rollback riuscito;
+- un backup fatto a mano poco prima di un update viene sostituito da quello che l'update fa da sé
+  (stessi dati, più recente): non serve farlo;
+- anche il backup di sicurezza di un restore o di un rollback segue le regole normali: un altro
+  backup nello stesso giorno lo cancella. Se serve ancora, va copiato altrove prima.
+
 ### 8.3 Copia fuori sede (da collegare)
 
 La destinazione non è decisa: dipende dall'infrastruttura di ogni azienda (NAS, disco USB,
@@ -555,18 +565,25 @@ scripts/lan-rollback.sh                    # torna alla versione dell'ultimo upd
 scripts/lan-rollback.sh --restore-backup   # ...ripristinando il backup preso dall'update
 ```
 
-Torna alla versione registrata in `release.previous` (un passo solo: un secondo rollback viene
-rifiutato finché non c'è un nuovo update). Le immagini della versione precedente, se mancano,
-vengono ricostruite dal commit registrato.
+Torna alla versione registrata in `release.previous` (un passo solo: dopo un rollback riuscito un
+secondo viene rifiutato finché non c'è un nuovo update). Le immagini della versione precedente, se
+mancano, vengono ricostruite dal commit registrato.
 
 | Caso | Cosa fa | Dati scritti dopo l'update |
 |---|---|---|
 | Lo schema non è cambiato | Solo switch di codice e immagini | Conservati |
 | Lo schema è cambiato (default) | Backup di sicurezza, fermo, `alembic downgrade` alla revisione precedente **con l'immagine attuale** (che contiene le migrazioni da annullare), switch | Conservati, tranne quelli nelle colonne o tabelle che il downgrade elimina |
-| `--restore-backup` | Fermo, switch, `lan-restore.sh <backup dell'update> --replace-live` (che fa a sua volta un backup di sicurezza) | **Persi**: si torna allo stato del backup |
+| `--restore-backup` | Verifica del backup dell'update, fermo, `lan-restore.sh <backup dell'update> --replace-live` (che fa a sua volta un backup di sicurezza), switch | **Persi**: si torna allo stato del backup |
 
 Se il downgrade fallisce, lo schema resta com'era e riparte la versione attuale; in quel caso si
-usa `--restore-backup`. Alla fine il rollback verifica immagine, revisione Alembic e `/ready`.
+usa `--restore-backup`. Alla fine il rollback verifica immagine, revisione Alembic e `/ready`, e solo
+allora rimuove `release.previous`: un rollback interrotto si può sempre rilanciare.
+
+Con `--restore-backup` il backup dell'update viene controllato **prima di fermare qualcosa**: deve
+esserci (nella cartella dei backup o nella copia fuori sede), superare i checksum e avere la revisione
+Alembic della versione precedente. Altrimenti il comando si ferma, il servizio continua e viene
+suggerito il rollback senza backup (`alembic downgrade`). Versione, checkout e `release.previous`
+cambiano solo a restore riuscito.
 
 ### 9.4 Stato
 
@@ -587,7 +604,11 @@ controllo periodico (cron o monitoraggio).
 | Update rifiutato prima del fermo (tag assente, checkout modificato, backup o `check-data` falliti) | Nulla è cambiato | Correggere la causa indicata e rilanciare |
 | Migrazione fallita | Versione precedente di nuovo in esercizio, schema invariato | Segnalare il difetto della release; non serve rollback |
 | Nuova versione non sana, rollback automatico riuscito | Versione precedente in esercizio | `scripts/lan-compose.sh logs --tail 200 backend` per la causa |
-| Anche il rollback automatico fallito | Il messaggio indica il passo | `scripts/lan-rollback.sh --restore-backup`; se non basta, `git checkout --detach <tag precedente>`, `LAN_IMAGE_TAG` in `lan.conf` e `scripts/lan-restore.sh <backup dell'update> --replace-live` (il nome è in `release.previous` e in `releases.log`) |
+| `--restore-backup` rifiutato: backup dell'update assente, rovinato o di un'altra revisione | Nulla è cambiato, servizio in esercizio | `scripts/lan-rollback.sh` senza `--restore-backup` |
+| `--restore-backup` fallito prima di toccare il database (backup di sicurezza non riuscito, spazio, lock) | Versione attuale di nuovo in esercizio, dati invariati | Correggere la causa e rilanciare lo stesso comando |
+| `--restore-backup` fallito a database già sostituito | Servizi **fermi**, versione e `release.previous` invariati; database incompleto. I dati di prima sono nel backup di sicurezza indicato dal messaggio e in `releases.log` | Non usare `./inventory start`. Copiare i comandi stampati: riprovare il rollback, oppure restare alla versione attuale ripristinando il backup di sicurezza. Farlo subito: un altro backup nello stesso giorno cancella quello di sicurezza (§8.2) |
+| Rollback fallito dopo lo switch (la versione precedente non parte) | Database già alla versione precedente, `release.previous` ancora presente | `./inventory logs backend`, correggere, poi `scripts/lan-rollback.sh` **senza** `--restore-backup`: completa l'avvio senza rifare il restore |
+| Anche il rollback automatico fallito | Il messaggio indica il passo | Rilanciare `scripts/lan-rollback.sh`, poi `scripts/lan-rollback.sh --restore-backup`; se non basta, `git checkout --detach <tag precedente>`, `LAN_IMAGE_TAG` in `lan.conf` e `scripts/lan-restore.sh <backup dell'update> --replace-live` (il nome è in `release.previous` e in `releases.log`) |
 
 ### 9.6 Prova automatica (drill)
 
@@ -601,9 +622,9 @@ downgrade) e `drill-v3` (una migrazione che fallisce). Installa `drill-v1` in un
 usa e getta (solo `db`, `migrate`, `backend`, senza porte; con `--with-web` anche nginx su
 `127.0.0.1:8445`), carica dati via API e poi: update a `drill-v2`; update a `drill-v3` che deve
 fallire lasciando `drill-v2`; altri dati e rollback con downgrade (dati conservati, tabella e
-colonna rimosse); di nuovo `drill-v2`, altri dati e rollback con `--restore-backup` (si torna ai
-dati del backup). Ogni passo controlla tag in `lan.conf`, checkout, immagine, revisione Alembic,
-righe per tabella e login con lettura del lotto via API. Il repository reale non viene toccato;
+colonna rimosse); di nuovo `drill-v2`, altri dati, un altro backup lo stesso giorno (quello
+dell'update deve restare) e rollback con `--restore-backup` (si torna ai dati del backup). Ogni
+passo controlla tag in `lan.conf`, checkout, immagine, revisione Alembic, righe per tabella e login con lettura del lotto via API. Il repository reale non viene toccato;
 container, volumi e immagini del progetto di prova vengono rimossi. Gira anche nel job CI
 `lan-packaging`. I test degli script sono in `scripts/lib/lanRelease.test.mjs`.
 
