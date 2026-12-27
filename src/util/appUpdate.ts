@@ -17,18 +17,23 @@ export const UPDATE_CHECK_FRESH_MS = 60_000;
 export type AppUpdateState = 'none' | 'installing' | 'ready';
 
 let registration: ServiceWorkerRegistration | undefined;
+/** Versione attiva al primo controllo: è quella del codice che gira in questa pagina. */
+let pageVersion: ServiceWorker | null = null;
 let checkedAt = -Infinity;
 let running: Promise<void> | null = null;
 let printPending = false;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listener) => listener());
 
-// Un controller esiste solo se la pagina è già servita da una versione installata: al primo
-// avvio non c'è niente da aggiornare.
+// La pagina ha un controller se l'ha servita una versione installata. Nella prima sessione dopo
+// l'installazione non c'è ancora, ma da quando esiste una versione attiva gli aggiornamenti valgono anche lì.
 const isControlled = () => 'serviceWorker' in navigator && !!navigator.serviceWorker.controller;
 
 export function appUpdateState(): AppUpdateState {
-  if (!registration || !isControlled()) return 'none';
+  if (!registration) return 'none';
+  // Attivata da un'altra scheda (o da sola, se nessuna pagina ha un controller): finché questa pagina
+  // non si ricarica qui gira ancora la versione vecchia.
+  if (registration.active !== pageVersion) return 'ready';
   if (registration.waiting || registration.installing?.state === 'installed') return 'ready';
   return registration.installing ? 'installing' : 'none';
 }
@@ -36,6 +41,7 @@ export function appUpdateState(): AppUpdateState {
 function watch(reg: ServiceWorkerRegistration) {
   if (reg === registration) return;
   registration = reg;
+  pageVersion = reg.active;
   // 'redundant' (installazione fallita) riporta lo stato a 'none': la stampa si sblocca.
   const watchInstalling = () => {
     reg.installing?.addEventListener('statechange', notify);
@@ -47,7 +53,7 @@ function watch(reg: ServiceWorkerRegistration) {
 
 async function check(): Promise<void> {
   const reg = await navigator.serviceWorker.getRegistration();
-  if (!reg) return;
+  if (!reg?.active) return; // primo avvio: la prima versione si sta ancora installando
   watch(reg);
   if (appUpdateState() === 'none') await reg.update();
   checkedAt = Date.now();
@@ -58,7 +64,7 @@ const isFresh = () => Date.now() - checkedAt < UPDATE_CHECK_FRESH_MS;
 
 /** Cerca una versione nuova: al massimo UPDATE_CHECK_TIMEOUT_MS, senza mai fallire. */
 export async function checkForAppUpdate(): Promise<AppUpdateState> {
-  if (isControlled() && !isFresh()) {
+  if ('serviceWorker' in navigator && !isFresh()) {
     running ??= Promise.race([
       check().catch(() => undefined),
       new Promise<void>((resolve) => setTimeout(resolve, UPDATE_CHECK_TIMEOUT_MS)),
@@ -76,7 +82,7 @@ export async function checkForAppUpdate(): Promise<AppUpdateState> {
  * dentro il tocco; altrimenti aspetta il controllo in corso. `stillWanted` = l'etichetta è ancora aperta.
  */
 export function printIfCurrent(stillWanted: () => boolean): void {
-  if (!isControlled() || isFresh() || appUpdateState() !== 'none') {
+  if ((!isControlled() && !registration) || isFresh() || appUpdateState() !== 'none') {
     if (appUpdateState() === 'none') window.print();
     return;
   }
@@ -93,7 +99,13 @@ export function applyAppUpdate(): void {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
   navigator.serviceWorker.getRegistration().then((reg) => {
-    const activate = (worker: ServiceWorker) => worker.postMessage({ type: 'SKIP_WAITING' });
+    const activate = (worker: ServiceWorker) => {
+      // Una pagina senza controller (prima sessione) non riceve controllerchange.
+      if (!isControlled()) {
+        worker.addEventListener('statechange', () => worker.state === 'activated' && window.location.reload());
+      }
+      worker.postMessage({ type: 'SKIP_WAITING' });
+    };
     const installing = reg?.installing;
     if (reg?.waiting) activate(reg.waiting);
     else if (installing) {
@@ -115,6 +127,7 @@ export const useAppUpdate = (): AppUpdateState => useSyncExternalStore(subscribe
 /** Solo per i test. */
 export const __resetAppUpdateForTests = () => {
   registration = undefined;
+  pageVersion = null;
   checkedAt = -Infinity;
   running = null;
   printPending = false;

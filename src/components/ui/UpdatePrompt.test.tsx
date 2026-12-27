@@ -14,6 +14,7 @@ function installServiceWorker({ waiting, controller }: { waiting: boolean; contr
   const swListeners: Record<string, Listener[]> = {};
   const postMessage = vi.fn();
   const reg: any = {
+    active: controller ? {} : null,
     waiting: waiting ? { postMessage } : null,
     installing: null,
     update: vi.fn(async () => undefined),

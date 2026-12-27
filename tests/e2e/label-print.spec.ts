@@ -132,7 +132,7 @@ test.describe('E2E D39/D40 - Anteprima e stampa dell\'etichetta', () => {
       const reg = new EventTarget() as any;
       reg.update = async () => undefined;
       reg.waiting = { postMessage: () => container.dispatchEvent(new Event('controllerchange')) };
-      container.controller = {};
+      container.controller = reg.active = {};
       container.getRegistration = async () => reg;
       Object.defineProperty(navigator, 'serviceWorker', { value: container, configurable: true });
     });

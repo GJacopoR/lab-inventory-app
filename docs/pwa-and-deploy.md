@@ -88,6 +88,10 @@ massima 1,5 s, nessun errore se il server non risponde):
   arrivando da una ricetta (`?prep=`) l'etichetta si riapre e si stampa, altrimenti si sceglie di nuovo
   dall'archivio o dalla ricetta.
 
+Se l'app è aperta in due schede e "Aggiorna ora" si tocca in una, l'altra non si ricarica da sola: banner e
+avviso restano finché si tocca "Aggiorna ora" anche lì, perché continua a girare la versione vecchia. Il
+controllo vale anche nella prima sessione dopo l'installazione, quando la pagina non ha ancora un controller.
+
 Senza service worker (sviluppo, certificato non attendibile), offline o se il server non risponde in tempo
 la stampa parte come sempre. Se l'installazione della versione nuova fallisce, l'avviso sparisce e si
 stampa con quella in uso. Un telefono con una versione precedente a D62 non ha questo controllo: serve

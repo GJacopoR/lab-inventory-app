@@ -23,11 +23,12 @@ const AUTO_PRINT_MS = 500;
 /** Service worker finto: EventTarget veri, così gli eventi del browser si possono simulare. */
 function installServiceWorker(update: () => Promise<unknown> = async () => undefined) {
   const reg = Object.assign(new EventTarget(), {
+    active: {} as unknown,
     waiting: null as unknown,
     installing: null as unknown,
     update: vi.fn(update),
   });
-  const container = Object.assign(new EventTarget(), { controller: {}, getRegistration: vi.fn(async () => reg) });
+  const container = Object.assign(new EventTarget(), { controller: reg.active, getRegistration: vi.fn(async () => reg) });
   Object.defineProperty(navigator, 'serviceWorker', { value: container, configurable: true });
   return { reg, container };
 }
@@ -111,19 +112,85 @@ describe('"Stampa etichetta" (D62)', () => {
     expect(installing.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
   });
 
-  it('installazione fallita: l\'avviso sparisce e si torna a stampare', async () => {
+  it('versione nuova accettata in un\'altra scheda: qui gira ancora la vecchia, non si stampa finché non si ricarica', async () => {
+    const { reg, container } = installServiceWorker();
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    render(modal());
+    await wait(0);
+    const next = worker('installing');
+    reg.installing = next;
+    act(() => { reg.dispatchEvent(new Event('updatefound')); });
+    // L'altra scheda la attiva: prende il controllo anche di questa, che però non si ricarica.
+    Object.assign(reg, { installing: null, active: next });
+    container.controller = next;
+    next.state = 'activated';
+    act(() => {
+      next.dispatchEvent(new Event('statechange'));
+      container.dispatchEvent(new Event('controllerchange'));
+    });
+    await wait(61_000);
+
+    expect(screen.getByTestId('label-update-needed')).toHaveTextContent(MESSAGE);
+    tapPrint();
+    await wait(UPDATE_CHECK_TIMEOUT_MS);
+    expect(print).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Aggiorna ora' }));
+    await wait(0);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('prima sessione dopo l\'installazione (pagina senza controller): versione nuova trovata, niente stampa, poi si ricarica', async () => {
+    const { reg, container } = installServiceWorker();
+    container.controller = null;
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    const next = worker('installing');
+    reg.update.mockImplementation(async () => {
+      reg.installing = next;
+      reg.dispatchEvent(new Event('updatefound'));
+    });
+    render(modal());
+    await wait(0);
+    expect(screen.getByTestId('label-update-needed')).toHaveTextContent(MESSAGE);
+    tapPrint();
+    expect(print).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Aggiorna ora' }));
+    await wait(0);
+    const become = (state: string) => act(() => { next.state = state; next.dispatchEvent(new Event('statechange')); });
+    become('installed');
+    // Il browser non manda controllerchange a una pagina senza controller.
+    Object.assign(reg, { installing: null, active: next });
+    become('activating');
+    expect(reload).not.toHaveBeenCalled();
+    become('activated');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('installazione fallita: l\'avviso sparisce e si torna a stampare; al tentativo seguente va toccato di nuovo', async () => {
     const { reg } = installServiceWorker();
     const installing = worker('installing');
     reg.installing = installing;
     render(modal());
     await wait(0);
     expect(screen.getByRole('button', { name: 'Stampa etichetta' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Aggiorna ora' }));
+    expect(screen.getByRole('button', { name: 'Aggiornamento in corso…' })).toBeInTheDocument();
     reg.installing = null;
     installing.state = 'redundant';
     act(() => { installing.dispatchEvent(new Event('statechange')); });
     expect(screen.queryByTestId('label-update-needed')).toBeNull();
     tapPrint();
     expect(print).toHaveBeenCalledTimes(1);
+
+    const next = worker();
+    reg.waiting = next;
+    act(() => { reg.dispatchEvent(new Event('updatefound')); });
+    fireEvent.click(screen.getByRole('button', { name: 'Aggiorna ora' }));
+    await wait(0);
+    expect(next.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
   });
 
   it('server che non risponde: due tocchi, una sola stampa allo scadere dell\'attesa', async () => {

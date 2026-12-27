@@ -47,6 +47,10 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   // parte all'apertura, così al tocco di "Stampa etichetta" la risposta di solito c'è già.
   const outdated = useAppUpdate() !== 'none';
   const [updating, setUpdating] = useState(false);
+  // Download fallito: l'avviso sparisce e al prossimo tentativo si riparte da "Aggiorna ora".
+  useEffect(() => {
+    if (!outdated) setUpdating(false);
+  }, [outdated]);
   // Una per apertura: una stampa in attesa del controllo non parte se intanto l'anteprima si chiude.
   const preview = useRef({ open: false });
   useEffect(() => {
