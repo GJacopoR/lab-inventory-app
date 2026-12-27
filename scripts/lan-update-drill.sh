@@ -16,8 +16,9 @@
 #   2. lan-update.sh drill-v3: deve fallire e lasciare drill-v2 in esercizio;
 #   3. dati scritti dopo l'update, poi lan-rollback.sh (alembic downgrade): drill-v1, schema
 #      senza tabella e colonna di prova, dati conservati;
-#   4. di nuovo drill-v2, altri dati, poi lan-rollback.sh --restore-backup: drill-v1 con i dati
-#      del backup preso dall'update (quelli scritti dopo si perdono, come documentato).
+#   4. di nuovo drill-v2, altri dati e un altro backup lo stesso giorno (quello dell'update deve
+#      restare), poi lan-rollback.sh --restore-backup: drill-v1 con i dati del backup preso
+#      dall'update (quelli scritti dopo si perdono, come documentato).
 # Ogni passo controlla login e lettura del lotto via API. Con --with-web anche l'immagine web
 # (build del frontend, qualche minuto in più) e /ready attraverso nginx, su porte solo locali
 # 127.0.0.1:8445 (HTTPS) e 8090 con un certificato autofirmato. Alla fine rimuove container, volumi,
@@ -33,7 +34,7 @@ PROJECT="inventory-lan-update-drill"
 KEEP=0
 WITH_WEB=0
 SERVICES="backend"
-usage() { sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 fail() { lb_err "$*"; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -237,6 +238,10 @@ result "  schema, dati scritti dopo l'update, API" "OK (conservati)"
 "$REPO/scripts/lan-update.sh" --state-dir "$STATE" drill-v2 > "$OUT/update2.txt"
 check_release drill-v2 900_drill_probe
 api seed > /dev/null
+UPDATE_BACKUP="$(lb_conf_get "$STATE/release.previous" backup)"
+"$REPO/scripts/lan-backup.sh" --state-dir "$STATE" > "$OUT/backup-same-day.txt"
+[ -f "$STATE/backups/$UPDATE_BACKUP/MANIFEST" ] || fail "un altro backup lo stesso giorno ha cancellato quello dell'update ($UPDATE_BACKUP)."
+result "Altro backup lo stesso giorno" "OK (quello dell'update resta)"
 T0="$(now)"
 "$REPO/scripts/lan-rollback.sh" --state-dir "$STATE" --restore-backup | tee "$OUT/rollback2.txt"
 result "Rollback drill-v2 -> drill-v1 (--restore-backup)" "$(( $(now) - T0 )) s"
