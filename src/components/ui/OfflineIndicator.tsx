@@ -2,8 +2,9 @@ import React, { useEffect, useState } from 'react';
 
 /**
  * Lightweight offline indicator component.
- * Shows a subtle banner when the app is offline.
- * Auto-hides when connection returns.
+ * Shows a banner when the browser is offline; auto-hides when the connection returns.
+ * No write queue and no synchronisation: every page reads and writes through the server (D56).
+ * In the page flow, not fixed: at the top it covered the mobile header and the menu button.
  */
 export const OfflineIndicator: React.FC = () => {
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
@@ -24,8 +25,8 @@ export const OfflineIndicator: React.FC = () => {
   if (!isOffline) return null;
 
   return (
-    <div className="fixed top-0 left-0 right-0 z-50 bg-amber-600 text-white text-center text-sm py-1 px-4">
-      📡 Modalità offline - le modifiche saranno sincronizzate al ripristino della connessione
+    <div role="status" data-testid="offline-banner" className="mb-4 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-200 text-sm">
+      Sei offline. Quello che vedi può non essere aggiornato e non puoi salvare nulla finché non torna la connessione.
     </div>
   );
 };
