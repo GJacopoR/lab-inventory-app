@@ -62,7 +62,7 @@ function createFakeTable(db: FakeDb): FakeTable {
         if (rows.has(r.id)) throw new Error(`ConstraintError: key ${String(r.id)} already exists`);
       }
       for (const r of list) rows.set(r.id, clone(r));
-      return list.map((r) => r.id);
+      return list.at(-1)?.id; // come Dexie: l'ultima chiave, undefined se la lista è vuota
     }),
     delete: vi.fn(async (id: Key) => { rows.delete(id); }),
     bulkDelete: vi.fn(async (ids: Key[]) => { for (const id of ids) rows.delete(id); }),
@@ -87,13 +87,25 @@ function createFakeTable(db: FakeDb): FakeTable {
   return table;
 }
 
-/** Crea un finto db con le tabelle indicate; `transaction(mode, tables..., fn)` esegue `fn`. */
+/**
+ * Crea un finto db con le tabelle indicate; `transaction(mode, tables..., fn)` esegue `fn` e, come
+ * Dexie, se `fn` fallisce rimette le tabelle com'erano.
+ */
 export function createFakeDb(tableNames: string[]): FakeDb {
   const db = {
     transaction: vi.fn(async (...args: unknown[]) => {
       const fn = args[args.length - 1];
-      if (typeof fn === 'function') return (fn as () => unknown)();
-      return undefined;
+      if (typeof fn !== 'function') return undefined;
+      const before = tableNames.map((name) => [db[name] as FakeTable, new Map((db[name] as FakeTable).rows)] as const);
+      try {
+        return await (fn as () => unknown)();
+      } catch (err) {
+        for (const [table, rows] of before) {
+          table.rows.clear();
+          rows.forEach((row, id) => table.rows.set(id, row));
+        }
+        throw err;
+      }
     }),
   } as FakeDb;
   for (const name of tableNames) db[name] = createFakeTable(db);

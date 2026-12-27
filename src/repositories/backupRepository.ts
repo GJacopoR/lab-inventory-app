@@ -69,19 +69,23 @@ export async function exportBackup(): Promise<AppBackup> {
   return backup;
 }
 
-/** Import and restore backup data. Returns count of restored items. */
+/**
+ * Import and restore backup data. Returns count of restored items.
+ * Clear and load share one transaction: if a row cannot be added, Dexie undoes the clear too and the
+ * data of this browser stays as it was.
+ */
 export async function restoreBackup(data: unknown, clearFirst: boolean = true): Promise<number> {
   if (!validateBackup(data)) {
     throw new Error('File di backup non valido o corrotto');
   }
 
-  if (clearFirst) {
-    // Clear all tables in reverse order of dependencies
-    await db.transaction('rw', [
-      db.recipePreparations, db.productionBatches, db.recipeIngredients, db.recipes,
-      db.inventoryMovements, db.inventoryLots, db.inventoryItems,
-      db.documents, db.products, db.suppliers
-    ], async () => {
+  await db.transaction('rw', [
+    db.suppliers, db.products, db.inventoryItems, db.inventoryLots,
+    db.inventoryMovements, db.recipes, db.recipeIngredients, db.productionBatches,
+    db.recipePreparations, db.documents
+  ], async () => {
+    if (clearFirst) {
+      // Clear all tables in reverse order of dependencies
       await Promise.all([
         db.recipePreparations.clear(),
         db.productionBatches.clear(),
@@ -94,17 +98,8 @@ export async function restoreBackup(data: unknown, clearFirst: boolean = true): 
         db.products.clear(),
         db.suppliers.clear(),
       ]);
-    });
-  }
-
-  let total = 0;
-  await db.transaction('rw', [
-    db.suppliers, db.products, db.inventoryItems, db.inventoryLots,
-    db.inventoryMovements, db.recipes, db.recipeIngredients, db.productionBatches,
-    db.recipePreparations, db.documents
-  ], async () => {
-    // Count returned by bulkAdd is number of items added (length of array)
-    const counts = await Promise.all([
+    }
+    await Promise.all([
       db.suppliers.bulkAdd(data.suppliers),
       db.products.bulkAdd(data.products),
       db.inventoryItems.bulkAdd(data.inventoryItems),
@@ -116,8 +111,8 @@ export async function restoreBackup(data: unknown, clearFirst: boolean = true): 
       db.recipePreparations.bulkAdd(data.recipePreparations),
       db.documents.bulkAdd(data.documents),
     ]);
-    total = counts.reduce((sum, arr) => sum + arr.length, 0);
   });
 
-  return total;
+  // Not from bulkAdd: it returns the last key, undefined for an empty table.
+  return BACKUP_TABLES.reduce((sum, t) => sum + data[t].length, 0);
 }

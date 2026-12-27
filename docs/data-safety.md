@@ -23,7 +23,7 @@ Metadata: `version` ('1.0'), `exportedAt` (ISO timestamp).
 - **Destructive**: Restore completely replaces the legacy data of this browser (all 10 tables cleared; `cache_*` tables and server data untouched)
 - Confirmation dialog required on Settings page before import
 - Validation: rejects invalid files with "File di backup non valido o corrotto"
-- Clearing and loading are two separate transactions: if the file passes the validation but a row cannot be added (e.g. duplicate id), nothing is loaded and the legacy tables stay empty
+- Clearing and loading are one transaction: if the file passes the validation but a row cannot be added (e.g. duplicate id), the legacy data stays as it was and the page says so
 - Page auto-refreshes on success
 
 ## Validation Rules

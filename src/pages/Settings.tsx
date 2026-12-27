@@ -69,7 +69,7 @@ const Settings: React.FC = () => {
       setSuccess('Vecchi dati ripristinati in questo browser. La pagina verrà ricaricata.');
       setTimeout(() => window.location.reload(), 1500);
     } catch (err: any) {
-      setError(err.message || 'Errore durante l\'importazione');
+      setError(`Ripristino non riuscito: i vecchi dati di questo browser non sono cambiati. ${err.message ?? ''}`);
     }
   };
 

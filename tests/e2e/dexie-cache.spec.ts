@@ -277,4 +277,33 @@ test.describe('E2E PR-5 - Cache Dexie sicura e migrazione idempotente', () => {
       }
     }
   });
+
+  test('E2E-CACHE-04. Ripristino dei vecchi dati: se una riga non entra non cambia nulla; tabelle vuote ammesse (D56)', async ({ page }) => {
+    await login(page);
+    await waitForDexie(page);
+    // Il seed demo (solo build di sviluppo) deve essere finito: i movimenti dei 3 lotti sono l'ultima scrittura.
+    await expect.poll(async () => (await readStores(page, ['inventoryMovements'])).inventoryMovements.length, { timeout: 15000 }).toBe(3);
+    await navigate(page, '/settings', 'Impostazioni');
+
+    const stores = ['suppliers', 'products', 'inventoryItems', 'inventoryLots', 'inventoryMovements',
+      'recipes', 'recipeIngredients', 'productionBatches', 'recipePreparations', 'documents'];
+    const restore = (products: object[]) => page.setInputFiles('#restore-file-input', {
+      name: 'vecchi-dati.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({
+        version: '1.0', exportedAt: '2026-01-01T00:00:00.000Z',
+        ...Object.fromEntries(stores.map((s) => [s, []])), products,
+      })),
+    });
+    const before = await readStores(page, stores);
+    const row = { id: 'ripristinato', name: 'Farina vecchia', unit: 'kg', defaultSupplierId: '' };
+
+    await restore([row, row]);
+    await expect(page.getByText('i vecchi dati di questo browser non sono cambiati')).toBeVisible();
+    expect(await readStores(page, stores)).toEqual(before);
+
+    await restore([row]);
+    await expect(page.getByText('Vecchi dati ripristinati in questo browser')).toBeVisible();
+    expect((await readStores(page, ['products', 'suppliers']))).toEqual({ products: [row], suppliers: [] });
+  });
 });

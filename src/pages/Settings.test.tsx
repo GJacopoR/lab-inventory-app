@@ -22,6 +22,15 @@ import Settings from './Settings';
 const fake = db as unknown as FakeDb;
 const table = (name: string) => fake[name] as FakeTable;
 
+/** Sceglie nel campo del ripristino un file valido con questi prodotti e il resto vuoto. */
+const chooseFile = (products: object[]) => {
+  const data = Object.fromEntries(['suppliers', 'products', 'inventoryItems', 'inventoryLots', 'inventoryMovements',
+    'recipes', 'recipeIngredients', 'productionBatches', 'recipePreparations', 'documents'].map((t) => [t, [] as object[]]));
+  const text = JSON.stringify({ version: '1.0', exportedAt: '2026-01-01T00:00:00.000Z', ...data, products });
+  const file = Object.assign(new File([text], 'dati.json', { type: 'application/json' }), { text: async () => text });
+  fireEvent.change(document.getElementById('restore-file-input')!, { target: { files: [file] } });
+};
+
 beforeEach(() => resetFakeDb(fake));
 afterEach(() => {
   cleanup();
@@ -79,14 +88,23 @@ describe('Impostazioni: backup e vecchi dati del browser', () => {
     render(<Settings />);
     fireEvent.click(screen.getByRole('button', { name: 'Ripristina i vecchi dati' }));
     expect(screen.getByText(/I vecchi dati di questo browser verranno sostituiti da quelli del file/)).toHaveTextContent('I dati del server non cambiano');
-    const data = Object.fromEntries(['suppliers', 'products', 'inventoryItems', 'inventoryLots', 'inventoryMovements',
-      'recipes', 'recipeIngredients', 'productionBatches', 'recipePreparations', 'documents'].map((t) => [t, [] as object[]]));
-    data.products = [{ id: 'nuovo' }];
-    const text = JSON.stringify({ version: '1.0', exportedAt: '2026-01-01T00:00:00.000Z', ...data });
-    const file = Object.assign(new File([text], 'dati.json', { type: 'application/json' }), { text: async () => text });
-    fireEvent.change(document.getElementById('restore-file-input')!, { target: { files: [file] } });
+    chooseFile([{ id: 'nuovo' }]);
     expect(await screen.findByText(/Vecchi dati ripristinati in questo browser/)).toBeInTheDocument();
     await waitFor(() => expect([...table('products').rows.keys()]).toEqual(['nuovo']));
     expect([...table('cache_products').rows.keys()]).toEqual([1]);
+  });
+
+  it('ripristino fallito a metà: i vecchi dati restano, e la pagina lo dice', async () => {
+    table('products').seed([{ id: 'a' }, { id: 'b' }]);
+    table('recipes').seed([{ id: 'r' }]);
+    // Due righe con lo stesso id: il file supera i controlli, il caricamento no.
+    table('products').bulkAdd.mockRejectedValueOnce(new Error('products.bulkAdd(): 1 of 2 operations failed'));
+    render(<Settings />);
+    await screen.findByTestId('legacy-counts');
+    chooseFile([{ id: 'z' }, { id: 'z' }]);
+    expect(await screen.findByText(/Ripristino non riuscito: i vecchi dati di questo browser non sono cambiati\./)).toBeInTheDocument();
+    expect([...table('products').rows.keys()]).toEqual(['a', 'b']);
+    expect([...table('recipes').rows.keys()]).toEqual(['r']);
+    expect(screen.getByTestId('legacy-counts')).toHaveTextContent('Prodotti: 2');
   });
 });
