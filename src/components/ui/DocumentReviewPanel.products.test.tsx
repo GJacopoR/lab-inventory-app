@@ -82,6 +82,24 @@ describe('DocumentReviewPanel: abbinamento prodotti lato server', () => {
     expect(screen.queryByTestId('review-match-error')).toBeNull();
   });
 
+  it('prima ricerca rifiutata (429): correggere il nome fa una sola ricerca, a digitazione ferma', async () => {
+    list.mockRejectedValue(Object.assign(new Error('429'), { response: { status: 429, data: '<html></html>' } }));
+    render(<DocumentReviewPanel documentId={9} />);
+    fireEvent.click(screen.getByRole('button', { name: /OCR/ }));
+    await screen.findByTestId('review-match-error');
+    expect(list).toHaveBeenCalledTimes(1);
+
+    let name = 'Articolo mai visto';
+    for (const letter of '-bio') {
+      fireEvent.change(screen.getAllByDisplayValue(name)[0], { target: { value: name + letter } });
+      name += letter;
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    expect(list).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    expect(list).toHaveBeenLastCalledWith({ search: 'Articolo mai visto-bio', limit: 20 });
+  });
+
   it('una sola ricerca non riuscita (500): le altre righe si abbinano lo stesso', async () => {
     list.mockImplementation(async (filter?: any) => {
       if (filter?.search === 'Zucchero di canna') return [{ id: 3812, name: 'Zucchero di canna', defaultUnit: 'kg' }];

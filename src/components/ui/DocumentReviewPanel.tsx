@@ -194,8 +194,9 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       return;
     }
     let active = true;
-    // Subito dopo l'OCR; con un nome corretto a mano, solo quando la digitazione si ferma.
-    const delay = Object.keys(suggestions).length === 0 ? 0 : 500;
+    // Subito dopo l'OCR; con un nome corretto a mano, solo quando la digitazione si ferma (anche se
+    // la prima ricerca non è riuscita: dopo un 429 una ricerca per lettera peggiorerebbe le cose).
+    const delay = Object.keys(suggestions).length === 0 && failedNames.length === 0 ? 0 : 500;
     const timer = setTimeout(async () => {
       setMatching(true);
       const found: Record<string, { productId: number; name: string; unit: string } | null> = {};
