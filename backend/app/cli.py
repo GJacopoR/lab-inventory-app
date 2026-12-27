@@ -285,6 +285,13 @@ def _ask_role(text: str) -> RoleEnum:
 
 
 def _ask_password(prompt: str) -> str:
+    # Senza terminale (ssh senza -t, pipe) getpass leggerebbe da stdin e la password digitata
+    # resterebbe visibile sullo schermo di chi la scrive.
+    if not sys.stdin.isatty():
+        raise UserCommandError(
+            "per la password serve un terminale, altrimenti si vedrebbe mentre la digiti: non cambia nulla. "
+            "Lancia il comando dal Terminale, senza | o >; da un altro computer usa ssh -t."
+        )
     password1 = getpass.getpass(f"{prompt}: ")
     password2 = getpass.getpass("Conferma password: ")
     try:

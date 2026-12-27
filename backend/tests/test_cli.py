@@ -5,7 +5,11 @@ testcontainers). Ogni test parte da tabelle vuote.
 """
 
 import asyncio
+import os
+import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -36,6 +40,12 @@ async def empty_pool(setup_database):
     import app.database as database
 
     await database.engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def terminal(monkeypatch):
+    """Le password si chiedono solo in un terminale: come input e getpass, anche questo è finto."""
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
 
 
 class TestValidatePasswords:
@@ -361,6 +371,25 @@ class TestUserCommandLine:
         # Nessuna password digitata (Ctrl-D).
         code, out = cli("set-password", "mario@test.com")
         assert (code, "Operazione annullata" in out) == (1, True)
+
+    @pytest.mark.parametrize("command, typed", [
+        (["set-password", "mario@test.com"], ""),
+        (["create-user"], "nuovo@test.com\noperatore\n"),
+    ])
+    def test_password_refused_without_a_terminal(self, cli, migrated_database, command, typed):
+        """ssh senza -t, pipe: la password digitata si vedrebbe, quindi non viene nemmeno letta."""
+        asyncio.run(self._seed())
+        env = {**os.environ, "DATABASE_URL": migrated_database, "ENVIRONMENT": "test",
+               "JWT_SECRET": "test-secret-key-for-testing-only-32chars"}
+        # start_new_session: nessun terminale nemmeno in /dev/tty, come nel container.
+        result = subprocess.run(
+            [sys.executable, "-m", "app.cli", *command], cwd=Path(__file__).resolve().parents[1], env=env,
+            input=typed + "NuovaPass456!\n" * 2, capture_output=True, text=True, start_new_session=True,
+        )
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "serve un terminale" in result.stderr and "ssh -t" in result.stderr
+        assert "Password input may be echoed" not in result.stderr
+        assert "nuovo@test.com" not in cli("list-users")[1]
 
     def test_set_role_disable_enable(self, cli):
         asyncio.run(self._seed())

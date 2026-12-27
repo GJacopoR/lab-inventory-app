@@ -567,7 +567,8 @@ cd backend
 1. Chiede `email` (usata anche come username). Se l'utente esiste già lo dice ed esce con 1:
    password e ruolo restano quelli di prima.
 2. Chiede il ruolo tra: `admin`, `operatore`, `lettura` (valgono anche `operator` e `viewer`).
-3. Chiede `password` due volte con `getpass` (input nascosto, mai stampato).
+3. Chiede `password` due volte con `getpass` (input nascosto, mai stampato). Senza un terminale
+   (pipe, `ssh` senza `-t`) si rifiuta ed esce con 1: la password digitata si vedrebbe.
 4. Verifica che le due password coincidano.
 5. Valida la lunghezza minima della password (8 caratteri).
 6. Hasha la password con bcrypt prima del salvataggio.
