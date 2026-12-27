@@ -27,11 +27,19 @@ case "$args" in
   *"pg_dump -Fc"*) if [ "\${FAKE_FAIL:-}" = pg_dump ]; then echo "pg_dump: errore simulato" >&2; exit 1; fi; printf 'PGDMP-fake-dump-%s' "$RANDOM" ;;
   *"pg_tables"*) printf 'lots 3\\nusers 1\\n' ;;
   *"SELECT version_num"*) echo 012_db_constraints ;;
+  *"dropdb"*) touch "$FAKE_LOG.dropped" ;;
+  *"to_regclass"*)
+    if [ -e "$FAKE_LOG.dropped" ]; then echo "\${FAKE_BACKUP_COUNTERS:-t}"; exit 0; fi
+    if [ "\${FAKE_FAIL:-}" = read-counters ]; then echo "psql: errore simulato" >&2; exit 2; fi
+    echo "\${FAKE_LIVE_COUNTERS:-t}" ;;
+  *"FROM users ORDER BY id"*) if [ -e "$FAKE_LOG.dropped" ]; then echo '1|1700000000.5'; else echo "\${FAKE_LIVE_INSTALLATION-1|1700000000.5}"; fi ;;
+  *"SELECT day, last_value FROM lot_code_counters"*) printf '2026-12-26|7\n2026-12-27|104\n' ;;
+  *"psql"*"-f -"*) cat > "$FAKE_LOG.sql"; if [ "\${FAKE_FAIL:-}" = raise-counters ]; then echo "psql: errore simulato" >&2; exit 3; fi ;;
   *"SELECT 1 FROM pg_database"*) case "$args" in *restore_check_*|*"'restored'"*) ;; *) [ "\${FAKE_LIVE_EXISTS:-1}" = 1 ] && echo 1 ;; esac ;;
   *"pg_restore --list"*) cat >/dev/null; printf ';\\n1; 0 0 TABLE DATA public lots\\n' ;;
   *"tar -xzf - -C /data/uploads"*) cat >/dev/null; echo "\${FAKE_UPLOAD_COUNT:-2}" ;;
   *"tar -C /data/uploads -czf - ."*) tar -C "$FAKE_UPLOADS" -czf - . ;;
-  *"pg_restore -U"*) cat >/dev/null ;;
+  *"pg_restore -U"*) cat >/dev/null; if [ "\${FAKE_FAIL:-}" = pg_restore ]; then echo "pg_restore: errore simulato" >&2; exit 1; fi ;;
   *) : ;;
 esac
 `;
@@ -364,6 +372,80 @@ test('restore --replace-live con DB in uso assente: salva gli upload attuali pri
   const safety = fs.readdirSync(sb.backups).filter((n) => /^safety-uploads-\d{8}T\d{6}Z\.tar\.gz$/.test(n));
   assert.equal(safety.length, 1);
   assert.equal(backupNames(sb.backups).length, 1, 'nessun nuovo backup completo (DB assente)');
+});
+
+// Codici lotto (D61): le preparazioni fatte dopo il backup hanno etichette già stampate.
+function restoreLive(extraEnv = {}, sb = sandbox()) {
+  assert.equal(run(BACKUP, ['--state-dir', sb.state], sb.env).code, 0);
+  const [b] = backupNames(sb.backups);
+  fs.writeFileSync(sb.log, '');
+  for (const f of ['dropped', 'sql']) fs.rmSync(`${sb.log}.${f}`, { force: true });
+  const res = run(RESTORE, ['--state-dir', sb.state, b, '--replace-live'], sb.env, extraEnv);
+  const sqlFile = `${sb.log}.sql`;
+  return { ...res, backup: b, log: fs.readFileSync(sb.log, 'utf8'), sql: fs.existsSync(sqlFile) ? fs.readFileSync(sqlFile, 'utf8') : '' };
+}
+
+test('restore --replace-live: la numerazione dei codici lotto non torna indietro', () => {
+  const res = restoreLive();
+  assert.equal(res.code, 0, res.out);
+  // Contatori letti a backend fermo e prima della cancellazione, riscritti prima del riavvio.
+  const order = [' stop backend web', 'SELECT day, last_value FROM lot_code_counters', 'dropdb', 'pg_restore -U', '-f -', ' up -d --wait'];
+  const at = order.map((s) => res.log.indexOf(s));
+  assert.ok(at.every((p, i) => p >= 0 && (i === 0 || p > at[i - 1])), JSON.stringify(at));
+  assert.match(res.sql, /VALUES \('2026-12-26', 7\), \('2026-12-27', 104\)/);
+  assert.match(res.sql, /last_value = GREATEST\(lot_code_counters\.last_value, EXCLUDED\.last_value\)/);
+  assert.match(res.out, /la numerazione prosegue da dove era arrivata/);
+});
+
+test('restore --replace-live: ultimi codici lotto sconosciuti → margine di 50 dichiarato', () => {
+  const cases = {
+    'DB in uso assente (server perso)': { FAKE_LIVE_EXISTS: '0' },
+    'server appena reinstallato: il DB in uso è di un\'altra installazione': { FAKE_LIVE_INSTALLATION: '1|1790000000.25' },
+    'server appena reinstallato, ancora senza utenti': { FAKE_LIVE_INSTALLATION: '' },
+    'DB in uso senza contatori': { FAKE_LIVE_COUNTERS: 'f' },
+    'contatori del DB in uso non leggibili': { FAKE_FAIL: 'read-counters' },
+  };
+  for (const [label, env] of Object.entries(cases)) {
+    const res = restoreLive(env);
+    assert.equal(res.code, 0, `${label}: ${res.out}`);
+    // Dal giorno del backup (meno le registrazioni a posteriori) a domani, sopra i valori del backup.
+    assert.ok(res.sql.includes(`DATE '${res.backup.slice(7, 15)}' - t.today`), label);
+    assert.match(res.sql, /SELECT t\.today \+ n, 50 /, label);
+    assert.match(res.sql, /last_value = lot_code_counters\.last_value \+ 50;/, label);
+    assert.match(res.out, /non si possono sapere[\s\S]*salta avanti di 50/, label);
+    assert.match(res.out, /RESTORE COMPLETATO/, label);
+  }
+});
+
+test('restore --replace-live: backup senza contatori → nulla da scrivere, avviso', () => {
+  const res = restoreLive({ FAKE_BACKUP_COUNTERS: 'f' });
+  assert.equal(res.code, 0, res.out);
+  assert.equal(res.sql, '');
+  assert.match(res.out, /versione senza numerazione automatica[\s\S]*riparte da 01/);
+});
+
+test('restore --replace-live: contatori non aggiornati → restore completo, servizi riavviati, errore alla fine', () => {
+  const sb = sandbox();
+  const res = restoreLive({ FAKE_FAIL: 'raise-counters' }, sb);
+  assert.equal(res.code, 0, res.out);
+  assert.match(res.log, / up -d --wait .*backend web/);
+  assert.match(res.out, /RESTORE COMPLETATO/);
+  assert.match(res.out, /ERRORE: la numerazione dei codici lotto NON è stata riportata avanti/);
+  assert.match(res.out, new RegExp(`ripeti il restore: scripts/lan-restore\\.sh --state-dir \\S+ ${res.backup} --replace-live`));
+  assert.doesNotMatch(res.out, /restore interrotto|prosegue da dove era arrivata/);
+  // Ripetuto: il DB in uso ora ha i contatori vecchi del backup, quindi vale il margine.
+  const again = restoreLive({}, sb);
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.sql, /last_value \+ 50;/);
+  assert.match(restoreLive({}, sb).sql, /GREATEST/, 'dopo un restore riuscito si torna ai contatori veri');
+});
+
+test('restore --replace-live interrotto a metà: il successivo non si fida dei contatori del DB incompleto', () => {
+  const sb = sandbox();
+  const broken = restoreLive({ FAKE_FAIL: 'pg_restore' }, sb);
+  assert.notEqual(broken.code, 0);
+  assert.match(broken.out, /restore interrotto/);
+  assert.match(restoreLive({}, sb).sql, /last_value \+ 50;/);
 });
 
 // --- Timer systemd ------------------------------------------------------------------------

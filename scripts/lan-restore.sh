@@ -21,6 +21,8 @@
 #                          --no-retention --no-copy); se il DB in uso non esiste più, salva
 #                          almeno gli upload attuali. Ferma backend e web durante il restore e
 #                          li riavvia alla fine (le migrazioni portano lo schema a head).
+#                          La numerazione dei codici lotto non torna indietro: le etichette nuove
+#                          non ripetono codici stampati dopo il backup (lan-install.md §8.6).
 #
 # Opzioni:
 #   --state-dir DIR        Cartella di stato (default: $LAN_STATE_DIR, altrimenti deploy/lan/state)
@@ -39,7 +41,7 @@ MODE=""
 TARGET_DB=""
 UPLOADS_DIR=""
 
-usage() { sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 fail() { lb_err "$*"; exit 1; }
 need_value() { [ -n "${2:-}" ] || fail "$1 richiede un valore."; }
 set_mode() { [ -z "$MODE" ] || fail "indica una sola modalità (--check, --target-db o --replace-live)."; MODE="$1"; }
@@ -86,6 +88,71 @@ restore_into() {
   db_sh 'pg_restore -U "$POSTGRES_USER" -d "$1" --no-owner --no-privileges --exit-on-error' sh "$1" < "$BACKUP/db.dump"
 }
 drop_db() { db_sh 'dropdb -U "$POSTGRES_USER" --force --if-exists "$1"' sh "$1"; }
+db_sql() { db_sh 'psql -U "$POSTGRES_USER" -d "$1" -qAtc "$2"' sh "$1" "$2" | tr -d '\r'; }
+
+# --- Numerazione dei codici lotto (D61) -----------------------------------------------------------
+# I codici delle preparazioni (<prefisso>AAAAMMGG-NN) vengono dal contatore giornaliero
+# lot_code_counters. Con un backup più vecchio il contatore torna indietro e le etichette nuove
+# ripetono codici già stampati dopo il backup: due prodotti diversi con lo stesso lotto. Perciò si
+# leggono i contatori del DB in uso prima di cancellarlo e, dopo il restore, nessun giorno resta
+# sotto quei valori. Se il DB in uso non c'è, non si legge, è di un'altra installazione (server
+# perso e appena reinstallato) o è quello lasciato a metà da un restore interrotto, gli ultimi
+# numeri non si possono sapere: si lascia un margine.
+LOT_CODE_MARGIN=50
+# Giorni prima del backup compresi nel margine: una preparazione si può registrare anche dopo, con
+# la vera data di produzione (al massimo un anno prima), più un giorno per il fuso orario.
+LOT_CODE_PAST_DAYS=367
+SQL_HAS_COUNTERS="SELECT to_regclass('public.lot_code_counters') IS NOT NULL"
+# Il primo utente creato identifica l'installazione: gli utenti non si cancellano.
+SQL_INSTALLATION="SELECT id, extract(epoch FROM created_at) FROM users ORDER BY id LIMIT 1"
+LIVE_INSTALLATION=""
+LIVE_COUNTERS=""
+# Presente dalla cancellazione del DB in uso all'aggiornamento dei contatori: se c'è già, un
+# restore precedente si è interrotto e i contatori del DB in uso non sono quelli veri.
+COUNTERS_PENDING="$STATE_DIR/.restore-lot-codes"
+
+# Prima di cancellare il DB in uso. In caso di errore LIVE_INSTALLATION resta vuota (margine).
+read_lot_counters() {
+  local installation counters
+  [ ! -e "$COUNTERS_PENDING" ] || return 1
+  [ "$(db_sql "$LIVE_DB" "$SQL_HAS_COUNTERS")" = "t" ] || return 1
+  installation="$(db_sql "$LIVE_DB" "$SQL_INSTALLATION")" || return 1
+  counters="$(db_sql "$LIVE_DB" "SELECT day, last_value FROM lot_code_counters ORDER BY day")" || return 1
+  LIVE_INSTALLATION="$installation"
+  LIVE_COUNTERS="$counters"
+}
+
+# Dopo il restore. Restituisce 1 se la numerazione non è stata riportata avanti.
+raise_lot_counters() {
+  local has installation day values="" sql
+  has="$(db_sql "$LIVE_DB" "$SQL_HAS_COUNTERS")" || return 1
+  if [ "$has" != "t" ]; then
+    lb_log "Codici lotto: il backup è di una versione senza numerazione automatica."
+    [ -z "$LIVE_COUNTERS" ] || lb_log "ATTENZIONE: la numerazione riparte da 01 e può ripetere codici già stampati dopo il backup."
+    return 0
+  fi
+  installation="$(db_sql "$LIVE_DB" "$SQL_INSTALLATION")" || return 1
+  if [ -n "$LIVE_INSTALLATION" ] && [ "$installation" = "$LIVE_INSTALLATION" ]; then
+    values="$(printf '%s\n' "$LIVE_COUNTERS" | awk -F'|' 'NF == 2 { printf "%s(\047%s\047, %d)", sep, $1, $2; sep = ", " }')"
+    [ -n "$values" ] || return 0
+    sql="INSERT INTO lot_code_counters (day, last_value) VALUES $values
+      ON CONFLICT (day) DO UPDATE SET last_value = GREATEST(lot_code_counters.last_value, EXCLUDED.last_value);"
+  else
+    day="$(basename "$BACKUP")"
+    day="${day#backup-}"
+    sql="INSERT INTO lot_code_counters (day, last_value)
+      SELECT t.today + n, $LOT_CODE_MARGIN FROM (SELECT (now() AT TIME ZONE 'UTC')::date AS today) t,
+        generate_series(LEAST(DATE '${day%T*}' - t.today, 0) - $LOT_CODE_PAST_DAYS, 1) n
+      ON CONFLICT (day) DO UPDATE SET last_value = lot_code_counters.last_value + $LOT_CODE_MARGIN;"
+  fi
+  printf '%s\n' "$sql" | db_sh 'psql -U "$POSTGRES_USER" -d "$1" -v ON_ERROR_STOP=1 -q -f -' sh "$LIVE_DB" || return 1
+  if [ -n "$values" ]; then
+    lb_log "Codici lotto: la numerazione prosegue da dove era arrivata, nessun codice già stampato si ripete."
+  else
+    lb_log "ATTENZIONE: gli ultimi codici lotto stampati dopo il backup non si possono sapere (il database in uso mancava, era incompleto o di un'altra installazione)."
+    lb_log "Per non ripeterli la numerazione salta avanti di $LOT_CODE_MARGIN: un codice come ...-$((LOT_CODE_MARGIN + 1)) è normale. Fai subito un backup nuovo (scripts/lan-backup.sh): contiene la numerazione aggiornata."
+  fi
+}
 
 # --- Backup scelto e verifica preliminare -------------------------------------------------------
 BACKUP="$(lb_resolve_backup "$BACKUP_ARG" "$BACKUP_DIR" "$COPY_DIR" "$FROM_DIR")" || exit 1
@@ -182,7 +249,9 @@ case "$MODE" in
   live)
     lb_log "ATTENZIONE: il database $LIVE_DB e gli upload del progetto $PROJECT saranno sostituiti con $(basename "$BACKUP")."
     SAFETY=""
+    LIVE_EXISTS=0
     if db_exists "$LIVE_DB"; then
+      LIVE_EXISTS=1
       lb_log "Backup di sicurezza dello stato attuale (lan-backup.sh --no-retention --no-copy)..."
       "$ROOT/scripts/lan-backup.sh" --state-dir "$STATE_DIR" --no-retention --no-copy \
         || fail "backup di sicurezza non riuscito: restore annullato, nulla è stato modificato."
@@ -202,11 +271,17 @@ case "$MODE" in
     lb_log "Fermo backend e web${RESTART:+ (riavviati alla fine:$RESTART)}."
     compose stop backend web
     trap 'code=$?; if [ $code -ne 0 ]; then lb_err "restore interrotto: il DB $LIVE_DB o gli upload possono essere incompleti. Stato precedente salvato in: $SAFETY (scripts/lan-restore.sh $SAFETY --replace-live)."; fi; [ "$LOCKED" = "0" ] || lb_lock_release "$LOCK_DIR"; exit $code' EXIT
+    # Con il backend fermo: nessuna preparazione nuova tra la lettura e la cancellazione.
+    [ "$LIVE_EXISTS" = "0" ] || read_lot_counters || lb_log "Codici lotto: numerazione del DB in uso non disponibile."
+    : > "$COUNTERS_PENDING" || true
     T0="$(date +%s)"
     drop_db "$LIVE_DB"
     restore_into "$LIVE_DB"
     check_revision "$LIVE_DB"
     print_counts "$LIVE_DB"
+    # Un errore qui non ferma il restore: dati e servizi tornano comunque, l'errore si ripete alla fine.
+    COUNTERS_OK=1
+    if raise_lot_counters; then rm -f -- "$COUNTERS_PENDING"; else COUNTERS_OK=0; fi
     lb_log "Database ripristinato in $(( $(date +%s) - T0 )) s."
     T0="$(date +%s)"
     compose run --rm --no-deps -T --entrypoint sh backend -c 'find /data/uploads -mindepth 1 -delete && tar -xzf - -C /data/uploads && find /data/uploads -type f | wc -l' \
@@ -223,5 +298,10 @@ case "$MODE" in
       lb_log "Backend e web erano fermi: avviali con scripts/lan-compose.sh --state-dir $STATE_DIR up -d"
     fi
     lb_log "RESTORE COMPLETATO in $(( $(date +%s) - START_TS )) s. Stato precedente: $SAFETY"
+    if [ "$COUNTERS_OK" = "0" ]; then
+      # Esito 0 lo stesso: il restore c'è, e un errore fermerebbe a metà lan-rollback.sh.
+      lb_err "la numerazione dei codici lotto NON è stata riportata avanti: le prossime etichette possono ripetere codici già stampati."
+      lb_err "Prima di creare preparazioni ripeti il restore: scripts/lan-restore.sh --state-dir $STATE_DIR${FROM_DIR:+ --from $FROM_DIR} $(basename "$BACKUP") --replace-live"
+    fi
     ;;
 esac
