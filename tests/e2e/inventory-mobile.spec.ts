@@ -65,6 +65,28 @@ async function created(res: Response): Promise<number> {
   return (await res.json()).id;
 }
 
+test.describe('E2E D56 - Testi onesti su telefono', () => {
+  test('banner offline sotto l\'intestazione: il menu si apre; Impostazioni distingue backup e vecchi dati', async ({ page }, info) => {
+    await login(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    const banner = page.getByTestId('offline-banner');
+    await expect(banner).toContainText('non puoi salvare nulla');
+    const header = (await page.locator('header').first().boundingBox())!;
+    expect((await banner.boundingBox())!.y, info.project.name).toBeGreaterThanOrEqual(header.y + header.height);
+    // Il clic fallisce se qualcosa copre il pulsante.
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await page.locator('nav').getByRole('link', { name: 'Impostazioni' }).click();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(banner).toHaveCount(0);
+
+    await expect(page.getByTestId('server-backup')).toContainText('./inventory backup');
+    await expect(page.getByTestId('legacy-counts').getByRole('listitem')).toHaveCount(10);
+    await expect(page.getByTestId('legacy-data')).toContainText('non contiene i dati del server');
+    const overflow = await page.evaluate(() => document.scrollingElement!.scrollWidth - window.innerWidth);
+    expect(overflow, info.project.name).toBeLessThanOrEqual(0);
+  });
+});
+
 test.describe('E2E D38 - Inventario su telefono', () => {
   test('lotti con giacenza in schede dentro lo schermo, date it-IT', async ({ page }, info) => {
     const stamp = `${Date.now()}`.slice(-7);
