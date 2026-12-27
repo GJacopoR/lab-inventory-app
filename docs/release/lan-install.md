@@ -136,7 +136,7 @@ La **cartella di stato** (default `deploy/lan/state/`, esclusa da git; altriment
 | `secrets/backend` | `DATABASE_URL`, `JWT_SECRET` | 600 |
 | `certs/fullchain.pem`, `certs/privkey.pem` | Certificato e chiave per nginx (se `LAN_CERT_DIR` non è impostata) | 644 / 600 |
 | `backups/` | Backup locali (default di `LAN_BACKUP_DIR`, §8) | 700, file 600 |
-| `logs/` | Log di backend e web delle versioni sostituite, copiati da ogni update (§9.2); ultimi 5 file | 700, file 600 |
+| `logs/` | Log di backend e web delle versioni sostituite da ogni update o tolte dal rollback automatico (§9.2); ultimi 5 file | 700, file 600 |
 | `release.current`, `release.previous`, `releases.log` | Versione in esercizio, versione per il rollback, storico di update e rollback (§9); nessun segreto | 644 |
 
 I segreti sono generati con `openssl rand` (password del DB: 48 caratteri esadecimali;
@@ -237,7 +237,9 @@ identificativo tra parentesi quadre:
 - `app.auth` registra accessi riusciti e rifiutati (con il motivo), uscite e sessioni revocate.
 - Nessun dato personale: niente testo cercato, corpo, password, cookie, e-mail o IP; l'utente è solo il
   suo id. Dei messaggi di errore di database e validazione resta il tipo, perché riportano i valori.
-- I controlli di salute riusciti (`/health`, `/ready`) non si scrivono, quelli falliti sì.
+- I controlli di salute riusciti (`/health`, `/ready`) non si scrivono, quelli falliti sì. `scaduto` vuol
+  dire che chi controllava (Docker aspetta 4 s) ha chiuso prima della risposta: di solito è l'OCR che
+  accetta la connessione e non risponde (`./inventory logs ocr`).
 - Fanno eccezione le poche righe di avvio del processo principale di uvicorn, senza data
   (`./inventory logs` le mostra comunque; `scripts/lan-compose.sh logs -t` aggiunge l'ora di Docker), e i
   messaggi di errore propri di nginx, che riportano la richiesta intera e l'IP.
@@ -552,7 +554,8 @@ ordine:
 6. **switch**: `LAN_IMAGE_TAG` in `lan.conf`, `git checkout --detach <tag>`, avvio con attesa dei
    controlli di salute, verifica dell'immagine del backend, di `/ready` dal backend e attraverso
    nginx;
-7. se la nuova versione non diventa sana: **rollback automatico** (§9.3), salvo `--no-auto-rollback`.
+7. se la nuova versione non diventa sana: copia dei suoi log in `<stato>/logs/`, come al passo 5, e
+   **rollback automatico** (§9.3), salvo `--no-auto-rollback`.
 
 Il servizio resta fermo solo tra il passo 5 e la fine del 6 (nelle prove: 12-18 s). Il servizio
 OCR e il database (immagine `postgres`) non vengono toccati. Le immagini delle versioni precedenti
@@ -603,6 +606,10 @@ o più vecchio di 36 ore, certificato in scadenza entro 14 giorni; soglie in
 controllo periodico (cron o monitoraggio).
 
 ### 9.5 Se qualcosa va storto
+
+Dopo un rollback automatico la causa si cerca nei log salvati della versione tolta,
+`<stato>/logs/<tag nuovo>-<data UTC>.txt`: `lan-compose.sh logs` mostra ormai solo quella tornata in
+esercizio.
 
 | Situazione | Stato dopo lo script | Cosa fare |
 |---|---|---|
