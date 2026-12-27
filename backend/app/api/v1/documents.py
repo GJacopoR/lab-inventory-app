@@ -27,7 +27,6 @@ from app.schemas.document import (
     CreatedLot,
     CreatedMovement,
     CreatedProduct,
-    DocumentCreate,
     DocumentListItem,
     DocumentResponse,
     DocumentUpdate,
@@ -124,28 +123,8 @@ async def get_document(
     return DocumentResponse.model_validate(document)
 
 
-@router.post("", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
-async def create_document(
-    document_in: DocumentCreate,
-    current_user: None = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
-    db: AsyncSession = Depends(get_db),
-) -> DocumentResponse:
-    """Create a new document record (metadata only, no file)."""
-    document = Document(
-        file_name=document_in.file_name,
-        stored_filename=document_in.stored_filename,
-        storage_path=document_in.storage_path,
-        mime_type=document_in.mime_type,
-        file_size=document_in.file_size,
-        file_hash=document_in.file_hash,
-        status=document_in.status,
-    )
-    db.add(document)
-    await db.commit()
-    await db.refresh(document)
-    return DocumentResponse.model_validate(document)
-
-
+# Un documento nasce solo da un file caricato: percorso e stato li decide il server, il tipo è uno
+# dei VALID_MIME_TYPES. Il vecchio POST /documents, che li prendeva dal client, è stato tolto (D55).
 @router.post("/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     file: UploadFile = File(...),

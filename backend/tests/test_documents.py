@@ -6,6 +6,8 @@ from sqlalchemy import select
 
 ADMIN_LOGIN = {"username": "admin", "password": "adminpass123"}
 OPERATORE_LOGIN = {"username": "testuser", "password": "testpass123"}
+# L'unico modo di creare un documento è caricare un file (POST /documents tolto, D55).
+PDF_UPLOAD = {"file": ("documento.pdf", b"%PDF-1.4 test", "application/pdf")}
 
 
 def _unique_name(base: str) -> str:
@@ -132,66 +134,6 @@ class TestDocumentsList:
 
 
 class TestDocumentsCRUD:
-    async def test_create_document(self, client: AsyncClient, admin_user):
-        """POST /documents creates a document and returns it."""
-        await _login_as_admin(client)
-        doc_name = _unique_name("Documento")
-        response = await client.post(
-            "/api/v1/documents",
-            json={
-                "file_name": doc_name,
-                "stored_filename": "test.pdf",
-                "storage_path": "documents/test.pdf",
-                "mime_type": "application/pdf",
-                "file_size": 1024,
-                "file_hash": "sha256:test",
-            },
-        )
-        assert response.status_code == 201
-        data = response.json()
-        assert data["file_name"] == doc_name
-        assert data["status"] == "draft"
-        assert "id" in data
-
-    async def test_create_document_with_status(self, client: AsyncClient, admin_user):
-        """POST /documents with status creates document with that status."""
-        await _login_as_admin(client)
-        doc_name = _unique_name("Documento")
-        response = await client.post(
-            "/api/v1/documents",
-            json={
-                "file_name": doc_name,
-                "status": "saved",
-                "stored_filename": "test.pdf",
-                "storage_path": "documents/test.pdf",
-                "mime_type": "application/pdf",
-                "file_size": 1024,
-                "file_hash": "sha256:test",
-            },
-        )
-        assert response.status_code == 201
-        data = response.json()
-        assert data["file_name"] == doc_name
-        assert data["status"] == "saved"
-
-    async def test_create_document_empty_name(self, client: AsyncClient, admin_user):
-        """POST /documents with empty file_name - empty string is technically valid."""
-        await _login_as_admin(client)
-        response = await client.post(
-            "/api/v1/documents",
-            json={
-                "file_name": "",
-                "stored_filename": "test.pdf",
-                "storage_path": "documents/test.pdf",
-                "mime_type": "application/pdf",
-                "file_size": 1024,
-                "file_hash": "sha256:test",
-            },
-        )
-        assert response.status_code == 201
-        data = response.json()
-        assert data["file_name"] == ""
-
     async def test_get_document(self, client: AsyncClient, admin_user, db_session):
         """GET /documents/{id} returns the document."""
         from app.models import Document
@@ -305,7 +247,7 @@ class TestDocumentsPermissions:
         assert response.status_code == 200
 
     async def test_lettura_cannot_create_document(self, client: AsyncClient, db_session):
-        """Lettura role cannot create documents (403)."""
+        """Lettura role cannot upload documents (403)."""
         from app.models import User, RoleEnum
         from app.auth.security import hash_password
 
@@ -330,37 +272,23 @@ class TestDocumentsPermissions:
             "/api/v1/auth/login",
             json={"username": "lettura_doc2", "password": "pass"},
         )
-        response = await client.post(
-            "/api/v1/documents",
-            json={"file_name": _unique_name("Documento")},
-        )
+        response = await client.post("/api/v1/documents/upload", files=PDF_UPLOAD)
         assert response.status_code == 403
 
     async def test_operatore_can_create_document(self, client: AsyncClient, db_session, test_user):
-        """Operatore role can create documents."""
+        """Operatore role can upload documents."""
         await client.post(
             "/api/v1/auth/login",
             json=OPERATORE_LOGIN,
         )
-        # document creation does not require product existence
-        response = await client.post(
-            "/api/v1/documents",
-            json={
-                "file_name": _unique_name("Documento"),
-            },
-        )
-        assert response.status_code != 403
+        response = await client.post("/api/v1/documents/upload", files=PDF_UPLOAD)
+        assert response.status_code == 201
 
 
 class TestDocumentsAuth:
     async def test_unauthenticated_create_document_returns_401(self, client: AsyncClient):
-        """POST /documents without auth returns 401."""
-        response = await client.post(
-            "/api/v1/documents",
-            json={
-                "file_name": "Test Document.pdf",
-            },
-        )
+        """POST /documents/upload without auth returns 401."""
+        response = await client.post("/api/v1/documents/upload", files=PDF_UPLOAD)
         assert response.status_code == 401
 
     async def test_unauthenticated_list_documents_returns_401(self, client: AsyncClient):

@@ -16,10 +16,6 @@ class DocumentBase(BaseModel):
     status: str = Field(default="draft", description="Stato del documento: draft o saved")
 
 
-class DocumentCreate(DocumentBase):
-    pass
-
-
 class DocumentUpdate(BaseModel):
     file_name: Optional[str] = Field(None, description="Nome del file del documento")
     status: Optional[str] = Field(None, description="Stato del documento: draft o saved")
