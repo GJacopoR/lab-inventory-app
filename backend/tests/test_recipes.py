@@ -1,6 +1,6 @@
 """PR-12a: ricette, preparazioni ed etichette su PostgreSQL (docs/design/recipes-labels-backend.md)."""
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from httpx import AsyncClient
@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api.v1.recipes import expiry_date, next_lot_code
 from app.auth.security import hash_password
 from app.config import settings
-from app.models import Movement, Product, RecipePreparation, RoleEnum, User
+from app.models import LotCodeCounter, Movement, Product, RecipePreparation, RoleEnum, User
 
 ADMIN = {"username": "admin", "password": "adminpass123"}
 OPERATORE = {"username": "testuser", "password": "testpass123"}
@@ -317,6 +317,24 @@ async def test_concurrent_lot_codes_are_unique(setup_database):
 
     codes = await asyncio.gather(take(0.3), take(0.0), take(0.1))
     assert sorted(codes) == ["L20260502-01", "L20260502-02", "L20260502-03"]
+
+
+async def test_lot_code_with_three_digits(client: AsyncClient, test_user, products, db_session):
+    """Dopo 99 il numero ha tre cifre (il margine di 50 di lan-restore.sh ci arriva prima, D61)."""
+    today = datetime.now(timezone.utc).date()
+    db_session.add_all([LotCodeCounter(day=today + timedelta(days=d), last_value=98) for d in (-1, 0, 1)])
+    await db_session.commit()
+    await login(client, OPERATORE)
+    recipe = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
+    codes = []
+    for _ in range(3):
+        r = await client.post(f"/api/v1/recipes/{recipe['id']}/preparations", json=PREP)
+        assert r.status_code == 201, r.text
+        assert r.json()["label"]["lotCode"] == r.json()["lot_code"]
+        codes.append(r.json()["lot_code"])
+    assert [c.split("-")[1] for c in codes] == ["99", "100", "101"]
+    listed = (await client.get("/api/v1/preparations")).json()
+    assert [p["lot_code"] for p in listed] == codes[::-1]
 
 
 @pytest.mark.parametrize("produced,preset,expected", [
