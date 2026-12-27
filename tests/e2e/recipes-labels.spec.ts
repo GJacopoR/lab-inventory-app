@@ -142,7 +142,6 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
 
     const preview = await prepareFromDetail(page);
     await expect(preview.locator('.print-title')).toHaveText(recipeName);
-    await expect(preview.locator('.print-qty')).toHaveText('Quantità netta: 0,75 kg');
     // Data UTC, come il server (recipes.py: produced_at = datetime.now(timezone.utc).date() quando il
     // client non la invia). Con la data locale il test falliva tra le 00:00 e le 01:00 ora italiana
     // (le 02:00 con l'ora legale): il lotto era già "di ieri" in UTC.
@@ -152,6 +151,7 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(preview).toContainText(`farina e2e ${stamp}`);
     await expect(preview).toContainText('Cereali contenenti glutine');
     await expect(preview.locator('.print-may-contain')).toHaveText('Può contenere: Soia, Latte');
+    await expect(preview.locator('.print-qty')).toHaveText('Quantità netta: 0,75 kg');
     // L'operatore (email) non è in etichetta, né in anteprima né in stampa: solo una nota a schermo.
     await expect(preview).not.toContainText(E2E_ADMIN_EMAIL);
     await expect(page.locator('.print-label')).not.toContainText(E2E_ADMIN_EMAIL);
