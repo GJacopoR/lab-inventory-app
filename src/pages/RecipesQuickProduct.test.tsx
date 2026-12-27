@@ -134,10 +134,14 @@ describe('creazione del prodotto', () => {
     expect(screen.getAllByDisplayValue('g')).toHaveLength(1);
   });
 
-  it('"Cambia" toglie anche l\'unità: il prodotto creato dopo porta la sua', async () => {
+  it('"Cambia" toglie anche quantità e unità: il prodotto creato dopo porta la sua, la quantità va riscritta', async () => {
     const input = await searchIngredient('sale');
     fireEvent.click(screen.getByRole('button', { name: /Sale grosso/ }));
     expect(screen.getAllByDisplayValue('kg')).toHaveLength(1);
+    // Il campo della quantità è l'unico con il valore iniziale 0 nella riga dell'ingrediente.
+    const row = screen.getByTestId('ingredient-product-1-selected').closest('.flex-wrap') as HTMLElement;
+    fireEvent.change(within(row).getByDisplayValue('0'), { target: { value: '500' } });
+    expect(within(row).getByDisplayValue('500')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Cambia' }));
     expect(input).not.toBeInTheDocument();
@@ -153,6 +157,7 @@ describe('creazione del prodotto', () => {
     expect(await screen.findByTestId('ingredient-product-1-selected')).toHaveTextContent('Sale fino');
     await waitFor(() => expect(screen.getAllByDisplayValue('g')).toHaveLength(1));
     expect(screen.queryByDisplayValue('kg')).toBeNull();
+    expect(screen.queryByDisplayValue('500')).toBeNull();
   });
 
   it('allergeni chiusi senza conferma con Esc: resta la ricetta con il prodotto scelto', async () => {

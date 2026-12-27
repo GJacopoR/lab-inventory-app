@@ -265,8 +265,12 @@ function CreateRecipeModal({
                       onChange={(p) => {
                         updateIngredient(idx, 'productId', p ? String(p.id) : '');
                         updateIngredient(idx, 'productName', p ? p.name : '');
-                        // L'unità era del prodotto tolto: il prossimo porta la sua.
-                        if (!p) updateIngredient(idx, 'unit', '');
+                        // Quantità e unità erano del prodotto tolto: con la sola unità nuova 500 g
+                        // diventavano 500 kg. La quantità a 0 ferma il salvataggio finché non si riscrive.
+                        if (!p) {
+                          updateIngredient(idx, 'unit', '');
+                          updateIngredient(idx, 'quantity', 0);
+                        }
                         if (p && !ing.unit && ['kg', 'g', 'l', 'ml', 'pz'].includes(p.defaultUnit)) {
                           updateIngredient(idx, 'unit', p.defaultUnit);
                         }

@@ -67,8 +67,8 @@ and no result has that name. `QuickProductModal` asks name and unit, searches th
 in the line and opens `ProductLabelModal` on it (`canEdit`). Closing without confirming is allowed: the
 recipe can be saved, preparations stay blocked (D49). The backend has no unique product name: two devices
 creating the same name at the same moment still make a double. Stacked `Modal`s: Escape and outside click
-close only the top one. A product fills the unit of its line only when the line has none; "Cambia" clears the
-unit together with the product and leaves the quantity.
+close only the top one. A product fills the unit of its line only when the line has none; "Cambia" clears
+quantity and unit together with the product: with quantity 0 the recipe is not saved until it is typed again.
 
 **Allergen verification (migration 014, D49)**: `products.allergens_verified_at` NULL means "to verify".
 The window works in two steps: "Salva" (`PATCH`), then "Confermo gli allergeni"
