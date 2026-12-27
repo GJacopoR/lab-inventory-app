@@ -53,4 +53,6 @@ wait_for ocr http://127.0.0.1:8008/health
 wait_for backend http://127.0.0.1:8010/ready
 wait_for frontend http://127.0.0.1:5174/
 
-npx playwright test --config playwright.e2e.config.ts "$@"
+# "Persistenza dopo restart backend" (lots e movements) riavvia il backend con il lifecycle locale,
+# che qui non c'è: resta provata da `npm run e2e:verify`.
+npx playwright test --config playwright.e2e.config.ts --grep-invert "Persistenza dopo restart backend" "$@"
