@@ -50,7 +50,8 @@ class TestStablePagination:
         }
         for key, (url, params) in cases.items():
             ids = await self._pages(client, url, params, total=7)
-            assert ids == sorted(created[key]), key  # ordine per id, niente buchi
+            # Ordine per id, niente buchi; i movimenti dal più recente (D52).
+            assert ids == sorted(created[key], reverse=key == "movements"), key
             assert len(ids) == len(set(ids)), key  # niente duplicati
 
         # Documenti: niente filtro per tag; si verifica l'ordine globale e l'assenza di duplicati.

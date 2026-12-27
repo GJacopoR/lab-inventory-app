@@ -138,9 +138,33 @@ async def list_movements(
     supplier_id: Optional[int] = Query(None, description="Filtra per fornitore"),
     lot_id: Optional[int] = Query(None, description="Filtra per lotto"),
     document_id: Optional[int] = Query(None, description="Filtra per documento di origine"),
+    before_id: Optional[int] = Query(None, ge=1, description="Solo movimenti con id minore (pagina successiva)"),
 ) -> List[MovementListItem]:
-    """List movements with optional search, pagination, and filters."""
-    stmt = select(Movement)
+    """List movements, newest first, with optional search, pagination, and filters.
+
+    Pagina successiva: `before_id` = id dell'ultima riga ricevuta. A differenza di `skip` non
+    ripete righe se intanto arrivano movimenti nuovi in cima (D52).
+    """
+    stmt = (
+        select(
+            Movement.id,
+            Movement.product_id,
+            Movement.supplier_id,
+            Movement.lot_id,
+            Movement.document_id,
+            Movement.type,
+            Movement.quantity,
+            Movement.note,
+            Movement.created_at,
+            Product.name.label("product_name"),
+            Product.default_unit.label("product_unit"),
+            Lot.lot_number,
+            Supplier.name.label("supplier_name"),
+        )
+        .join(Product, Product.id == Movement.product_id)
+        .outerjoin(Lot, Lot.id == Movement.lot_id)
+        .outerjoin(Supplier, Supplier.id == Movement.supplier_id)
+    )
     if search:
         stmt = stmt.where(Movement.type.ilike(f"%{search}%"))
     if product_id is not None:
@@ -151,10 +175,11 @@ async def list_movements(
         stmt = stmt.where(Movement.lot_id == lot_id)
     if document_id is not None:
         stmt = stmt.where(Movement.document_id == document_id)
-    stmt = stmt.order_by(Movement.id).offset(skip).limit(limit)
+    if before_id is not None:
+        stmt = stmt.where(Movement.id < before_id)
+    stmt = stmt.order_by(Movement.id.desc()).offset(skip).limit(limit)
     result = await db.execute(stmt)
-    movements = result.scalars().all()
-    return [MovementListItem.model_validate(m) for m in movements]
+    return [MovementListItem.model_validate(row) for row in result.all()]
 
 
 @router.get("/stock", response_model=List[StockItem])
