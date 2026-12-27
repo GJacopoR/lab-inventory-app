@@ -188,15 +188,29 @@ export async function getProductLabelBackend(productId: number): Promise<Product
   return mapProductLabel((await apiClient.get(`/products/${productId}`)).data);
 }
 
-/** Nome in etichetta e allergeni del prodotto (canEdit). Stringa vuota = nessun nome in etichetta. */
+/**
+ * Nome in etichetta e allergeni del prodotto (canEdit). Stringa vuota = nessun nome in etichetta.
+ * Si passano solo i campi cambiati: quelli assenti restano come sono sul server. Con gli elenchi
+ * vanno anche quelli visti all'apertura (`seen…`): 409 `allergens_changed`, senza salvare nulla, se
+ * nel frattempo un altro dispositivo li ha cambiati (D58).
+ */
 export async function updateProductLabelBackend(
   productId: number,
-  data: { labelName: string; allergens: AllergenTag[]; mayContain: AllergenTag[] },
+  data: {
+    labelName?: string;
+    allergens?: AllergenTag[];
+    mayContain?: AllergenTag[];
+    seenAllergens?: AllergenTag[];
+    seenMayContain?: AllergenTag[];
+  },
 ): Promise<ProductLabelData> {
+  // I campi undefined non finiscono nel JSON.
   const response = await apiClient.patch(`/products/${productId}`, {
-    label_name: data.labelName.trim() || null,
+    label_name: data.labelName === undefined ? undefined : data.labelName.trim() || null,
     allergens: data.allergens,
     may_contain: data.mayContain,
+    seen_allergens: data.seenAllergens,
+    seen_may_contain: data.seenMayContain,
   });
   return mapProductLabel(response.data);
 }
@@ -215,6 +229,11 @@ export async function confirmProductAllergensBackend(
     no_allergens: data.noAllergens,
   });
   return mapProductLabel(response.data);
+}
+
+/** Salvataggio o conferma rifiutati: un altro dispositivo ha cambiato gli allergeni (409 `allergens_changed`). */
+export function isAllergensChanged(err: any): boolean {
+  return err?.response?.data?.detail?.code === 'allergens_changed';
 }
 
 /** Prodotti da verificare indicati dal rifiuto di una preparazione (409 `allergens_unverified`), altrimenti null. */

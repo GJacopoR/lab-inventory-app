@@ -9,10 +9,29 @@ import {
   confirmProductAllergensBackend,
   describeApiError,
   getProductLabelBackend,
+  isAllergensChanged,
   updateProductLabelBackend,
 } from '../repositories/recipeBackendRepository';
 
 const sameTags = (a: AllergenTag[], b: AllergenTag[]) => a.length === b.length && a.every((t) => b.includes(t));
+
+/** Scelte fatte a schermo (`mine`) su dati ormai vecchi (`seen`) e assenti da quelli attuali (`fresh`), in parole. */
+function lostChanges(
+  seen: ProductLabelData,
+  mine: Pick<ProductLabelData, 'labelName' | 'allergens' | 'mayContain'>,
+  fresh: ProductLabelData,
+): string[] {
+  const lists = [['allergens', 'Contiene'], ['mayContain', 'Può contenere']] as const;
+  const lost = lists.flatMap(([key, title]) =>
+    ALLERGEN_CODES.filter((c) => {
+      const wanted = mine[key].includes(c);
+      return wanted !== seen[key].includes(c) && wanted !== fresh[key].includes(c);
+    }).map((c) => `${title} ${ALLERGEN_NAMES[c]}: ${mine[key].includes(c) ? 'da aggiungere' : 'da togliere'}`));
+  if (mine.labelName !== seen.labelName && mine.labelName !== fresh.labelName) {
+    lost.push(`Nome in etichetta: ${mine.labelName ? `«${mine.labelName}»` : 'vuoto'}`);
+  }
+  return lost;
+}
 
 /**
  * Nome in etichetta e allergeni di un prodotto del magazzino (canEdit), in due passi (D49):
@@ -22,7 +41,11 @@ const sameTags = (a: AllergenTag[], b: AllergenTag[]) => a.length === b.length &
  *    allergeni serve la scelta esplicita "Non contiene nessuno dei 14 allergeni".
  *
  * Finché non è confermato il server rifiuta le preparazioni che usano il prodotto. Le etichette già
- * create restano uguali. `onSaved` chiude la finestra quando qualcosa è cambiato, `onClose` altrimenti.
+ * create restano uguali. `onSaved` chiude la finestra quando qualcosa è cambiato, `onClose` altrimenti
+ * (`loaded` = i dati del server si sono visti).
+ *
+ * Si inviano solo i campi cambiati, con gli elenchi visti all'apertura: se un altro dispositivo li ha
+ * cambiati il server rifiuta e la finestra mostra quelli nuovi e le modifiche da rifare (D58).
  */
 export function ProductLabelModal({
   productId,
@@ -30,7 +53,7 @@ export function ProductLabelModal({
   onSaved,
 }: {
   productId: number | null;
-  onClose: () => void;
+  onClose: (loaded: boolean) => void;
   onSaved: () => void;
 }) {
   /** Dati sul server, dall'ultimo caricamento o salvataggio. */
@@ -48,6 +71,8 @@ export function ProductLabelModal({
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Allergeni cambiati da un altro dispositivo mentre la finestra era aperta. */
+  const [notice, setNotice] = useState<{ text: string; lost: string[] } | null>(null);
   /** Qualcosa è già stato salvato: alla chiusura la pagina si ricarica. */
   const [changed, setChanged] = useState(false);
 
@@ -67,6 +92,7 @@ export function ProductLabelModal({
     setLoading(true);
     setLoadError(null);
     setError(null);
+    setNotice(null);
     getProductLabelBackend(productId)
       .then((p) => active && show(p))
       .catch((err) => active && setLoadError(describeApiError(err, 'Impossibile caricare il prodotto')))
@@ -81,24 +107,47 @@ export function ProductLabelModal({
     set(list.includes(code) ? list.filter((c) => c !== code) : [...list, code]);
   };
 
-  const close = () => (changed ? onSaved() : onClose());
+  const close = () => (changed ? onSaved() : onClose(saved !== null));
 
   const allergensChanged = !!saved && !(sameTags(allergens, saved.allergens) && sameTags(mayContain, saved.mayContain));
-  const dirty = !!saved && (allergensChanged || labelName.trim() !== saved.labelName);
+  const labelChanged = !!saved && labelName.trim() !== saved.labelName;
+  const dirty = allergensChanged || labelChanged;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (productId === null || !saved || !dirty || busy) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
-      const updated = await updateProductLabelBackend(productId, { labelName, allergens, mayContain });
+      const updated = await updateProductLabelBackend(productId, {
+        ...(labelChanged && { labelName }),
+        ...(allergensChanged && {
+          allergens, mayContain, seenAllergens: saved.allergens, seenMayContain: saved.mayContain,
+        }),
+      });
       setChanged(true);
       show(updated);
       // Ancora da confermare: la finestra resta aperta sul secondo passo.
       if (updated.verifiedAt) onSaved();
+      else if (!allergensChanged && !(sameTags(updated.allergens, saved.allergens) && sameTags(updated.mayContain, saved.mayContain))) {
+        setNotice({ text: 'Nome salvato. Nel frattempo qualcun altro ha cambiato gli allergeni di questo prodotto: ricontrolla l\'elenco prima di confermare.', lost: [] });
+      }
     } catch (err) {
-      setError(describeApiError(err, 'Impossibile salvare il prodotto'));
+      const fresh = isAllergensChanged(err) ? await getProductLabelBackend(productId).catch(() => null) : null;
+      if (fresh) {
+        const lost = lostChanges(saved, { labelName: labelName.trim(), allergens, mayContain }, fresh);
+        setNotice({
+          text: `Qualcun altro ha cambiato gli allergeni di questo prodotto mentre la finestra era aperta. Ora vedi l'elenco aggiornato. ${lost.length > 0
+            ? 'Le tue modifiche non sono state salvate: se servono ancora, rifalle.'
+            : 'Le tue modifiche ci sono già.'}`,
+          lost,
+        });
+        show(fresh);
+      } else {
+        // Anche il conflitto senza rilettura: le scelte restano a schermo e "Salva" riprova.
+        setError(describeApiError(err, 'Impossibile salvare il prodotto'));
+      }
     } finally {
       setBusy(false);
     }
@@ -108,15 +157,16 @@ export function ProductLabelModal({
     if (productId === null || !saved || dirty || busy) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await confirmProductAllergensBackend(productId, {
         allergens: saved.allergens, mayContain: saved.mayContain, noAllergens,
       });
       onSaved();
-    } catch (err: any) {
+    } catch (err) {
       setError(describeApiError(err, 'Impossibile confermare gli allergeni'));
       // Elenco cambiato da un altro dispositivo: si mostra quello nuovo, da ricontrollare.
-      if (err?.response?.data?.detail?.code === 'allergens_changed') {
+      if (isAllergensChanged(err)) {
         try {
           show(await getProductLabelBackend(productId));
         } catch {
@@ -228,6 +278,16 @@ export function ProductLabelModal({
             </div>
           )}
 
+          {notice && (
+            <div role="alert" data-testid="allergens-conflict" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200">
+              <p>{notice.text}</p>
+              {notice.lost.length > 0 && (
+                <ul className="mt-2 list-disc pl-5 break-words">
+                  {notice.lost.map((l) => <li key={l}>{l}</li>)}
+                </ul>
+              )}
+            </div>
+          )}
           {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={close}>{dirty ? 'Annulla' : 'Chiudi'}</Button>
