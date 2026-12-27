@@ -11,7 +11,8 @@
 #      del tag, mentre la versione in uso continua a servire;
 #   3. backup completo (scripts/lan-backup.sh): se fallisce, l'update non parte;
 #   4. check-data con la NUOVA immagine sul DB in uso: con violazioni l'update non parte;
-#   5. fermo di backend e web, migrazione (alembic upgrade head) in un container una tantum con la
+#   5. copia dei log di backend e web in <stato>/logs/ (i container vengono ricreati), poi
+#      fermo di backend e web, migrazione (alembic upgrade head) in un container una tantum con la
 #      nuova immagine. Se fallisce (transazione unica: lo schema resta com'era) riparte la
 #      versione precedente;
 #   6. switch: LAN_IMAGE_TAG=TAG in lan.conf, "git checkout --detach TAG", avvio di backend e web
@@ -44,7 +45,7 @@ FETCH=1
 AUTO_ROLLBACK=1
 WAIT_TIMEOUT=300
 
-usage() { sed -n '2,32p' "$HERE/lan-update.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "$HERE/lan-update.sh" | sed 's/^# \{0,1\}//'; }
 fail() { lb_err "$*"; exit 1; }
 need_value() { [ -n "${2:-}" ] || fail "$1 richiede un valore."; }
 step() { echo; lb_log "==> $*"; }
@@ -86,6 +87,23 @@ newcompose() { (cd "$BUILD_DIR" && LAN_IMAGE_TAG="$TAG" docker compose -f "$BUIL
 db_sh() { compose exec -T db sh -c "$@"; }
 running() { [ -n "$(compose ps --status running -q "$1" 2>/dev/null)" ]; }
 has_container() { [ -n "$(compose ps -a -q "$1" 2>/dev/null)" ]; }
+# Copia dei log della versione che sta per fermarsi (D26): i container nuovi partono con i log vuoti.
+# Per ogni servizio le ultime 100.000 righe, al massimo 10 MB; restano gli ultimi 5 file.
+save_logs() {
+  local dir="$STATE_DIR/logs" file tmp s old
+  file="$dir/$CUR_TAG-$(date -u +%Y%m%dT%H%M%SZ).txt"
+  tmp="$file.tmp"
+  mkdir -p "$dir" && chmod 700 "$dir" || return 1
+  (umask 077 && : > "$tmp") || return 1
+  for s in $SERVICES; do
+    { echo "=== $s ($CUR_TAG)" && compose logs --no-color --timestamps --tail 100000 "$s" 2>&1 | tail -c 10000000; } >> "$tmp" \
+      || { rm -f -- "$tmp"; return 1; }
+  done
+  mv -- "$tmp" "$file" || return 1
+  # shellcheck disable=SC2012
+  ls -1t "$dir"/*-????????T??????Z.txt | tail -n +6 | while IFS= read -r old; do rm -f -- "$old"; done
+  lb_log "Log della versione $CUR_TAG salvati in $file."
+}
 db_revision() { db_sh 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT version_num FROM alembic_version"' | tr -d '\r' | head -n 1; }
 
 # --- 1. Repository e tag ------------------------------------------------------------------------
@@ -166,6 +184,7 @@ esac
 REV_BEFORE="$(db_revision)"
 RESTART=""
 for s in $SERVICES; do if running "$s"; then RESTART="$RESTART $s"; fi; done
+save_logs || lb_log "Attenzione: log della versione $CUR_TAG non salvati; l'update prosegue."
 STEP="migrazione"
 step "Fermo di$RESTART e migrazione (revisione attuale ${REV_BEFORE:-nessuna})"
 T_DOWN="$(date +%s)"
