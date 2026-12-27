@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api.v1.recipes import expiry_date, next_lot_code
 from app.auth.security import hash_password
 from app.config import settings
-from app.models import LotCodeCounter, Movement, Product, RecipePreparation, RoleEnum, User
+from app.models import Movement, Product, RecipePreparation, RoleEnum, User
 
 ADMIN = {"username": "admin", "password": "adminpass123"}
 OPERATORE = {"username": "testuser", "password": "testpass123"}
@@ -321,6 +321,8 @@ async def test_concurrent_lot_codes_are_unique(setup_database):
 
 async def test_lot_code_with_three_digits(client: AsyncClient, test_user, products, db_session):
     """Dopo 99 il numero ha tre cifre (il margine di 50 di lan-restore.sh ci arriva prima, D61)."""
+    from app.models import LotCodeCounter
+
     today = datetime.now(timezone.utc).date()
     db_session.add_all([LotCodeCounter(day=today + timedelta(days=d), last_value=98) for d in (-1, 0, 1)])
     await db_session.commit()
