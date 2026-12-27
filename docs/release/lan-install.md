@@ -489,6 +489,12 @@ worker attivo) mostrano il banner "Nuova versione disponibile": "Aggiorna ora" r
 nuova. Procedura per i telefoni e come sbloccarne uno rimasto sulla versione vecchia:
 `docs/pwa-and-deploy.md`, "Aggiornare il service worker sui telefoni".
 
+**Update alla migrazione 014 (allergeni da verificare)**: dopo l'update tutti i prodotti sono "da
+verificare" e le nuove preparazioni restano bloccate finché un operatore o un admin non conferma gli
+allergeni degli ingredienti (dalla ricetta, "Verifica <prodotto>"). Conviene farlo prima dell'inizio del
+lavoro. Le etichette già create si ristampano, con un avviso. Il rollback toglie solo le conferme:
+allergeni e tracce restano, e un nuovo update riparte con tutto da verificare.
+
 ### 9.3 Rollback
 
 ```bash
