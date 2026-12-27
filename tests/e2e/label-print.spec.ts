@@ -3,6 +3,8 @@
  *
  *  - D39: "Chiudi" toglie ?prep= dall'URL (replace) e la modale non si riapre; la stampa
  *    automatica parte una sola volta.
+ *  - D43 (tutti i dispositivi): data di produzione visibile e modificabile, scadenza mostrata prima
+ *    della conferma e uguale a quella stampata.
  *  - D40: il PDF dell'etichetta è di 1 sola pagina in A6 e in A4, anche con un archivio lungo
  *    dietro la modale (page.pdf solo in Chromium: chromium-e2e e mobile-android);
  *  - contenuto stampato (tutti i dispositivi): "Può contenere", testi italiani, ingredienti in
@@ -64,8 +66,8 @@ async function created(res: Response): Promise<number> {
   return (await res.json()).id;
 }
 
-/** Prodotti, ricetta (30 g di sale scritti prima di 2 kg di farina) e preparazione via API: id della preparazione. */
-async function makePreparation(date_type = 'use_by', storage_condition = 'refrigerated'): Promise<number> {
+/** Prodotti e ricetta (30 g di sale scritti prima di 2 kg di farina) via API. */
+async function makeRecipe(): Promise<{ recipeId: number; t: string }> {
   const login = await api('/api/v1/auth/login', { method: 'POST', body: { username: E2E_ADMIN_EMAIL, password: E2E_ADMIN_PASSWORD } });
   expect(login.status).toBe(200);
   const t = (await login.json()).access_token;
@@ -87,6 +89,12 @@ async function makePreparation(date_type = 'use_by', storage_condition = 'refrig
     method: 'POST', token: t,
     body: { name: `E2E Etichetta stampa ${stamp}`, expected_yield: 2, yield_unit: 'kg', ingredients: [{ product_id: saltId, quantity: 30, unit: 'g' }, { product_id: productId, quantity: 2, unit: 'kg' }] },
   }));
+  return { recipeId, t };
+}
+
+/** Ricetta e preparazione di oggi via API: id della preparazione. */
+async function makePreparation(date_type = 'use_by', storage_condition = 'refrigerated'): Promise<number> {
+  const { recipeId, t } = await makeRecipe();
   return created(await api(`/api/v1/recipes/${recipeId}/preparations`, {
     method: 'POST', token: t,
     body: { produced_quantity: 2, produced_unit: 'kg', shelf_life_preset: '3_days', date_type, storage_condition },
@@ -136,6 +144,52 @@ test.describe('E2E D39/D40 - Anteprima e stampa dell\'etichetta', () => {
     }
     await expect(page.getByTestId('label-wrong-order')).toHaveCount(0);
     await expect(page.getByTestId('label-unverified')).toHaveCount(0);
+  });
+
+  test('D43: etichetta fatta il giorno dopo la produzione, scadenza mostrata e stampata', async ({ page }) => {
+    const { recipeId, t } = await makeRecipe();
+    // Giorni di calendario del browser: AAAA-MM-GG, GG/MM/AAAA (modulo) e come stampati in etichetta.
+    const day = (offset: number) => page.evaluate((n) => {
+      const now = new Date();
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + n, 12);
+      const [y, m, g] = [`${d.getFullYear()}`, `${d.getMonth() + 1}`.padStart(2, '0'), `${d.getDate()}`.padStart(2, '0')];
+      return { iso: `${y}-${m}-${g}`, shown: `${g}/${m}/${y}`, printed: d.toLocaleDateString('it-IT') };
+    }, offset);
+    const [today, tomorrow, yesterday] = [await day(0), await day(1), await day(-1)];
+
+    await goTo(page, `/recipes/${recipeId}`);
+    await page.getByRole('button', { name: 'Prepara e stampa etichetta' }).click();
+    const field = page.getByLabel('Data di produzione');
+    const expiry = page.getByTestId('prep-expiry');
+    await expect(field).toHaveValue(today.iso);
+    await expect(expiry).toHaveText(`Scadenza: ${(await day(7)).shown}`);
+
+    // Campo comodo da toccare (finita l'animazione della finestra) e dentro la finestra sul telefono.
+    const form = page.locator('form').filter({ has: field });
+    await expect.poll(async () => (await field.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const [box, formBox] = [(await field.boundingBox())!, (await form.boundingBox())!];
+    expect(box.x).toBeGreaterThanOrEqual(formBox.x - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(formBox.x + formBox.width + 1);
+
+    await field.fill(tomorrow.iso);
+    await expect(form.getByText('La data di produzione non può essere nel futuro.').first()).toBeVisible();
+    await expect(expiry).toHaveCount(0);
+    await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+    await expect(field).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/recipes/${recipeId}$`));
+
+    await field.fill(yesterday.iso);
+    const expires = await day(6);
+    await expect(expiry).toHaveText(`Scadenza: ${expires.shown}`);
+    await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+    await expect(page).toHaveURL(/\/labels\?prep=\d+$/, { timeout: 15000 });
+    await expect(page.getByRole('heading', { name: 'Anteprima etichetta' })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.print-label')).toContainText(`entro il ${expires.printed}`);
+    await expect(page.locator('.print-label')).toContainText(`L${yesterday.iso.replace(/-/g, '')}-`);
+
+    const prepId = Number(new URL(page.url()).searchParams.get('prep'));
+    const saved = await (await api(`/api/v1/preparations/${prepId}`, { token: t })).json();
+    expect([saved.produced_at, saved.expires_at]).toEqual([yesterday.iso, expires.iso]);
   });
 
   test('D40: PDF di 1 sola pagina in A6 e in A4; blocco di stampa nascosto a schermo', async ({ page, browserName }, info) => {

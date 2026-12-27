@@ -11,6 +11,7 @@ import { useCapabilities } from '../auth/AuthContext';
 import { ProductLabelModal } from '../components/ProductLabelModal';
 import { describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
 import { allergenNames } from '../domain/allergens';
+import { formatDay, labelExpiry, localToday, oldestProductionDay, productionDateError } from '../util/labelDates';
 
 /** Detailed view of a single recipe with availability and production */
 const RecipeDetail: React.FC = () => {
@@ -28,6 +29,8 @@ const RecipeDetail: React.FC = () => {
   const [shelfLife, setShelfLife] = useState<'3_days' | '7_days' | '2_years'>('7_days');
   const [dateType, setDateType] = useState<'best_before' | 'use_by'>('best_before');
   const [storageCond, setStorageCond] = useState<'refrigerated' | 'dry_place'>('refrigerated');
+  /** Data di produzione AAAA-MM-GG, sempre visibile e inviata al server (D43). */
+  const [producedAt, setProducedAt] = useState(localToday);
   const [showLabelModal, setShowLabelModal] = useState(false);
   const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<RecipePreparation | null>(null);
   const { canCreate, canEdit } = useCapabilities();
@@ -46,9 +49,30 @@ const RecipeDetail: React.FC = () => {
     }
   }, [id, loadDetail, loadPreparations]);
 
+  // A ogni apertura del modulo la data riparte da oggi: la pagina può restare aperta per giorni (D43).
+  useEffect(() => {
+    if (!showPrepModal) return;
+    setProducedAt(localToday());
+    setError(null);
+  }, [showPrepModal]);
+
+  // L'errore dell'ultimo invio non vale più dopo una modifica di data o durata.
+  useEffect(() => {
+    setError(null);
+  }, [producedAt, shelfLife]);
+
+  const today = localToday();
+  const dateError = productionDateError(producedAt, today);
+  const expiresOn = dateError ? null : labelExpiry(producedAt, shelfLife);
+  const alreadyExpired = expiresOn !== null && expiresOn < today;
+
   // Navigate directly to label preview after creation
   const handleCreatePreparation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (dateError || alreadyExpired) {
+      setError(dateError ?? "L'etichetta sarebbe già scaduta: controlla la data di produzione e la durata.");
+      return;
+    }
     setError(null);
     if (!detail) return;
     setSubmitting(true);
@@ -60,6 +84,7 @@ const RecipeDetail: React.FC = () => {
         shelfLifePreset: shelfLife,
         dateType: dateType,
         storageCondition: storageCond,
+        producedAt,
       });
       // Navigate to Labels page with preparation ID for preview
       navigate(`/labels?prep=${prep.id}`);
@@ -297,6 +322,22 @@ const RecipeDetail: React.FC = () => {
               </div>
 
               <div>
+                <label htmlFor="prep-produced-at" className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Data di produzione</label>
+                <input
+                  id="prep-produced-at"
+                  type="date"
+                  value={producedAt}
+                  min={oldestProductionDay(today)}
+                  max={today}
+                  onChange={(e) => setProducedAt(e.target.value)}
+                  aria-invalid={dateError !== null}
+                  aria-describedby={dateError ? 'prep-produced-at-error' : undefined}
+                  className="block w-full min-w-0 min-h-[44px] appearance-none px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white dark:[color-scheme:dark] focus:ring-2 focus:ring-primary-500"
+                />
+                {dateError && <p id="prep-produced-at-error" className="text-red-600 dark:text-red-400 text-sm mt-1">{dateError}</p>}
+              </div>
+
+              <div>
                 <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Tipo scadenza</label>
                 <select
                   value={dateType}
@@ -319,6 +360,12 @@ const RecipeDetail: React.FC = () => {
                   <option value="7_days">7 giorni</option>
                   <option value="2_years">2 anni</option>
                 </select>
+                {expiresOn && (
+                  <p data-testid="prep-expiry" className={`text-sm mt-1 ${alreadyExpired ? 'text-red-600 dark:text-red-400' : 'text-gray-700 dark:text-gray-300'}`}>
+                    Scadenza: <strong>{formatDay(expiresOn)}</strong>
+                    {alreadyExpired && ' (già passata)'}
+                  </p>
+                )}
               </div>
 
               <div>
