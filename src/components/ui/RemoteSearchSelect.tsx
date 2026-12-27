@@ -4,6 +4,14 @@ import React, { useEffect, useRef, useState } from 'react';
 export const REMOTE_SEARCH_DEBOUNCE_MS = 300;
 /** Risultati per ricerca: si raffina scrivendo, senza scaricare tutto. */
 export const REMOTE_SEARCH_LIMIT = 20;
+/** Caratteri minimi per proporre la creazione di ciò che manca. */
+export const REMOTE_CREATE_MIN_CHARS = 2;
+
+/** Stesso nome senza badare a maiuscole e spazi in più. */
+export function sameName(a: string, b: string): boolean {
+  const normal = (s: string) => s.trim().replace(/\s+/g, ' ').toLocaleLowerCase('it-IT');
+  return normal(a) === normal(b);
+}
 
 export interface RemoteOption<T = unknown> {
   id: number;
@@ -35,6 +43,14 @@ export interface RemoteSearchSelectProps<T> {
   onQueryChange?: (query: string) => void;
   /** Campo segnato come non valido (bordo rosso, aria-invalid). */
   invalid?: boolean;
+  /**
+   * Ultima voce dei risultati per creare ciò che manca (D53), se nessun risultato ha già quel
+   * nome. `onCreate` riceve il testo digitato e la funzione che sceglie l'elemento creato.
+   */
+  create?: {
+    label: (query: string) => string;
+    onCreate: (query: string, choose: (option: RemoteOption<T>) => void) => void;
+  };
 }
 
 /**
@@ -56,6 +72,7 @@ export function RemoteSearchSelect<T>({
   scopeKey,
   onQueryChange,
   invalid,
+  create,
 }: RemoteSearchSelectProps<T>) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
@@ -116,6 +133,9 @@ export function RemoteSearchSelect<T>({
     onQueryChange?.('');
   };
 
+  const typed = query.trim();
+  const missing = typed.length >= REMOTE_CREATE_MIN_CHARS && !results.some((o) => sameName(o.label, typed));
+
   const shown = selectedLabel ?? resolvedLabel;
   if (value !== null && !open) {
     return (
@@ -152,7 +172,11 @@ export function RemoteSearchSelect<T>({
           setOpen(true);
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') setOpen(false);
+          if (e.key === 'Escape' && open) {
+            // Chiude l'elenco, non anche la finestra che contiene il campo.
+            e.stopPropagation();
+            setOpen(false);
+          }
           // Invio in un campo di ricerca non invia il modulo che lo contiene: il testo
           // digitato non è una scelta (una ricetta veniva salvata senza quella riga).
           if (e.key === 'Enter') e.preventDefault();
@@ -187,6 +211,20 @@ export function RemoteSearchSelect<T>({
                 </li>
               )}
             </ul>
+          )}
+          {!loading && !error && create && missing && (
+            <button
+              type="button"
+              data-testid={testId ? `${testId}-create` : undefined}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setOpen(false);
+                create.onCreate(typed, choose);
+              }}
+              className="sticky bottom-0 w-full min-h-[44px] text-left break-words px-3 py-2 text-sm font-medium border-t border-gray-200 dark:border-brand-600 bg-white dark:bg-brand-800 text-primary-700 dark:text-primary-300 hover:bg-gray-100 dark:hover:bg-brand-700"
+            >
+              {create.label(typed)}
+            </button>
           )}
         </div>
       )}

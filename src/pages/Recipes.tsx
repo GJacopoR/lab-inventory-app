@@ -126,7 +126,7 @@ export function validateRecipeForm(
         row,
         field: 'product',
         message: typed
-          ? `Riga ${row}: «${typed}» non è un prodotto dell'elenco. Sceglilo tra i risultati della ricerca o rimuovi la riga (un prodotto nuovo va prima aggiunto al catalogo).`
+          ? `Riga ${row}: «${typed}» non è un prodotto dell'elenco. Sceglilo tra i risultati della ricerca, crealo con l'ultima voce dei risultati o rimuovi la riga.`
           : `Riga ${row}: scegli un prodotto dall'elenco o rimuovi la riga.`,
       });
     }
@@ -255,6 +255,7 @@ function CreateRecipeModal({
                 <div key={idx} className="flex gap-2 flex-wrap justify-between items-center">
                   <div className="flex-1 min-w-[12rem]">
                     <ProductSearchSelect
+                      allowCreate
                       label={`Prodotto ingrediente ${idx + 1}`}
                       testId={`ingredient-product-${idx + 1}`}
                       value={ing.productId ? Number(ing.productId) : null}

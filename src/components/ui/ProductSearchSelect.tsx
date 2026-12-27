@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { getProductFromBackend, listProductsFromBackend } from '../../repositories/productRepository';
 import { getSupplierFromBackend, listSuppliersFromBackend } from '../../repositories/supplierRepository';
 import { getLotFromBackend, listLotsFromBackend } from '../../repositories/lotRepository';
-import { RemoteSearchSelect, REMOTE_SEARCH_DEBOUNCE_MS, REMOTE_SEARCH_LIMIT, type RemoteOption } from './RemoteSearchSelect';
+import { useCapabilities } from '../../auth/AuthContext';
+import { QuickProductModal } from '../QuickProductModal';
+import { RemoteSearchSelect, REMOTE_SEARCH_DEBOUNCE_MS, REMOTE_SEARCH_LIMIT, type RemoteOption, type RemoteSearchSelectProps } from './RemoteSearchSelect';
 
 /** Attesa dopo l'ultimo tasto prima di interrogare il backend. */
 export const PRODUCT_SEARCH_DEBOUNCE_MS = REMOTE_SEARCH_DEBOUNCE_MS;
@@ -31,10 +33,12 @@ interface CommonProps {
   invalid?: boolean;
 }
 
+const toOption = ({ id, name, defaultUnit }: ProductOption): RemoteOption<ProductOption> => ({ id, label: name, hint: defaultUnit, data: { id, name, defaultUnit } });
+
 // Funzioni stabili (fuori dai componenti): RemoteSearchSelect le usa come dipendenze.
 async function searchProducts(query: string): Promise<RemoteOption<ProductOption>[]> {
   const items = await listProductsFromBackend({ search: query || undefined, limit: PRODUCT_SEARCH_LIMIT });
-  return items.map((p) => ({ id: p.id, label: p.name, hint: p.defaultUnit, data: { id: p.id, name: p.name, defaultUnit: p.defaultUnit } }));
+  return items.map(toOption);
 }
 async function productName(id: number): Promise<string> {
   try {
@@ -44,11 +48,42 @@ async function productName(id: number): Promise<string> {
   }
 }
 
+interface ProductSearchProps extends CommonProps {
+  onChange: (product: ProductOption | null) => void;
+}
+
 /**
  * Scelta di un prodotto con ricerca lato server (D31): `GET /products?search=…&limit=20`
  * dopo una pausa di digitazione, invece delle sole prime 50 righe caricate in pagina.
+ * Con `allowCreate` chi ha `canCreate` può creare dal campo il prodotto che manca (D53).
  */
-export const ProductSearchSelect: React.FC<CommonProps & { onChange: (product: ProductOption | null) => void }> = ({
+export const ProductSearchSelect: React.FC<ProductSearchProps & { allowCreate?: boolean }> = ({ allowCreate, ...props }) =>
+  allowCreate ? <CreatableProductSearch {...props} /> : <ProductSearch {...props} />;
+
+const CreatableProductSearch: React.FC<ProductSearchProps> = (props) => {
+  const { canCreate } = useCapabilities();
+  const [creating, setCreating] = useState<{ name: string; choose: (o: RemoteOption<ProductOption>) => void } | null>(null);
+  return (
+    <>
+      <ProductSearch
+        {...props}
+        create={canCreate ? {
+          label: (query) => `Crea «${query}» come nuovo prodotto`,
+          onCreate: (name, choose) => setCreating({ name, choose }),
+        } : undefined}
+      />
+      {creating && (
+        <QuickProductModal
+          initialName={creating.name}
+          onSelect={(p) => creating.choose(toOption(p))}
+          onClose={() => setCreating(null)}
+        />
+      )}
+    </>
+  );
+};
+
+const ProductSearch: React.FC<ProductSearchProps & Pick<RemoteSearchSelectProps<ProductOption>, 'create'>> = ({
   selectedName,
   onChange,
   placeholder = 'Cerca prodotto…',
