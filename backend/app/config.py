@@ -2,6 +2,7 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field, field_validator
 from typing import Optional, List, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 
 class Settings(BaseSettings):
@@ -52,6 +53,10 @@ class Settings(BaseSettings):
         max_length=10,
         pattern=r"^[A-Za-z0-9-]*$",
         description="Prefisso dei codici lotto delle preparazioni (<prefisso>AAAAMMGG-NN)",
+    )
+    lab_timezone: str = Field(
+        default="Europe/Rome",
+        description="Fuso orario del laboratorio (nome IANA): decide che giorno è oggi (D43, app/lab_time.py)",
     )
 
     # Tolleranza per refresh concorrenti da più schede (PR-11, audit D28): un refresh token
@@ -111,6 +116,23 @@ class Settings(BaseSettings):
         if v_lower not in allowed:
             raise ValueError(f"environment must be one of {allowed}")
         return v_lower
+
+    @field_validator("lab_timezone")
+    @classmethod
+    def validate_lab_timezone(cls, v: str) -> str:
+        """Controllato all'avvio: con un fuso illeggibile le date delle etichette sarebbero sbagliate."""
+        name = v.strip()
+        try:
+            ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            if not available_timezones():
+                raise ValueError(
+                    "LAB_TIMEZONE: nel sistema mancano i dati dei fusi orari (pacchetto di sistema tzdata)"
+                ) from None
+            raise ValueError(
+                f"LAB_TIMEZONE: fuso orario {v!r} sconosciuto, usare un nome come Europe/Rome"
+            ) from None
+        return name
 
     @field_validator("cors_origins", mode="before")
     @classmethod

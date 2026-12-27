@@ -11,6 +11,8 @@ from app.auth.security import hash_password
 from app.config import settings
 from app.models import Movement, Product, RecipePreparation, RoleEnum, User
 
+from .lab_clock import stop_clock
+
 ADMIN = {"username": "admin", "password": "adminpass123"}
 OPERATORE = {"username": "testuser", "password": "testpass123"}
 LETTURA = {"username": "lettura-pr12", "password": "letturapass1"}
@@ -206,6 +208,7 @@ class TestRecipes:
 class TestPreparations:
     async def test_create_label_snapshot(self, client: AsyncClient, test_user, products, monkeypatch):
         monkeypatch.setattr(settings, "label_plant_code", "IT 1234 CE")
+        stop_clock(monkeypatch, "2026-03-10T11:00")
         await login(client, OPERATORE)
         recipe = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
         body = dict(PREP, produced_at="2026-03-10", net_quantity_label="500 g", nutrition={"energyKcal": 250, "salt": 1.1})
@@ -288,6 +291,7 @@ class TestPreparations:
         assert (await client.get("/api/v1/preparations/999999")).status_code == 404
 
     async def test_lot_code_prefix_and_existing_codes(self, client: AsyncClient, test_user, products, db_session, monkeypatch):
+        stop_clock(monkeypatch, "2026-04-01T11:00")
         await login(client, OPERATORE)
         recipe = (await client.post("/api/v1/recipes", json=recipe_body(products))).json()
         # Un codice già presente (es. importato da un browser in PR-12c) viene saltato.

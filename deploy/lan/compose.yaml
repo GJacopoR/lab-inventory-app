@@ -55,6 +55,8 @@ services:
       # Etichette delle preparazioni (PR-12a): codice stabilimento e prefisso dei codici lotto.
       LABEL_PLANT_CODE: ${LAN_LABEL_PLANT_CODE:-}
       LOT_CODE_PREFIX: ${LAN_LOT_CODE_PREFIX:-L}
+      # Fuso del laboratorio (D43): decide che giorno è oggi per produzione, scadenze e lotti scaduti.
+      LAB_TIMEZONE: ${LAN_LAB_TIMEZONE:-Europe/Rome}
     depends_on:
       db:
         condition: service_healthy
