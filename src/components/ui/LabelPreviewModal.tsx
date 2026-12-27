@@ -66,6 +66,8 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   // Etichette create prima della correzione: snapshot immutabile, ordinato senza guardare l'unità.
   const weights = ingredients.map(weightOf).filter((w): w is number => w !== undefined);
   const wrongOrder = weights.some((w, i) => i > 0 && w > weights[i - 1]);
+  // Etichette create prima della migrazione 014 (D49): allergeni mai confermati da nessuno.
+  const unverified = ingredients.some((i) => !i.allergensVerifiedAt);
 
   return (
     <>
@@ -129,6 +131,11 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
 
         {/* Note solo a schermo, fuori dal riquadro dell'etichetta */}
         <div className="mt-3 space-y-2 text-xs text-gray-500 dark:text-gray-400 print-none" data-testid="label-screen-notes">
+          {unverified && (
+            <p role="alert" data-testid="label-unverified" className="text-red-700 dark:text-red-300">
+              Allergeni di questa etichetta mai verificati. Controlla l'elenco prima di stamparla, oppure crea una nuova preparazione.
+            </p>
+          )}
           {wrongOrder && (
             <p role="alert" data-testid="label-wrong-order" className="text-red-700 dark:text-red-300">
               Gli ingredienti di questa etichetta non sono in ordine di peso. Per averla corretta crea una nuova preparazione.

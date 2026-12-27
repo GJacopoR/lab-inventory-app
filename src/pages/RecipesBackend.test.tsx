@@ -19,6 +19,9 @@ vi.mock('../repositories/recipeBackendRepository', async (importOriginal) => {
     createRecipeBackend: vi.fn(),
     listPreparationsBackend: vi.fn(),
     getPreparationBackend: vi.fn(),
+    createPreparationBackend: vi.fn(),
+    getProductLabelBackend: vi.fn(),
+    confirmProductAllergensBackend: vi.fn(),
   };
 });
 vi.mock('../repositories/productRepository', () => ({
@@ -73,7 +76,8 @@ describe('Ricette', () => {
     fireEvent.submit(screen.getByRole('button', { name: 'Crea' }).closest('form')!);
     const errors = await screen.findByTestId('recipe-form-errors');
     expect(errors).toHaveTextContent('Riga 2: «Cozze» non è un prodotto dell\'elenco');
-    expect(screen.getByLabelText('Prodotto ingrediente 2')).toHaveAttribute('aria-invalid', 'true');
+    // Solo il campo: anche l'elenco dei risultati, se già arrivato, ha la stessa etichetta.
+    expect(screen.getByLabelText('Prodotto ingrediente 2', { selector: 'input' })).toHaveAttribute('aria-invalid', 'true');
     expect(repo.createRecipeBackend).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Crea' })).toBeInTheDocument();
   });
@@ -156,8 +160,8 @@ describe('Dettaglio ricetta', () => {
     vi.mocked(repo.getRecipeBackend).mockResolvedValue({
       id: 7, name: 'Pane al latte', expectedYield: 5, yieldUnit: 'kg', ingredientCount: 2, preparationCount: 0,
       ingredients: [
-        { id: 1, productId: 11, productName: 'Farina 00', quantity: 3, unit: 'kg', availableQuantity: 7, productUnit: 'kg' },
-        { id: 2, productId: 12, productName: 'Latte intero', quantity: 500, unit: 'ml', availableQuantity: 2, productUnit: 'l' },
+        { id: 1, productId: 11, productName: 'Farina 00', quantity: 3, unit: 'kg', availableQuantity: 7, productUnit: 'kg', allergens: ['cereals_containing_gluten'], mayContain: ['soybeans'], allergensVerified: true },
+        { id: 2, productId: 12, productName: 'Latte intero', quantity: 500, unit: 'ml', availableQuantity: 2, productUnit: 'l', allergens: [], mayContain: [], allergensVerified: true },
       ],
     });
     renderDetail();
@@ -165,6 +169,48 @@ describe('Dettaglio ricetta', () => {
     expect(screen.getAllByText('7 kg').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Unità diversa: confronto non disponibile').length).toBeGreaterThan(0);
     expect(screen.getAllByRole('button', { name: 'Allergeni' }).length).toBeGreaterThan(0);
+    // Allergeni confermati: visibili nella pagina, preparazione possibile.
+    expect(screen.getAllByText(/Cereali contenenti glutine \(può contenere: Soia\)/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Nessun allergene').length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('allergens-to-verify')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeEnabled();
+  });
+
+  const flour = (allergensVerified: boolean) => ({
+    id: 7, name: 'Pane', expectedYield: 5, yieldUnit: 'kg', ingredientCount: 1, preparationCount: 0,
+    ingredients: [{ id: 1, productId: 11, productName: 'Farina 00', quantity: 3, unit: 'kg', availableQuantity: 7, productUnit: 'kg',
+      allergens: [], mayContain: [], allergensVerified }],
+  });
+  const flourLabel = { id: 11, name: 'Farina 00', labelName: '', allergens: [], mayContain: [], verifiedAt: null, verifiedByName: null };
+
+  it('D49: allergeni da verificare → preparazione bloccata, collegamento alla finestra, sblocco dopo la conferma', async () => {
+    vi.mocked(repo.getRecipeBackend).mockResolvedValueOnce(flour(false)).mockResolvedValue(flour(true));
+    vi.mocked(repo.getProductLabelBackend).mockResolvedValue(flourLabel);
+    vi.mocked(repo.confirmProductAllergensBackend).mockResolvedValue({ ...flourLabel, verifiedAt: '2026-12-27T10:00:00Z' });
+    renderDetail();
+    expect(await screen.findByTestId('allergens-to-verify')).toHaveTextContent('conferma gli allergeni di:');
+    expect(screen.getAllByText('Da verificare').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Verifica Farina 00' }));
+    fireEvent.click(await screen.findByLabelText('Non contiene nessuno dei 14 allergeni'));
+    fireEvent.click(screen.getByRole('button', { name: 'Confermo gli allergeni' }));
+    await waitFor(() => expect(screen.queryByTestId('allergens-to-verify')).toBeNull());
+    expect(screen.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeEnabled();
+  });
+
+  it('D49: rifiuto del server (pagina vecchia) → prodotti indicati con il collegamento, nessuna navigazione', async () => {
+    vi.mocked(repo.getRecipeBackend).mockResolvedValueOnce(flour(true)).mockResolvedValue(flour(false));
+    vi.mocked(repo.createPreparationBackend).mockRejectedValue(Object.assign(httpError(409), {
+      response: { status: 409, data: { detail: { code: 'allergens_unverified', message: 'Allergeni da verificare: Farina 00.', products: [{ id: 11, name: 'Farina 00' }] } } },
+    }));
+    renderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepara e stampa etichetta' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepara etichetta' }));
+    const panel = await screen.findByTestId('allergens-to-verify');
+    expect(panel).toHaveTextContent('Preparazione non creata.');
+    expect(screen.getByRole('button', { name: 'Verifica Farina 00' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Prepara etichetta' })).toBeNull();
   });
 });
 

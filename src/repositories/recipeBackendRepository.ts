@@ -34,6 +34,10 @@ export interface RecipeIngredientView {
   /** Giacenza del prodotto (IN - OUT), nella sua unità: solo informativa. */
   availableQuantity: number | null;
   productUnit: string | null;
+  allergens: AllergenTag[];
+  mayContain: AllergenTag[];
+  /** false = allergeni da verificare: il server rifiuta le preparazioni (D49). */
+  allergensVerified: boolean;
 }
 
 export interface RecipeDetailView extends RecipeSummary {
@@ -72,6 +76,21 @@ export interface ProductLabelData {
   labelName: string;
   allergens: AllergenTag[];
   mayContain: AllergenTag[];
+  /** Conferma degli allergeni (D49); null = da verificare. */
+  verifiedAt: string | null;
+  verifiedByName: string | null;
+}
+
+function mapProductLabel(d: any): ProductLabelData {
+  return {
+    id: d.id,
+    name: d.name,
+    labelName: d.label_name ?? '',
+    allergens: d.allergens ?? [],
+    mayContain: d.may_contain ?? [],
+    verifiedAt: d.allergens_verified_at ?? null,
+    verifiedByName: d.allergens_verified_by_name ?? null,
+  };
 }
 
 function mapSummary(d: any): RecipeSummary {
@@ -97,6 +116,9 @@ function mapDetail(d: any): RecipeDetailView {
       unit: i.unit,
       availableQuantity: i.available_quantity ?? null,
       productUnit: i.product_unit ?? null,
+      allergens: i.allergens ?? [],
+      mayContain: i.may_contain ?? [],
+      allergensVerified: i.allergens_verified === true,
     })),
   };
 }
@@ -163,8 +185,7 @@ export async function getPreparationBackend(id: number): Promise<PreparationView
 }
 
 export async function getProductLabelBackend(productId: number): Promise<ProductLabelData> {
-  const d = (await apiClient.get(`/products/${productId}`)).data;
-  return { id: d.id, name: d.name, labelName: d.label_name ?? '', allergens: d.allergens ?? [], mayContain: d.may_contain ?? [] };
+  return mapProductLabel((await apiClient.get(`/products/${productId}`)).data);
 }
 
 /** Nome in etichetta e allergeni del prodotto (canEdit). Stringa vuota = nessun nome in etichetta. */
@@ -172,14 +193,34 @@ export async function updateProductLabelBackend(
   productId: number,
   data: { labelName: string; allergens: AllergenTag[]; mayContain: AllergenTag[] },
 ): Promise<ProductLabelData> {
-  const d = (
-    await apiClient.patch(`/products/${productId}`, {
-      label_name: data.labelName.trim() || null,
-      allergens: data.allergens,
-      may_contain: data.mayContain,
-    })
-  ).data;
-  return { id: d.id, name: d.name, labelName: d.label_name ?? '', allergens: d.allergens ?? [], mayContain: d.may_contain ?? [] };
+  const response = await apiClient.patch(`/products/${productId}`, {
+    label_name: data.labelName.trim() || null,
+    allergens: data.allergens,
+    may_contain: data.mayContain,
+  });
+  return mapProductLabel(response.data);
+}
+
+/**
+ * Conferma l'elenco visto a schermo (canEdit, D49). 409 `allergens_changed` se sul server è cambiato;
+ * senza allergeni serve `noAllergens`, la scelta esplicita.
+ */
+export async function confirmProductAllergensBackend(
+  productId: number,
+  data: { allergens: AllergenTag[]; mayContain: AllergenTag[]; noAllergens: boolean },
+): Promise<ProductLabelData> {
+  const response = await apiClient.post(`/products/${productId}/allergens/confirm`, {
+    allergens: data.allergens,
+    may_contain: data.mayContain,
+    no_allergens: data.noAllergens,
+  });
+  return mapProductLabel(response.data);
+}
+
+/** Prodotti da verificare indicati dal rifiuto di una preparazione (409 `allergens_unverified`), altrimenti null. */
+export function unverifiedProductsOf(err: any): { id: number; name: string }[] | null {
+  const detail = err?.response?.data?.detail;
+  return detail?.code === 'allergens_unverified' && Array.isArray(detail.products) ? detail.products : null;
 }
 
 /**

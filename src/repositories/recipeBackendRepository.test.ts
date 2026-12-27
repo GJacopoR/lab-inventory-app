@@ -16,6 +16,8 @@ import {
   listRecipesBackend,
   toLocalDisplayDate,
   updateProductLabelBackend,
+  confirmProductAllergensBackend,
+  unverifiedProductsOf,
 } from './recipeBackendRepository';
 
 const get = vi.mocked(apiClient.get);
@@ -49,7 +51,9 @@ describe('ricette', () => {
     expect(get).toHaveBeenCalledWith('/recipes/7');
     expect(detail.preparationCount).toBe(2);
     expect(detail.ingredients[0]).toEqual({ id: 1, productId: 11, productName: 'Farina 00', quantity: 3, unit: 'kg',
-      availableQuantity: 7, productUnit: 'kg' });
+      availableQuantity: 7, productUnit: 'kg',
+      // Campo assente nella risposta = da verificare, mai "verificato" per errore (D49).
+      allergens: [], mayContain: [], allergensVerified: false });
   });
 
   it('creazione: corpo nel formato del backend, ingredienti come prodotti', async () => {
@@ -100,11 +104,26 @@ describe('etichetta del prodotto', () => {
     const product = { id: 11, name: 'Farina 00', label_name: null, allergens: ['cereals_containing_gluten'], may_contain: [] };
     get.mockResolvedValue({ data: product } as never);
     expect(await getProductLabelBackend(11)).toEqual({ id: 11, name: 'Farina 00', labelName: '',
-      allergens: ['cereals_containing_gluten'], mayContain: [] });
+      allergens: ['cereals_containing_gluten'], mayContain: [], verifiedAt: null, verifiedByName: null });
     patch.mockResolvedValue({ data: { ...product, label_name: 'farina 00', allergens: ['eggs'] } } as never);
     const saved = await updateProductLabelBackend(11, { labelName: '  ', allergens: ['eggs'], mayContain: ['nuts'] });
     expect(patch).toHaveBeenCalledWith('/products/11', { label_name: null, allergens: ['eggs'], may_contain: ['nuts'] });
     expect(saved.labelName).toBe('farina 00');
+  });
+
+  it('conferma: invia l\'elenco visto e la scelta esplicita; legge chi e quando', async () => {
+    post.mockResolvedValue({ data: { id: 11, name: 'Sale', allergens: [], may_contain: ['nuts'],
+      allergens_verified_at: '2026-12-27T10:00:00Z', allergens_verified_by: 3, allergens_verified_by_name: 'anna' } } as never);
+    const saved = await confirmProductAllergensBackend(11, { allergens: [], mayContain: ['nuts'], noAllergens: true });
+    expect(post).toHaveBeenCalledWith('/products/11/allergens/confirm', { allergens: [], may_contain: ['nuts'], no_allergens: true });
+    expect([saved.verifiedAt, saved.verifiedByName]).toEqual(['2026-12-27T10:00:00Z', 'anna']);
+  });
+
+  it('prodotti da verificare: solo dal rifiuto allergens_unverified', () => {
+    const products = [{ id: 11, name: 'Farina 00' }];
+    expect(unverifiedProductsOf({ response: { status: 409, data: { detail: { code: 'allergens_unverified', products } } } })).toEqual(products);
+    expect(unverifiedProductsOf({ response: { status: 409, data: { detail: { code: 'recipe_archived' } } } })).toBeNull();
+    expect(unverifiedProductsOf(new Error('Network Error'))).toBeNull();
   });
 });
 

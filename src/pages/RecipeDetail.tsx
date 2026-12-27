@@ -9,7 +9,8 @@ import { AnimatedPage } from '../components/ui/PageHeader';
 import { RecipePreparation } from '../domain/recipeTypes';
 import { useCapabilities } from '../auth/AuthContext';
 import { ProductLabelModal } from '../components/ProductLabelModal';
-import { describeApiError } from '../repositories/recipeBackendRepository';
+import { describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
+import { allergenNames } from '../domain/allergens';
 
 /** Detailed view of a single recipe with availability and production */
 const RecipeDetail: React.FC = () => {
@@ -21,6 +22,8 @@ const RecipeDetail: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showPrepModal, setShowPrepModal] = useState(false);
+  /** Prodotti da verificare indicati dal server quando ha rifiutato la preparazione (D49). */
+  const [refusedFor, setRefusedFor] = useState<{ id: number; name: string }[]>([]);
   const [prepQuantity, setPrepQuantity] = useState(0);
   const [shelfLife, setShelfLife] = useState<'3_days' | '7_days' | '2_years'>('7_days');
   const [dateType, setDateType] = useState<'best_before' | 'use_by'>('best_before');
@@ -61,7 +64,15 @@ const RecipeDetail: React.FC = () => {
       // Navigate to Labels page with preparation ID for preview
       navigate(`/labels?prep=${prep.id}`);
     } catch (err: any) {
-      setError(describeApiError(err, 'Errore nella creazione della preparazione'));
+      const products = unverifiedProductsOf(err);
+      if (products) {
+        // La pagina era aperta da prima di una modifica: si torna al dettaglio con i collegamenti.
+        setRefusedFor(products);
+        setShowPrepModal(false);
+        loadDetail(detail.id);
+      } else {
+        setError(describeApiError(err, 'Errore nella creazione della preparazione'));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -111,6 +122,17 @@ const RecipeDetail: React.FC = () => {
 
   const recipe = detail;
   const { ingredients } = detail;
+  const pending = ingredients.filter((i) => !i.allergensVerified).map((i) => ({ id: i.productId, name: i.productName }));
+  const toVerify = pending.length > 0 ? pending : refusedFor;
+  const allergensText = (ing: (typeof ingredients)[number]) =>
+    ing.allergensVerified ? (
+      <>
+        {allergenNames(ing.allergens) || 'Nessun allergene'}
+        {ing.mayContain.length > 0 && ` (può contenere: ${allergenNames(ing.mayContain)})`}
+      </>
+    ) : (
+      <span className="font-semibold text-amber-700 dark:text-amber-300">Da verificare</span>
+    );
   // Giacenza del prodotto (solo informativa): confrontabile solo se l'unità coincide.
   const availabilityText = (ing: (typeof ingredients)[number]) =>
     ing.availableQuantity === null ? '—' : `${ing.availableQuantity} ${ing.productUnit ?? ''}`.trim();
@@ -152,6 +174,7 @@ const RecipeDetail: React.FC = () => {
                   <div className="text-sm text-gray-600 dark:text-gray-300">
                     {ok === null ? 'Unità diversa: confronto non disponibile' : ok ? 'Sufficiente ✓' : 'Insufficiente ✗'}
                   </div>
+                  <div className="text-sm text-gray-600 dark:text-gray-300">Allergeni: {allergensText(ing)}</div>
                   {canEdit && (
                     <Button type="button" variant="secondary" className="mt-2 text-xs py-1 px-2" onClick={() => setLabelProductId(ing.productId)}>
                       Allergeni
@@ -170,6 +193,7 @@ const RecipeDetail: React.FC = () => {
                 <th className="p-2 text-left text-gray-900 dark:text-white">Unità</th>
                 <th className="p-2 text-left text-gray-900 dark:text-white">Disponibilità</th>
                 <th className="p-2 text-left text-gray-900 dark:text-white">Sufficiente</th>
+                <th className="p-2 text-left text-gray-900 dark:text-white">Allergeni</th>
                 {canEdit && <th className="p-2 text-left text-gray-900 dark:text-white">Etichetta</th>}
               </tr>
             </thead>
@@ -185,6 +209,7 @@ const RecipeDetail: React.FC = () => {
                     <td className="p-2 text-gray-600 dark:text-gray-300" title={ok === null ? 'Unità diversa: confronto non disponibile' : undefined}>
                       {ok === null ? '—' : ok ? '✓' : '✗'}
                     </td>
+                    <td className="p-2 text-gray-600 dark:text-gray-300">{allergensText(ing)}</td>
                     {canEdit && (
                       <td className="p-2">
                         <Button type="button" variant="secondary" className="text-xs py-1 px-2" onClick={() => setLabelProductId(ing.productId)}>
@@ -205,7 +230,24 @@ const RecipeDetail: React.FC = () => {
           <p className="text-gray-600 dark:text-gray-300 text-sm mb-3">
             Crea una nuova preparazione da questa ricetta e genera l'etichetta.
           </p>
-          <Button variant="primary" className="px-6 py-3 text-base" onClick={() => setShowPrepModal(true)}>
+          {toVerify.length > 0 && (
+            <div role="alert" data-testid="allergens-to-verify" className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200">
+              <p className="font-medium">
+                {refusedFor.length > 0 && 'Preparazione non creata. '}
+                Prima di preparare l'etichetta conferma gli allergeni di:
+              </p>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {toVerify.map((p) => (
+                  <li key={p.id}>
+                    <Button type="button" variant="secondary" className="text-sm" onClick={() => setLabelProductId(p.id)} disabled={!canEdit}>
+                      Verifica {p.name}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <Button variant="primary" className="px-6 py-3 text-base" onClick={() => setShowPrepModal(true)} disabled={toVerify.length > 0}>
             Prepara e stampa etichetta
           </Button>
           {error && <p className="text-red-600 dark:text-red-400 mt-2">{error}</p>}
@@ -312,6 +354,7 @@ const RecipeDetail: React.FC = () => {
             onClose={() => setLabelProductId(null)}
             onSaved={() => {
               setLabelProductId(null);
+              setRefusedFor([]);
               loadDetail(recipe.id);
             }}
           />
