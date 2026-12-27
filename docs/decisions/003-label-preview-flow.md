@@ -33,5 +33,7 @@ Preview and `.print-label` show the same text, checked word by word in `LabelPre
   known weight (`pz`) go last, in recipe order, and a screen-only note asks to check them.
 - Every allergen on a new label was confirmed by a person (`allergensVerifiedAt` on each ingredient of
   the snapshot, D49). Without it, on older labels, a screen-only warning asks to check the list.
+- A label with no ingredients (made before D60 from a recipe without lines) shows a screen-only warning
+  not to use it; new ones cannot be created.
 - Snapshots are immutable. Labels created before this change keep their saved order: on screen a warning
   says so; the texts and "Può contenere" are rendered by the frontend, so a reprint shows the new ones.

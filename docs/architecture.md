@@ -176,6 +176,9 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
   without a product picked from the search results, with quantity 0 or without unit blocks the save
   with a message naming the line (and the typed text); Enter in a search field never submits a form
   (`RemoteSearchSelect`). The import (`POST /recipes/import`) still reports unmatched lines instead.
+  A recipe left without lines (old versions, import with no match) stays readable but cannot be prepared:
+  409 `recipe_without_ingredients` before a lot number is taken, RecipeDetail disables the button and says
+  why, the import report lists it in `recipes_without_ingredients` (D60).
 
 | Endpoints | Capability |
 |---|---|
