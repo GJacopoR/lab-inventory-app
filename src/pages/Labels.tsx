@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { RecipePreparation } from '../domain/recipeTypes';
+import { formatDecimal } from '../util/decimal';
 import {
   PreparationView,
   describeApiError,
@@ -153,7 +154,7 @@ const Labels: React.FC = () => {
                     Lotto {prep.lotCode}
                   </div>
                   <div className="text-sm text-gray-600 dark:text-gray-400">
-                    {prep.producedQuantity} {prep.producedUnit} • {formatDate(prep.producedAt)}
+                    {formatDecimal(prep.producedQuantity)} {prep.producedUnit} • {formatDate(prep.producedAt)}
                   </div>
                   {voidedAt && <div className="text-sm font-semibold text-red-600 dark:text-red-400">Annullata</div>}
                 </div>

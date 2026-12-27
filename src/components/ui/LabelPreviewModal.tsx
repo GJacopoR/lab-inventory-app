@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { Modal } from './Modal';
 import { Button } from './Button';
+import { formatDecimal } from '../../util/decimal';
 import { RecipePreparation, StorageCondition } from '../../domain/recipeTypes';
 import { allergenNames } from '../../domain/allergens';
 
@@ -86,7 +87,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
 
           {/* Net Quantity */}
           <div className="text-lg text-gray-700 dark:text-gray-300 mb-3 print-qty">
-            Quantità netta: {preparation.producedQuantity} {preparation.producedUnit}
+            Quantità netta: {formatDecimal(preparation.producedQuantity)} {preparation.producedUnit}
           </div>
 
           {/* Ingredients with allergens highlighted */}
@@ -168,7 +169,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
             <div className="border-2 border-black p-6 text-center">
               <h2 className="text-2xl font-bold mb-2 print-title">{preparation.foodNameSnapshot}</h2>
               <div className="text-xl font-mono mb-2 print-lot">{preparation.lotCode}</div>
-              <div className="text-lg print-qty mb-3">Quantità netta: {preparation.producedQuantity} {preparation.producedUnit}</div>
+              <div className="text-lg print-qty mb-3">Quantità netta: {formatDecimal(preparation.producedQuantity)} {preparation.producedUnit}</div>
 
               <div className="text-left border-t border-b border-gray-300 py-3 mb-3">
                 <p className="text-sm font-semibold mb-1">Ingredienti:</p>
