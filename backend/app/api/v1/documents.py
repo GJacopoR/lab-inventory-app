@@ -674,22 +674,22 @@ async def create_lots(
         if item.productId is not None and item.newProduct is not None:
             raise HTTPException(
                 status_code=HTTP_422_UNPROCESSABLE,
-                detail=f"Riga {item.lineIndex}: specifica solo uno tra productId e newProduct",
+                detail=f"Riga {item.lineIndex + 1}: specifica solo uno tra productId e newProduct",
             )
         if item.productId is None and item.newProduct is None:
             raise HTTPException(
                 status_code=HTTP_422_UNPROCESSABLE,
-                detail=f"Riga {item.lineIndex}: specifica productId o newProduct",
+                detail=f"Riga {item.lineIndex + 1}: specifica productId o newProduct",
             )
         if item.quantity is None or item.quantity <= 0:
             raise HTTPException(
                 status_code=HTTP_422_UNPROCESSABLE,
-                detail=f"Riga {item.lineIndex}: quantità deve essere positiva",
+                detail=f"Riga {item.lineIndex + 1}: quantità deve essere positiva",
             )
         if item.unit not in VALID_UNITS:
             raise HTTPException(
                 status_code=HTTP_422_UNPROCESSABLE,
-                detail=f"Riga {item.lineIndex}: unità non valida '{item.unit}'",
+                detail=f"Riga {item.lineIndex + 1}: unità non valida '{item.unit}'",
             )
         expiry_dt: Optional[datetime] = None
         if item.expiryDate:
@@ -698,7 +698,7 @@ async def create_lots(
             except ValueError:
                 raise HTTPException(
                     status_code=HTTP_422_UNPROCESSABLE,
-                    detail=f"Riga {item.lineIndex}: data di scadenza non valida",
+                    detail=f"Riga {item.lineIndex + 1}: data di scadenza non valida",
                 )
         if item.newProduct is not None and canonical_unit(item.newProduct.unit) not in VALID_UNITS:
             raise _line_error(
@@ -750,7 +750,7 @@ async def create_lots(
                 if result.scalar_one_or_none() is None:
                     raise HTTPException(
                         status_code=HTTP_422_UNPROCESSABLE,
-                        detail=f"Riga {item['lineIndex']}: fornitore predefinito non esistente",
+                        detail=f"Riga {item['lineIndex'] + 1}: fornitore predefinito non esistente",
                     )
             product = Product(
                 name=np.name,
@@ -767,7 +767,7 @@ async def create_lots(
                 # Rollback totale tramite get_db (eccezione dell'endpoint).
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Riga {item['lineIndex']}: SKU già esistente '{np.sku}'",
+                    detail=f"Riga {item['lineIndex'] + 1}: SKU già esistente '{np.sku}'",
                 ) from exc
             product_id = product.id
             created_products.append(
@@ -780,7 +780,7 @@ async def create_lots(
         if product_row is None:
             raise HTTPException(
                 status_code=HTTP_422_UNPROCESSABLE,
-                detail=f"Riga {item['lineIndex']}: prodotto non esistente",
+                detail=f"Riga {item['lineIndex'] + 1}: prodotto non esistente",
             )
 
         # Lotto e movimento sono nell'unità del prodotto (D47): 500 g su un prodotto in kg = 0,5.

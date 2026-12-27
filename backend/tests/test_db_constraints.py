@@ -307,7 +307,7 @@ class TestCreateLotsUniqueness:
         }
         r = await client.post(f"/api/v1/documents/{doc_id}/create-lots", json=payload)
         assert r.status_code == 409, r.text
-        assert "Riga 1" in r.json()["detail"] and sku in r.json()["detail"]
+        assert "Riga 2:" in r.json()["detail"] and sku in r.json()["detail"]
 
         from app.database import AsyncSessionLocal
         async with AsyncSessionLocal() as s:
