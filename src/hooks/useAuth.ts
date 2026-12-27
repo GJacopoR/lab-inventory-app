@@ -207,7 +207,7 @@ export function useAuth(): UseAuthReturn {
 
     // Eventi dall'interceptor axios: sessione finita, rete persa, rete tornata.
     const handleUnauthorized = () => endSession();
-    const handleOffline = () => markOffline(undefined);
+    const handleOffline = (e: Event) => markOffline((e as CustomEvent).detail);
     const handleOnline = () => {
       markOnline();
       // Avvio senza backend: appena il server risponde si recupera la sessione dal cookie.

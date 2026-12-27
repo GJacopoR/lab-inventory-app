@@ -1,3 +1,5 @@
+import { TOO_MANY_REQUESTS_MESSAGE } from '../util/online';
+
 /**
  * Classificazione degli errori di autenticazione e di rete (D14).
  *
@@ -34,7 +36,7 @@ export function loginErrorMessage(error: any): string {
       if (text) return text;
       return Number.isFinite(retry) && retry > 0
         ? `Troppi tentativi di accesso falliti: riprova tra ${Math.ceil(retry / 60)} minuti.`
-        : 'Troppi tentativi di accesso falliti: riprova più tardi.';
+        : TOO_MANY_REQUESTS_MESSAGE; // senza dettaglio né Retry-After è il limite di nginx (D57)
     }
     case 'offline':
       return OFFLINE_MESSAGE;
@@ -47,7 +49,9 @@ export function loginErrorMessage(error: any): string {
 
 /** Messaggio per lo stato di connessione (avvio, refresh, banner). */
 export function connectionErrorMessage(error: any): string {
-  return classifyAuthError(error) === 'server'
+  const kind = classifyAuthError(error);
+  if (kind === 'rate_limited') return TOO_MANY_REQUESTS_MESSAGE;
+  return kind === 'server'
     ? `Il server non risponde correttamente (HTTP ${error.response.status}). Riprova tra poco.`
     : OFFLINE_MESSAGE;
 }

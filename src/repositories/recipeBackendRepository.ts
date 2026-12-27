@@ -7,6 +7,7 @@
  */
 import apiClient from '../api/client';
 import { fetchAllPages } from './cacheSync';
+import { TOO_MANY_REQUESTS_MESSAGE } from '../util/online';
 import type { RecipePreparation, LabelDateType, ShelfLifePreset, StorageCondition } from '../domain/recipeTypes';
 import type { AllergenTag } from '../domain/inventoryTypes';
 
@@ -243,6 +244,7 @@ export function describeApiError(err: any, fallback: string): string {
   if (status === 404) return serverMessage ?? 'Elemento non trovato.';
   if (status === 409) return serverMessage ?? 'Operazione in conflitto con i dati esistenti.';
   if (status === 422) return `Dati non validi: ${serverMessage ?? 'controlla i campi.'}`;
+  if (status === 429) return serverMessage ?? TOO_MANY_REQUESTS_MESSAGE;
   if (status !== undefined && status >= 500) return `${fallback} (errore del server ${status}).`;
   if (!err?.response) return `${fallback}: backend non raggiungibile.`;
   return serverMessage ?? fallback;

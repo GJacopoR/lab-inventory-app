@@ -149,6 +149,11 @@ describe('describeApiError', () => {
       .toBe('Dati non validi: Prodotti inesistenti negli ingredienti');
   });
 
+  it('429: messaggio del server, oppure "troppe richieste" se risponde nginx (D57)', () => {
+    expect(describeApiError(err(429), 'x')).toBe('Troppe richieste in poco tempo: attendi qualche secondo e riprova.');
+    expect(describeApiError(err(429, 'Riprova tra 11 minuti'), 'x')).toBe('Riprova tra 11 minuti');
+  });
+
   it('500 e backend irraggiungibile', () => {
     expect(describeApiError(err(500), 'Impossibile caricare le ricette')).toBe('Impossibile caricare le ricette (errore del server 500).');
     expect(describeApiError(new Error('Network Error'), 'Impossibile caricare le ricette'))
