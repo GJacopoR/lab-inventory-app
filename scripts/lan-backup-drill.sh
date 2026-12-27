@@ -16,6 +16,8 @@
 #   5. lan-restore.sh --replace-live con il DB presente (backup di sicurezza preventivo);
 #   6. distruzione del DB e degli upload, poi lan-restore.sh --replace-live;
 #   7. fotografia "dopo" uguale a "prima", login e lettura del lotto e dei documenti via API.
+# Prima del backup, dopo il backup e dopo ogni restore crea una preparazione: nessun codice lotto
+# già "stampato" si deve ripetere (D61).
 # Alla fine rimuove container, rete, volumi e cartella di stato del SOLO progetto di prova
 # (a meno di --keep). Rifiuta di partire se esistono già volumi con quel nome di progetto.
 #
@@ -120,8 +122,19 @@ trap teardown EXIT
 declare_result() { printf '%-44s %s\n' "$1" "$2" >> "$WORK/summary"; }
 now() { date +%s; }
 
+# Crea una preparazione e controlla che il codice lotto della sua etichetta sia nuovo.
+print_label() {
+  local code
+  code="$(api prepare "$(cat "$WORK/seed.json")" | tr -d '\r')"
+  [ -n "$code" ] || fail "preparazione senza codice lotto ($1)."
+  if grep -qxF -- "$code" "$WORK/labels"; then fail "codice lotto $code già stampato e ripetuto $1."; fi
+  echo "$code" >> "$WORK/labels"
+  lb_log "Etichetta $1: $code"
+}
+
+# Senza lot_code_counters: dopo un restore ha apposta più giorni di prima (lan-restore.sh, D61).
 snapshot() {
-  db_sh "$(lb_db_counts_script)" sh inventory | tr -d '\r' > "$WORK/$1.counts"
+  db_sh "$(lb_db_counts_script)" sh inventory | tr -d '\r' | grep -v '^lot_code_counters ' > "$WORK/$1.counts"
   db_sh 'psql -U "$POSTGRES_USER" -d inventory -Atc "SELECT version_num FROM alembic_version"' | tr -d '\r' > "$WORK/$1.revision"
   compose exec -T backend sh -c 'cd /data/uploads && find . -type f -exec sha256sum {} + | sort -k 2' | tr -d '\r' > "$WORK/$1.uploads"
 }
@@ -148,6 +161,8 @@ T0="$(now)"
 api seed "$SCALE" > "$WORK/seed.json"
 declare_result "Dati di esempio (scala $SCALE)" "$(( $(now) - T0 )) s"
 lb_log "Dati di esempio creati: $(sed 's/"documents".*//' "$WORK/seed.json")..."
+: > "$WORK/labels"
+print_label "prima del backup"
 snapshot before
 declare_result "Tabelle / righe prima" "$(grep -c . "$WORK/before.counts") / $(awk '{s+=$2} END {print s}' "$WORK/before.counts")"
 declare_result "Upload prima" "$(grep -c . "$WORK/before.uploads") file"
@@ -194,6 +209,8 @@ fi
 declare_result "Rifiuti (DB in uso, nessuna modalità, percorso esterno)" "3/3"
 
 # --- 5. Sostituzione con il DB presente (backup di sicurezza) ----------------------------------
+print_label "dopo il backup"
+print_label "dopo il backup"
 T0="$(now)"
 "$ROOT/scripts/lan-restore.sh" --state-dir "$STATE" "$BACKUP" --replace-live
 declare_result "Restore --replace-live con DB presente" "$(( $(now) - T0 )) s"
@@ -202,6 +219,7 @@ SAFETY="$(cat "$STATE/backups/LAST_SUCCESS")"
 declare_result "Backup di sicurezza preventivo" "$SAFETY"
 snapshot after-replace
 compare_snapshots before after-replace
+print_label "dopo il restore con DB presente"
 
 # --- 6. Distruzione e restore -------------------------------------------------------------------
 lb_log "Distruzione: DB inventory cancellato, upload svuotati"
@@ -222,6 +240,8 @@ compare_snapshots before after-disaster
 declare_result "Righe, revisione Alembic, sha256 upload" "identici a prima"
 api verify "$(cat "$WORK/seed.json")" > "$WORK/verify.txt"
 declare_result "API dopo il restore" "$(cat "$WORK/verify.txt")"
+print_label "dopo il restore con DB perso"
+declare_result "Codici lotto stampati, tutti diversi" "$(tr '\n' ' ' < "$WORK/labels")"
 
 echo
 echo "=== Prova di backup e restore ($PROJECT): OK ==="
