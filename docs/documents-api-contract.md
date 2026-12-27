@@ -239,7 +239,24 @@ Richiede capability `canCreate`.
 
 ---
 
-## 5. PATCH /documents/{id} (CRUD generico)
+## 5. Documento e file (GET, PATCH, DELETE)
+
+Un documento nasce solo da `POST /documents/upload` (`canCreate`), che accetta solo PDF, PNG e JPEG:
+nome su disco, percorso e stato li decide il server. `POST /documents`, che prendeva percorso, tipo e
+stato dal client, è stato tolto (D55): risponde **405**.
+
+### GET /documents/{id}
+
+Richiede `canRead`. Senza `canCreate` (ruolo lettura) `raw_text`, `ocr_header_json` e
+`ocr_items_json` sono sempre `null`: OCR e revisione sono di chi crea (decisione Q14).
+
+### GET /documents/{id}/file
+
+Richiede `canRead`. Serve il file solo se sta dentro `UPLOAD_DIR` (altrimenti **400**) ed è PDF, PNG o
+JPEG (altrimenti **415**, mai HTML: può capitare solo con righe create prima di D55), con
+`Content-Disposition: inline`, `Cache-Control: private, no-store` e `X-Content-Type-Options: nosniff`.
+
+### PATCH /documents/{id}
 
 I seguenti campi sono **protetti** e non modificabili tramite PATCH generico (gestiti esclusivamente dagli endpoint OCR/review):
 
@@ -249,7 +266,8 @@ Tentativi di scriverli vengono ignorati.
 
 ### DELETE /documents/{id}
 
-Elimina il documento e il suo file. `canDelete` (admin): qualsiasi documento. `canCreate`
+Elimina il documento e il suo file (il file resta se è fuori da `UPLOAD_DIR` o se lo usa anche un
+altro documento, D55). `canDelete` (admin): qualsiasi documento. `canCreate`
 (operatore): **solo** un documento in `ocr_error` (D42, nessun lotto collegato); per gli altri
 **403** "Puoi eliminare solo i documenti con errore OCR; per gli altri serve un amministratore.".
 Ruolo lettura: 403. Documento inesistente: 404. I movimenti che lo citano restano
