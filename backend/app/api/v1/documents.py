@@ -820,7 +820,7 @@ async def create_lots(
             # movimento creato e documento ancora "reviewed".
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Riga {item['lineIndex']}: lotto già esistente '{item['lotNumber']}'",
+                detail=f"Riga {item['lineIndex'] + 1}: lotto già esistente '{item['lotNumber']}'",
             )
 
         created_lots.append(

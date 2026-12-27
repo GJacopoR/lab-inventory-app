@@ -329,7 +329,7 @@ lettura, 401 se non autenticato.
 | `newProduct.unit` sconosciuta | 422 `{"code": "invalid_unit", "lineIndex", "message"}` |
 | `expiryDate` non parsabile | 422 con `lineIndex` |
 | `quantity` non finita, con più di 3 decimali o ≥ 10^11 | 422 (errore di validazione Pydantic) |
-| `lotNumber` già esistente per quel prodotto | 409 con `lineIndex` ("Riga N: lotto già esistente '...'") |
+| `lotNumber` già esistente per quel prodotto | 409 "Riga N: lotto già esistente '...'" (N conta da 1, come le schede della revisione) |
 | `newProduct.sku` già usato da un altro prodotto | 409 con `lineIndex` ("Riga N: SKU già esistente '...'") |
 | più di 500 item | 422 |
 | `productId` + `newProduct` entrambi presenti | 422 con `lineIndex` |
