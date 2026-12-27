@@ -154,6 +154,11 @@ export interface MovementListItem {
   quantity: number;
   note?: string;
   created_at?: string;
+  /** Nomi già pronti nella risposta di `GET /movements` (D52); assenti nelle righe di cache. */
+  product_name?: string;
+  product_unit?: string;
+  lot_number?: string;
+  supplier_name?: string;
 }
 
 /** Input for creating a movement. */

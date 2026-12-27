@@ -22,8 +22,8 @@ function mapMovement(data: any): MovementDto {
     type: data.type,
     quantity: data.quantity,
     note: data.note ?? undefined,
-    created_at: data.createdAt,
-    updated_at: data.updatedAt,
+    created_at: data.created_at,
+    updated_at: data.updated_at,
   };
 }
 
@@ -37,10 +37,15 @@ function mapMovementListItem(data: any): MovementListItem {
     type: data.type,
     quantity: data.quantity,
     note: data.note ?? undefined,
+    created_at: data.created_at,
+    product_name: data.product_name,
+    product_unit: data.product_unit,
+    lot_number: data.lot_number ?? undefined,
+    supplier_name: data.supplier_name ?? undefined,
   };
 }
 
-/** Cache row = backend list shape. */
+/** Cache row = the movement itself, without the names joined by the backend list. */
 function toCacheRow(movement: MovementListItem): MovementListItem {
   return {
     id: movement.id,
@@ -50,6 +55,7 @@ function toCacheRow(movement: MovementListItem): MovementListItem {
     type: movement.type,
     quantity: movement.quantity,
     note: movement.note,
+    created_at: movement.created_at,
   };
 }
 
@@ -59,8 +65,9 @@ async function cacheMovement(movement: MovementListItem): Promise<void> {
 }
 
 /**
- * List movements from backend and refresh the local cache (never `clear()`).
+ * List movements from backend, newest first, and refresh the local cache (never `clear()`).
  * - default: one request with the given filters/`skip`/`limit` (backend default 50), cache upsert only;
+ *   `before_id` (id of the last row received) reads the next page without repeated rows (D52);
  * - `fetchAll`: every page (`limit` 100, the backend maximum); without other filters the
  *   cache is aligned to the full backend list, with filters it is upserted only.
  */
@@ -72,6 +79,7 @@ export async function listMovementsFromBackend(
     lot_id?: number;
     skip?: number;
     limit?: number;
+    before_id?: number;
     fetchAll?: boolean;
   }
 ): Promise<MovementListItem[]> {
@@ -84,6 +92,7 @@ export async function listMovementsFromBackend(
   if (!filter?.fetchAll) {
     if (filter?.skip !== undefined) params.skip = filter.skip;
     if (filter?.limit !== undefined) params.limit = filter.limit;
+    if (filter?.before_id !== undefined) params.before_id = filter.before_id;
     const response = await apiClient.get<MovementListItem[]>(API_BASE, { params });
     const items = response.data.map(mapMovementListItem);
     await upsertCache(db.cache_movements, items.map(toCacheRow));

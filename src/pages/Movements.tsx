@@ -2,52 +2,94 @@
  * Page: Movements (M1B-B-SYNC-6).
  *
  * UI for stock movements and derived stock.
- * - List of movements with filters (product, supplier, lot, type).
+ * - List of movements, newest first, with filters (product, supplier, lot, type) and
+ *   "Carica altri" (D52): cards below `md`, a table from `md` up.
  * - Create movement form (IN / OUT).
  * - Derived stock per product/lot (read-only, from backend /stock endpoint).
  * - Integrates with movementRepository (backend-first, IndexedDB cache).
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { LotSearchSelect, ProductSearchSelect, SupplierSearchSelect } from '../components/ui/ProductSearchSelect';
-import { useProductNames } from '../hooks/useProductNames';
 import { PageHeader, AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
-import { apiErrorMessage } from '../util/online';
+import { apiErrorMessage, isOffline } from '../util/online';
 import {
   createMovementBackend,
   getStockFromBackend,
   listMovementsFromBackend,
-  listMovementsFromCache,
 } from '../repositories/movementRepository';
 import type { StockRow } from '../repositories/movementRepository';
-import { listProductsFromBackend } from '../repositories/productRepository';
-import { listSuppliersFromBackend } from '../repositories/supplierRepository';
-import { listLotsFromBackend } from '../repositories/lotRepository';
-import type {
-  MovementListItem,
-  MovementCreateInput,
-  ProductListItem,
-  SupplierListItem,
-  LotListItem,
-} from '../models';
+import { describeApiError } from '../repositories/recipeBackendRepository';
+import type { MovementListItem, MovementCreateInput } from '../models';
 
 const MOVEMENT_TYPES: { value: 'IN' | 'OUT'; label: string }[] = [
   { value: 'IN', label: 'Entrata (IN)' },
   { value: 'OUT', label: 'Uscita (OUT)' },
 ];
 
+/** Righe per pagina: una pagina più corta è l'ultima. */
+const MOVEMENTS_PAGE_SIZE = 50;
+
+/** Quantità con segno, al massimo 3 decimali (come nel DB) e unità del prodotto. */
+const fmtQty = (m: MovementListItem) =>
+  `${m.type === 'OUT' ? '-' : '+'}${m.quantity.toLocaleString('it-IT', { maximumFractionDigits: 3 })}` +
+  (m.product_unit ? ` ${m.product_unit}` : '');
+// Data e ora nella lingua dell'app (it-IT), non nel formato del dispositivo (D38).
+const fmtDateTime = (iso?: string) =>
+  iso
+    ? new Date(iso).toLocaleString('it-IT', {
+        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+      })
+    : '-';
+/** Un lotto è scaduto dal giorno dopo la data di scadenza. */
+const isExpired = (iso?: string) => !!iso && new Date(iso).setHours(23, 59, 59, 999) < Date.now();
+
+/** Errore di lettura in italiano, anche quando il server non risponde (mai "Network Error"). */
+const readError = (err: any, fallback: string) =>
+  err?.response
+    ? describeApiError(err, fallback)
+    : `${fallback}: il server non risponde. Controlla la connessione e riprova.`;
+
+const WIDE_QUERY = '(min-width: 768px)';
+/** Da `md` in su la tabella, sotto le schede: una sola delle due è nel DOM. */
+function useIsWide(): boolean {
+  const [wide, setWide] = useState(() => window.matchMedia?.(WIDE_QUERY).matches ?? true);
+  useEffect(() => {
+    const query = window.matchMedia?.(WIDE_QUERY);
+    if (!query) return;
+    const onChange = () => setWide(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  return wide;
+}
+
+const TypeBadge: React.FC<{ type: string }> = ({ type }) => (
+  <span
+    className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${
+      type === 'IN'
+        ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
+        : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
+    }`}
+  >
+    {type === 'IN' ? 'Entrata' : type === 'OUT' ? 'Uscita' : type}
+  </span>
+);
+
 export const MovementsPage: React.FC = () => {
   const navigate = useNavigate();
   const { canCreate, canRead, canDelete } = useCapabilities();
 
+  const isWide = useIsWide();
+
   const [movements, setMovements] = useState<MovementListItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const [stock, setStock] = useState<StockRow[]>([]);
-  const [products, setProducts] = useState<ProductListItem[]>([]);
-  const [suppliers, setSuppliers] = useState<SupplierListItem[]>([]);
-  const [lots, setLots] = useState<LotListItem[]>([]);
 
   // Filtro prodotto iniziale da URL (?product_id=123), utile per deep link e test.
   const [searchParams] = useSearchParams();
@@ -62,63 +104,94 @@ export const MovementsPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [createProductId, setCreateProductId] = useState<number | undefined>();
   const [createProductName, setCreateProductName] = useState<string | undefined>();
+  const [createProductUnit, setCreateProductUnit] = useState<string | undefined>();
   const [createLotId, setCreateLotId] = useState<number | undefined>();
   const [createLotNumber, setCreateLotNumber] = useState<string | undefined>();
+  const [createLotExpiry, setCreateLotExpiry] = useState<string | undefined>();
   const [createSupplierId, setCreateSupplierId] = useState<number | undefined>();
   const [createSupplierName, setCreateSupplierName] = useState<string | undefined>();
   const [createType, setCreateType] = useState<'IN' | 'OUT'>('IN');
   const [createQuantity, setCreateQuantity] = useState('');
   const [createNote, setCreateNote] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  // Blocca il secondo tocco anche prima che il pulsante risulti disabilitato.
+  const savingRef = useRef(false);
+  // Salvataggio senza risposta: il movimento potrebbe esserci, l'elenco si rilegge alla chiusura.
+  const reloadOnClose = useRef(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stockError, setStockError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  // Nomi dei prodotti dei movimenti, anche oltre la prima pagina di prodotti (D31).
-  const productNames = useProductNames(
-    movements.map((m) => m.product_id),
-    Object.fromEntries(products.map((p) => [p.id, p.name])),
+  // Scarta le risposte di un caricamento superato da uno più recente (cambio di filtro).
+  const requestSeq = useRef(0);
+
+  const fetchPage = useCallback(
+    (beforeId?: number) =>
+      listMovementsFromBackend({
+        product_id: filterProduct,
+        supplier_id: filterSupplier,
+        lot_id: filterLot,
+        search: filterType || undefined,
+        limit: MOVEMENTS_PAGE_SIZE,
+        before_id: beforeId,
+      }),
+    [filterProduct, filterSupplier, filterLot, filterType],
   );
 
-  /** Load reference data and movements from the backend. */
+  /** Load the newest movements and the derived stock from the backend. */
   const loadData = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(null);
+    setMoreError(null);
     try {
-      const [movs, prods, sups, lotRows] = await Promise.all([
-        listMovementsFromBackend({
-          product_id: filterProduct,
-          supplier_id: filterSupplier,
-          lot_id: filterLot,
-          search: filterType || undefined,
-        }),
-        listProductsFromBackend(),
-        listSuppliersFromBackend(),
-        listLotsFromBackend({ product_id: filterProduct }),
-      ]);
-      setMovements(movs);
-      setProducts(prods);
-      setSuppliers(sups);
-      setLots(lotRows);
-
+      const page = await fetchPage();
+      if (seq !== requestSeq.current) return;
+      setMovements(page);
+      setHasMore(page.length === MOVEMENTS_PAGE_SIZE);
     } catch (err: any) {
-      setError(err?.message ?? 'Impossibile caricare i movimenti');
+      if (seq !== requestSeq.current) return;
+      setError(readError(err, 'Impossibile caricare i movimenti'));
     }
 
     // Giacenza derivata per il filtro corrente: via apiClient (token + refresh), errore visibile.
     try {
       setStockError(null);
-      setStock(await getStockFromBackend({ product_id: filterProduct, lot_id: filterLot }));
+      const rows = await getStockFromBackend({ product_id: filterProduct, lot_id: filterLot });
+      if (seq !== requestSeq.current) return;
+      setStock(rows);
     } catch (err: any) {
+      if (seq !== requestSeq.current) return;
       setStock([]);
-      const status = err?.response?.status;
-      setStockError(
-        `Impossibile caricare la giacenza${status ? ` (HTTP ${status})` : ''}: ${err?.message ?? 'errore sconosciuto'}`,
-      );
+      setStockError(readError(err, 'Impossibile caricare la giacenza'));
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  }, [filterProduct, filterSupplier, filterLot, filterType]);
+  }, [fetchPage, filterProduct, filterLot]);
+
+  /** Pagina successiva: i movimenti più vecchi dell'ultimo in elenco. */
+  const loadMore = async () => {
+    const last = movements[movements.length - 1];
+    if (!last || loadingMore) return;
+    const seq = requestSeq.current;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const page = await fetchPage(last.id);
+      if (seq !== requestSeq.current) return;
+      setMovements((prev) => {
+        const known = new Set(prev.map((m) => m.id));
+        return [...prev, ...page.filter((m) => !known.has(m.id))];
+      });
+      setHasMore(page.length === MOVEMENTS_PAGE_SIZE);
+    } catch (err: any) {
+      if (seq === requestSeq.current) setMoreError(readError(err, 'Impossibile caricare altri movimenti'));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     if (canRead === false) {
@@ -128,20 +201,49 @@ export const MovementsPage: React.FC = () => {
     loadData();
   }, [loadData, canRead]);
 
+  /** Apre il modulo sempre vuoto: prodotto, lotto e fornitore del movimento precedente non restano. */
+  const openCreate = () => {
+    setCreateProductId(undefined);
+    setCreateProductName(undefined);
+    setCreateProductUnit(undefined);
+    setCreateLotId(undefined);
+    setCreateLotNumber(undefined);
+    setCreateLotExpiry(undefined);
+    setCreateSupplierId(undefined);
+    setCreateSupplierName(undefined);
+    setCreateType('IN');
+    setCreateQuantity('');
+    setCreateNote('');
+    setCreateError(null);
+    setSuccess(null);
+    setCreateOpen(true);
+  };
+
+  /** Durante il salvataggio il modulo non si chiude: l'esito (anche un rifiuto) deve restare visibile. */
+  const closeCreate = () => {
+    if (savingRef.current) return;
+    setCreateOpen(false);
+    if (reloadOnClose.current) {
+      reloadOnClose.current = false;
+      loadData();
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRef.current) return;
     if (!createProductId) {
-      setError('Seleziona un prodotto.');
+      setCreateError('Seleziona un prodotto.');
       return;
     }
-    if (!createType || !createQuantity) return;
     const qty = Number(createQuantity);
     if (!Number.isFinite(qty) || qty <= 0) {
-      setError('La quantità deve essere un numero maggiore di zero.');
+      setCreateError('La quantità deve essere un numero maggiore di zero.');
       return;
     }
-    setLoading(true);
-    setError(null);
+    savingRef.current = true;
+    setSaving(true);
+    setCreateError(null);
     try {
       const input: MovementCreateInput = {
         product_id: createProductId,
@@ -152,16 +254,43 @@ export const MovementsPage: React.FC = () => {
         note: createNote || undefined,
       };
       await createMovementBackend(input);
-      setSuccess('Movimento creato con successo.');
-      setCreateOpen(false);
-      setCreateQuantity('');
-      setCreateNote('');
-      await loadData();
     } catch (err: any) {
-      // detail può essere un oggetto (es. 409 insufficient_stock): mai renderizzarlo grezzo.
-      setError(apiErrorMessage(err, 'Impossibile creare il movimento.'));
+      // 502/504 arrivano dal proxy: come senza risposta, non si sa se il server ha registrato.
+      const answered = err?.response && ![502, 504].includes(err.response.status);
+      if (answered) {
+        // detail può essere un oggetto (es. 409 insufficient_stock): mai renderizzarlo grezzo.
+        setCreateError(describeApiError(err, 'Impossibile creare il movimento'));
+      } else if (isOffline()) {
+        setCreateError('Il telefono non è in rete: movimento non registrato. Riprova quando torna la connessione.');
+      } else {
+        // Nessuna risposta: la richiesta può essere arrivata. Riprovare alla cieca lo registrerebbe due volte.
+        reloadOnClose.current = true;
+        setCreateError(
+          'Il server non ha risposto: il movimento potrebbe essere già registrato. ' +
+            "Chiudi questa finestra e controlla l'elenco prima di riprovare.",
+        );
+      }
+      return;
     } finally {
-      setLoading(false);
+      savingRef.current = false;
+      setSaving(false);
+    }
+    reloadOnClose.current = false;
+    setCreateOpen(false);
+    // Il movimento nuovo deve comparire in cima: si tolgono i filtri che lo nasconderebbero.
+    const hidesProduct = filterProduct !== undefined && filterProduct !== createProductId;
+    const hidesSupplier = filterSupplier !== undefined && filterSupplier !== createSupplierId;
+    const hidesLot = filterLot !== undefined && filterLot !== createLotId;
+    const hidesType = filterType !== '' && filterType !== createType;
+    if (hidesProduct || hidesSupplier || hidesLot || hidesType) {
+      if (hidesProduct) setFilterProduct(undefined);
+      if (hidesSupplier) setFilterSupplier(undefined);
+      if (hidesLot) setFilterLot(undefined);
+      if (hidesType) setFilterType(''); // il cambio di filtro ricarica l'elenco
+      setSuccess('Movimento creato con successo. Ho tolto i filtri che lo nascondevano.');
+    } else {
+      setSuccess('Movimento creato con successo.');
+      await loadData();
     }
   };
 
@@ -248,7 +377,6 @@ export const MovementsPage: React.FC = () => {
             placeholder="Tutti (cerca per filtrare)"
             testId="filter-product"
             value={filterProduct ?? null}
-            selectedName={products.find((p) => p.id === filterProduct)?.name}
             clearLabel="Tutti"
             onChange={(p) => setFilterProduct(p ? p.id : undefined)}
           />
@@ -262,7 +390,6 @@ export const MovementsPage: React.FC = () => {
             placeholder="Tutti (cerca per filtrare)"
             testId="filter-supplier"
             value={filterSupplier ?? null}
-            selectedName={suppliers.find((s) => s.id === filterSupplier)?.name}
             clearLabel="Tutti"
             onChange={(s) => setFilterSupplier(s ? s.id : undefined)}
           />
@@ -277,7 +404,6 @@ export const MovementsPage: React.FC = () => {
             testId="filter-lot"
             productId={filterProduct}
             value={filterLot ?? null}
-            selectedName={lots.find((l) => l.id === filterLot)?.lot_number}
             clearLabel="Tutti"
             onChange={(l) => setFilterLot(l ? l.id : undefined)}
           />
@@ -301,12 +427,12 @@ export const MovementsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Movements table */}
+      {/* Movements list */}
       <div className="bg-white dark:bg-brand-800 rounded-xl shadow-sm border border-gray-200 dark:border-brand-700 overflow-hidden">
-        <div className="px-6 py-4 border-b border-gray-200 dark:border-brand-700 flex items-center justify-between">
+        <div className="px-4 md:px-6 py-4 border-b border-gray-200 dark:border-brand-700 flex items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-gray-900 dark:text-white">Elenco movimenti</h2>
           {canCreate && (
-            <Button variant="primary" onClick={() => setCreateOpen(true)}>
+            <Button variant="primary" onClick={openCreate} className="h-11 whitespace-nowrap">
               + Nuovo movimento
             </Button>
           )}
@@ -315,73 +441,39 @@ export const MovementsPage: React.FC = () => {
           <div className="p-8 text-center text-gray-500 dark:text-gray-400">
             Nessun movimento trovato.
           </div>
-        ) : (
-          <table className="min-w-full table-auto divide-y divide-gray-200 dark:divide-brand-700">
-            <thead className="bg-gray-50 dark:bg-brand-700">
-              <tr>
-                <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">
-                  Prodotto
-                </th>
-                <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">
-                  Lotto
-                </th>
-                <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">
-                  Fornitore
-                </th>
-                <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">
-                  Tipo
-                </th>
-                <th className="p-3 text-right text-sm font-semibold text-gray-900 dark:text-white">
-                  Quantità
-                </th>
-                <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">
-                  Data
-                </th>
-                {canDelete && (
-                  <th className="p-3 text-center text-sm font-semibold text-gray-900 dark:text-white">
-                    Azioni
-                  </th>
-                )}
-              </tr>
-            </thead>
-            <tbody className="bg-white dark:bg-brand-800 divide-y divide-gray-200 dark:divide-brand-700">
-              {movements.map((m) => {
-                const prodName = productNames[m.product_id];
-                const lot = lots.find((l) => l.id === m.lot_id);
-                const sup = suppliers.find((s) => s.id === m.supplier_id);
-                const typeLabel =
-                  m.type === 'IN' ? 'Entrata' : m.type === 'OUT' ? 'Uscita' : m.type;
-                return (
+        ) : isWide ? (
+          <div className="overflow-x-auto">
+            <table className="min-w-full table-auto divide-y divide-gray-200 dark:divide-brand-700">
+              <thead className="bg-gray-50 dark:bg-brand-700">
+                <tr>
+                  <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">Prodotto</th>
+                  <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">Lotto</th>
+                  <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">Fornitore</th>
+                  <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">Tipo</th>
+                  <th className="p-3 text-right text-sm font-semibold text-gray-900 dark:text-white">Quantità</th>
+                  <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">Data</th>
+                  <th className="p-3 text-left text-sm font-semibold text-gray-900 dark:text-white">Note</th>
+                  {canDelete && (
+                    <th className="p-3 text-center text-sm font-semibold text-gray-900 dark:text-white">Azioni</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-brand-800 divide-y divide-gray-200 dark:divide-brand-700">
+                {movements.map((m) => (
                   <tr key={m.id} data-testid="movement-row" className="hover:bg-gray-50/50 dark:hover:bg-brand-700/50">
                     <td className="p-3 text-gray-900 dark:text-white">
-                      {prodName ?? `Prodotto #${m.product_id}`}
+                      {m.product_name ?? `Prodotto #${m.product_id}`}
                     </td>
-                    <td className="p-3 text-gray-600 dark:text-gray-300">
-                      {lot?.lot_number ?? '-'}
-                    </td>
-                    <td className="p-3 text-gray-600 dark:text-gray-300">
-                      {sup?.name ?? '-'}
-                    </td>
+                    <td className="p-3 text-gray-600 dark:text-gray-300">{m.lot_number ?? '-'}</td>
+                    <td className="p-3 text-gray-600 dark:text-gray-300">{m.supplier_name ?? '-'}</td>
                     <td className="p-3">
-                      <span
-                        className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${
-                          m.type === 'IN'
-                            ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
-                            : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
-                        }`}
-                      >
-                        {typeLabel}
-                      </span>
+                      <TypeBadge type={m.type} />
                     </td>
-                    <td className="p-3 text-right text-gray-900 dark:text-white">
-                      {m.quantity.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
+                    <td className="p-3 text-right whitespace-nowrap text-gray-900 dark:text-white">{fmtQty(m)}</td>
+                    <td className="p-3 whitespace-nowrap text-gray-600 dark:text-gray-300 text-sm">
+                      {fmtDateTime(m.created_at)}
                     </td>
-                    <td className="p-3 text-gray-600 dark:text-gray-300 text-sm">
-                      {m.created_at ? new Date(m.created_at).toLocaleString() : '-'}
-                    </td>
+                    <td className="p-3 text-gray-600 dark:text-gray-300 text-sm">{m.note ?? '-'}</td>
                     {canDelete && (
                       <td className="p-3 text-center">
                         <Button
@@ -395,17 +487,66 @@ export const MovementsPage: React.FC = () => {
                       </td>
                     )}
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <ul className="divide-y divide-gray-200 dark:divide-brand-700">
+            {movements.map((m) => (
+              <li key={m.id} data-testid="movement-row" className="p-4 text-sm text-gray-600 dark:text-gray-300">
+                <div className="flex items-start justify-between gap-3 text-base text-gray-900 dark:text-white">
+                  <span className="min-w-0 break-words font-medium">
+                    {m.product_name ?? `Prodotto #${m.product_id}`}
+                  </span>
+                  <span className="shrink-0 whitespace-nowrap font-semibold">{fmtQty(m)}</span>
+                </div>
+                <div className="mt-1 flex items-center gap-2">
+                  <TypeBadge type={m.type} />
+                  <span>{fmtDateTime(m.created_at)}</span>
+                </div>
+                <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+                  <dt>Lotto</dt>
+                  <dd className="break-all">{m.lot_number ?? '-'}</dd>
+                  <dt>Fornitore</dt>
+                  <dd className="break-words">{m.supplier_name ?? '-'}</dd>
+                  {m.note && (
+                    <>
+                      <dt>Note</dt>
+                      <dd className="break-words">{m.note}</dd>
+                    </>
+                  )}
+                </dl>
+                {canDelete && (
+                  <Button
+                    variant="ghost"
+                    onClick={() => handleDelete(m.id)}
+                    className="mt-1 -ml-4 h-11 text-red-600 hover:bg-red-50"
+                    aria-label="Elimina movimento"
+                  >
+                    Elimina
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {movements.length > 0 && (hasMore || moreError) && (
+          <div className="p-4 border-t border-gray-200 dark:border-brand-700 text-center">
+            {moreError && (
+              <p role="alert" className="mb-2 text-sm text-red-600 dark:text-red-400">{moreError}</p>
+            )}
+            <Button variant="secondary" onClick={loadMore} disabled={loadingMore || loading} className="h-11">
+              {loadingMore ? 'Caricamento…' : 'Carica altri'}
+            </Button>
+          </div>
         )}
       </div>
 
       {/* Create movement modal */}
       <Modal
         isOpen={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreate}
         title="Nuovo movimento"
         size="sm"
       >
@@ -423,8 +564,10 @@ export const MovementsPage: React.FC = () => {
               onChange={(p) => {
                 setCreateProductId(p ? p.id : undefined);
                 setCreateProductName(p ? p.name : undefined);
+                setCreateProductUnit(p ? p.defaultUnit : undefined);
                 setCreateLotId(undefined);
                 setCreateLotNumber(undefined);
+                setCreateLotExpiry(undefined);
               }}
             />
           </div>
@@ -446,19 +589,25 @@ export const MovementsPage: React.FC = () => {
             </select>
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
+            <label htmlFor="movement-quantity" className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
               Quantità *
             </label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={createQuantity}
-              onChange={(e) => setCreateQuantity(e.target.value)}
-              placeholder="0"
-              className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-              required
-            />
+            <div className="flex items-center gap-2">
+              <input
+                id="movement-quantity"
+                type="number"
+                min="0"
+                step="0.001"
+                value={createQuantity}
+                onChange={(e) => setCreateQuantity(e.target.value)}
+                placeholder="0"
+                className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
+                required
+              />
+              {createProductUnit && (
+                <span data-testid="create-unit" className="shrink-0 text-gray-700 dark:text-gray-300">{createProductUnit}</span>
+              )}
+            </div>
           </div>
           <div>
             <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
@@ -475,8 +624,15 @@ export const MovementsPage: React.FC = () => {
               onChange={(l) => {
                 setCreateLotId(l ? l.id : undefined);
                 setCreateLotNumber(l ? l.lotNumber : undefined);
+                setCreateLotExpiry(l ? l.expiryDate : undefined);
               }}
             />
+            {/* Solo un avviso: lo scarico di un lotto scaduto (es. smaltimento) resta possibile. */}
+            {createType === 'OUT' && isExpired(createLotExpiry) && (
+              <p role="status" data-testid="create-lot-expired" className="mt-1 text-sm text-amber-700 dark:text-amber-300">
+                Lotto scaduto il {new Date(createLotExpiry!).toLocaleDateString('it-IT')}.
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-sm font-medium mb-1 text-gray-700 dark:text-gray-300">
@@ -507,12 +663,17 @@ export const MovementsPage: React.FC = () => {
               className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
             />
           </div>
+          {createError && (
+            <p role="alert" data-testid="create-error" className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-800 dark:text-red-200 text-sm">
+              {createError}
+            </p>
+          )}
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
+            <Button type="button" variant="secondary" onClick={closeCreate} disabled={saving} className="h-11">
               Annulla
             </Button>
-            <Button type="submit" variant="primary" disabled={loading}>
-              Crea movimento
+            <Button type="submit" variant="primary" disabled={saving} className="h-11">
+              {saving ? 'Salvataggio…' : 'Crea movimento'}
             </Button>
           </div>
         </form>

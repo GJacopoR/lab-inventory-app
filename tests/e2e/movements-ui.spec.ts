@@ -17,6 +17,8 @@
  *  4. Create an OUT movement → derived stock updates after reload
  *  5. Persistence after page refresh
  *  6. 401 for unauthenticated API calls
+ *  9. Phone width (D52): cards inside the screen, refused OUT explained in the dialog,
+ *     new movement at the top
  */
 
 import { test, expect } from '@playwright/test';
@@ -185,11 +187,9 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     // Righe: i due carichi del prodotto, con le quantità create via API.
     const rows = page.locator('[data-testid="movement-row"]');
     await expect(rows).toHaveCount(2, { timeout: 10000 });
-    // L'ordine delle righe non è garantito dal backend: confronto come insieme.
-    const qtyTexts = (await rows.locator('td:nth-child(5)').allInnerTexts())
-      .map((t) => t.trim().replace(',', '.'))
-      .sort();
-    expect(qtyTexts).toEqual(['10.00', '5.00']);
+    // Dal più recente (D52), con segno e unità.
+    const qtyTexts = (await rows.locator('td:nth-child(5)').allInnerTexts()).map((t) => t.trim());
+    expect(qtyTexts).toEqual(['+5 kg', '+10 kg']);
     await expect(rows.filter({ hasText: 'Entrata' })).toHaveCount(2);
 
     // Giacenza derivata: 10 + 5 = 15, una riga (prodotto senza lotto), nessun errore.
@@ -328,6 +328,61 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     await expect(rows).toHaveCount(1, { timeout: 15000 });
     await expect(rows.first()).toContainText(productName, { timeout: 15000 });
     expect(requestedUrls.some((u) => u.includes('/suppliers?') && u.includes('search='))).toBe(true);
+  });
+
+  test('E2E-MOV-UI-09. Telefono: schede nello schermo, scarico rifiutato spiegato nella finestra, movimento nuovo in cima', async ({ page }) => {
+    const productId = await createProduct(token);
+    const productName = (await (await apiFetch(`/api/v1/products/${productId}`, { token })).json()).name;
+    const first = await apiFetch('/api/v1/movements', {
+      method: 'POST',
+      token,
+      body: { product_id: productId, type: 'IN', quantity: 1.125, note: 'Bolla 12' },
+    });
+    expect(first.status).toBe(201);
+
+    await login(page);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openMovementsFor(page, productId);
+    const rows = page.getByTestId('movement-row');
+    await expect(rows).toHaveCount(1, { timeout: 10000 });
+    await expect(rows.first()).toContainText(productName);
+    await expect(rows.first()).toContainText('+1,125 kg');
+    await expect(rows.first()).toContainText('Bolla 12');
+    await expect(rows.first()).toContainText(/\d{2}\/\d{2}\/\d{4}, \d{2}:\d{2}/);
+    await expect(page.getByRole('table')).toHaveCount(0);
+    const geometry = await page.evaluate(() => {
+      const row = document.querySelector('[data-testid="movement-row"]')!;
+      const vw = window.innerWidth;
+      return {
+        vw,
+        scrollWidth: document.scrollingElement!.scrollWidth,
+        overflowing: [row, ...Array.from(row.querySelectorAll('*'))]
+          .filter((el) => el.getBoundingClientRect().right > vw + 0.5).length,
+      };
+    });
+    expect(geometry.overflowing).toBe(0);
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.vw);
+
+    // Scarico oltre la giacenza: il motivo è nella finestra, che resta aperta con i dati.
+    await page.getByRole('button', { name: '+ Nuovo movimento' }).click();
+    const form = page.locator('form').filter({ has: page.getByLabel('Quantità *') });
+    await form.getByLabel('Prodotto del movimento').fill(productName);
+    await form.getByRole('button', { name: productName }).click();
+    await expect(form.getByTestId('create-unit')).toHaveText('kg');
+    await form.locator('select').selectOption('OUT');
+    await form.getByLabel('Quantità *').fill('2');
+    await form.getByRole('button', { name: 'Crea movimento' }).click();
+    await expect(form.getByTestId('create-error')).toContainText('Giacenza insufficiente');
+    await expect(form.getByTestId('create-error')).toBeInViewport();
+    await expect(form.getByTestId('create-product-selected')).toHaveText(productName);
+
+    // Corretta la quantità, il movimento si salva e compare in cima.
+    await form.getByLabel('Quantità *').fill('0.005');
+    await form.getByRole('button', { name: 'Crea movimento' }).click();
+    await expect(form).toHaveCount(0);
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText('-0,005 kg');
+    await expect(rows.first()).toContainText('Uscita');
   });
 
   test('E2E-MOV-UI-06. 401 per API non autenticate', async () => {
