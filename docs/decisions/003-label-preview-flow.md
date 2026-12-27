@@ -31,5 +31,7 @@ Preview and `.print-label` show the same text, checked word by word in `LabelPre
 - The server orders the ingredients when it creates the snapshot (`LABEL_WEIGHT_G` in `recipes.py`):
   g/kg and ml/l are converted, volumes count as water (1 l = 1 kg, for ordering only). Units without a
   known weight (`pz`) go last, in recipe order, and a screen-only note asks to check them.
+- Every allergen on a new label was confirmed by a person (`allergensVerifiedAt` on each ingredient of
+  the snapshot, D49). Without it, on older labels, a screen-only warning asks to check the list.
 - Snapshots are immutable. Labels created before this change keep their saved order: on screen a warning
   says so; the texts and "Può contenere" are rendered by the frontend, so a reprint shows the new ones.

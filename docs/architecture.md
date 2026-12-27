@@ -59,6 +59,15 @@ Since PR-12b the Recipes, RecipeDetail and Labels pages read and write only thro
 (`src/repositories/recipeBackendRepository.ts`, no Dexie writes and no new cache): ingredients are
 warehouse products, label name and allergens are edited on the product (`ProductLabelModal`, `canEdit`).
 If the product cannot be loaded the form is not shown, so a network error can never overwrite the allergens (D45).
+
+**Allergen verification (migration 014, D49)**: `products.allergens_verified_at` NULL means "to verify".
+The window works in two steps: "Salva" (`PATCH`), then "Confermo gli allergeni"
+(`POST /products/{id}/allergens/confirm`, `canEdit`), which records who and when. The confirmation carries
+the list seen on screen and gets 409 `allergens_changed` if the server has a different one; an empty
+list needs the explicit choice "Non contiene nessuno dei 14 allergeni". Any change to allergens or
+traces resets it. `POST /recipes/{id}/preparations` answers 409 `allergens_unverified` with the products
+to verify; RecipeDetail lists them with a link to the window. New products (catalog, documents)
+start "to verify". Labels created before migration 014 can be reprinted, with a warning on screen.
 `LabelPreviewModal` receives the server snapshot as is (printed content: `docs/decisions/003-label-preview-flow.md`); date-only values
 (`AAAA-MM-GG`) are passed as local noon so the printed day is the same in every time zone. A
 comparison test (`LabelPreviewModal.compare.test.tsx`) renders the label from the legacy local
@@ -178,6 +187,7 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
 | `GET /api/v1/preparations` (newest first, `recipe_id`, `include_voided`), `GET /api/v1/preparations/{id}` | `canRead` |
 | `POST /api/v1/preparations/{id}/void` (reason required; stays readable) | `canDelete` |
 | `PATCH /api/v1/products/{id}` with `label_name`, `allergens`, `may_contain` | `canEdit` |
+| `POST /api/v1/products/{id}/allergens/confirm` (records date and user; 409 if the list changed, 422 without the explicit "no allergens" choice) | `canEdit` |
 
 ## Backend-First: Suppliers and Products (M1B-B-SYNC-1)
 

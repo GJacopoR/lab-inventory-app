@@ -82,6 +82,19 @@ describe('LabelPreviewModal: contenuto dell\'etichetta', () => {
   });
 });
 
+describe('LabelPreviewModal: allergeni mai verificati (D49)', () => {
+  it('etichetta creata prima della verifica: avviso a schermo, mai in stampa; stampa ancora possibile', () => {
+    renderLabel();
+    expect(screen.queryByTestId('label-unverified')).toBeNull();
+    cleanup();
+    const [first, ...rest] = prep.ingredientSnapshot;
+    const { printed } = renderLabel({ ingredientSnapshot: [{ ...first, allergensVerifiedAt: undefined }, ...rest] });
+    expect(screen.getByTestId('label-unverified').textContent).toContain('mai verificati');
+    expect(printed).not.toContain('verificati');
+    expect(screen.getByRole('button', { name: 'Stampa etichetta' })).toBeEnabled();
+  });
+});
+
 describe('LabelPreviewModal: stampa (D40)', () => {
   it('un solo blocco di stampa, figlio diretto di <body> e fuori dal contenitore della pagina', () => {
     const { container } = render(<LabelPreviewModal isOpen onClose={() => undefined} preparation={prep} />);

@@ -76,6 +76,13 @@ async function makePreparation(date_type = 'use_by', storage_condition = 'refrig
   const saltId = await created(await api('/api/v1/products', {
     method: 'POST', token: t, body: { name: `E2E-LBL Sale ${stamp}`, default_unit: 'kg' },
   }));
+  // Allergeni confermati: senza, il server rifiuta la preparazione (D49).
+  for (const [id, body] of [
+    [productId, { allergens: ['cereals_containing_gluten'], may_contain: ['nuts', 'soybeans'], no_allergens: false }],
+    [saltId, { allergens: [], may_contain: [], no_allergens: true }],
+  ] as const) {
+    expect((await api(`/api/v1/products/${id}/allergens/confirm`, { method: 'POST', token: t, body })).status).toBe(200);
+  }
   const recipeId = await created(await api('/api/v1/recipes', {
     method: 'POST', token: t,
     body: { name: `E2E Etichetta stampa ${stamp}`, expected_yield: 2, yield_unit: 'kg', ingredients: [{ product_id: saltId, quantity: 30, unit: 'g' }, { product_id: productId, quantity: 2, unit: 'kg' }] },
@@ -128,6 +135,7 @@ test.describe('E2E D39/D40 - Anteprima e stampa dell\'etichetta', () => {
       expect(text, block).not.toMatch(/Best before|aspro/);
     }
     await expect(page.getByTestId('label-wrong-order')).toHaveCount(0);
+    await expect(page.getByTestId('label-unverified')).toHaveCount(0);
   });
 
   test('D40: PDF di 1 sola pagina in A6 e in A4; blocco di stampa nascosto a schermo', async ({ page, browserName }, info) => {

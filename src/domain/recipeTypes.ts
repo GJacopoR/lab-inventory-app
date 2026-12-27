@@ -22,6 +22,8 @@ export interface PreparationIngredientSnapshot {
   quantity: number;
   unit: string;
   allergenTags: AllergenTag[];
+  /** Conferma degli allergeni stampati (D49). Assente nelle etichette create prima della migrazione 014. */
+  allergensVerifiedAt?: string | null;
 }
 
 /** Nutrition snapshot placeholder for future extension */

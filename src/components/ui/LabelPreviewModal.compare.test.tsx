@@ -85,8 +85,13 @@ describe('LabelPreviewModal: etichetta dal backend identica a quella del flusso 
     );
     expect([...after.allergenSnapshot].sort()).toEqual([...before.allergenSnapshot].sort());
 
-    // Il flusso locale non salvava le tracce: si aggiungono per confrontare lo stesso contenuto.
-    const htmlBefore = renderLabel({ ...before, mayContainSnapshot: after.mayContainSnapshot });
+    // Il flusso locale non salvava le tracce né la verifica degli allergeni: si aggiungono per
+    // confrontare lo stesso contenuto.
+    const htmlBefore = renderLabel({
+      ...before,
+      mayContainSnapshot: after.mayContainSnapshot,
+      ingredientSnapshot: before.ingredientSnapshot.map((i) => ({ ...i, allergensVerifiedAt: '2026-03-09T08:00:00Z' })),
+    });
     const htmlAfter = renderLabel(after);
     expect(htmlAfter).toBe(htmlBefore);
 

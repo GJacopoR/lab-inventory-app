@@ -1,4 +1,5 @@
-// Finestra Allergeni: dopo un caricamento fallito "Salva" azzerava allergeni e tracce del prodotto.
+// Finestra Allergeni: due passi, salva e conferma (D49), e nessun salvataggio dopo un caricamento
+// fallito (D45).
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -7,49 +8,133 @@ vi.mock('../repositories/recipeBackendRepository', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../repositories/recipeBackendRepository')>()),
   getProductLabelBackend: vi.fn(),
   updateProductLabelBackend: vi.fn(),
+  confirmProductAllergensBackend: vi.fn(),
 }));
 
 import * as repo from '../repositories/recipeBackendRepository';
 import { ProductLabelModal } from './ProductLabelModal';
 
-const latte = { id: 7, name: 'Latte', labelName: '', allergens: ['milk' as const], mayContain: ['nuts' as const] };
+const latte: repo.ProductLabelData = {
+  id: 7, name: 'Latte', labelName: '', allergens: ['milk'], mayContain: ['nuts'], verifiedAt: null, verifiedByName: null,
+};
+const verified = { ...latte, verifiedAt: '2026-12-27T10:00:00Z', verifiedByName: 'anna@example.it' };
 const networkError = Object.assign(new Error('Network Error'), { isAxiosError: true, code: 'ERR_NETWORK' });
 
+const onClose = vi.fn();
+const onSaved = vi.fn();
+const open = () => render(<ProductLabelModal productId={7} onClose={onClose} onSaved={onSaved} />);
+const box = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+// Ultimo: la finestra ha anche una "X" con nome "Chiudi".
+const button = (name: string) => screen.queryAllByRole('button', { name }).at(-1) ?? null;
+
 beforeEach(() => {
-  vi.mocked(repo.getProductLabelBackend).mockReset();
-  vi.mocked(repo.updateProductLabelBackend).mockReset().mockResolvedValue(latte);
+  onClose.mockReset();
+  onSaved.mockReset();
+  vi.mocked(repo.getProductLabelBackend).mockReset().mockResolvedValue(latte);
+  // Il server azzera la verifica quando cambiano allergeni o tracce.
+  vi.mocked(repo.updateProductLabelBackend).mockReset().mockImplementation(async (_id, d) => ({ ...latte, ...d }));
+  vi.mocked(repo.confirmProductAllergensBackend).mockReset().mockResolvedValue(verified);
 });
 afterEach(() => cleanup());
 
-describe('ProductLabelModal', () => {
-  it('caricamento fallito: nessun modulo e nessun "Salva"; "Riprova" ricarica i dati veri', async () => {
-    vi.mocked(repo.getProductLabelBackend).mockRejectedValueOnce(networkError).mockResolvedValueOnce(latte);
-    const onSaved = vi.fn();
-    render(<ProductLabelModal productId={7} onClose={() => undefined} onSaved={onSaved} />);
-
+describe('ProductLabelModal: caricamento e salvataggio', () => {
+  it('caricamento fallito: nessun modulo, né "Salva" né conferma; "Riprova" ricarica i dati veri', async () => {
+    vi.mocked(repo.getProductLabelBackend).mockReset().mockRejectedValueOnce(networkError).mockResolvedValueOnce(latte);
+    open();
     expect((await screen.findByTestId('product-label-load-error')).textContent).toContain('Gli allergeni non sono stati modificati');
-    expect(screen.queryByRole('button', { name: 'Salva' })).toBeNull();
+    expect(button('Salva')).toBeNull();
+    expect(button('Confermo gli allergeni')).toBeNull();
     expect(document.querySelector('form')).toBeNull();
+
+    fireEvent.click(button('Riprova')!);
+    await screen.findByLabelText('Contiene Latte');
+    expect(box('Contiene Latte').checked).toBe(true);
+    expect(box('Può contenere Frutta a guscio').checked).toBe(true);
     expect(repo.updateProductLabelBackend).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Riprova' }));
-    const milk = await screen.findByLabelText('Contiene Latte');
-    expect((milk as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText('Può contenere Frutta a guscio') as HTMLInputElement).checked).toBe(true);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(repo.updateProductLabelBackend).toHaveBeenCalledWith(7, { labelName: '', allergens: ['milk'], mayContain: ['nuts'] });
   });
 
   it('salvataggio fallito: il modulo resta con le scelte fatte e l\'errore è visibile', async () => {
-    vi.mocked(repo.getProductLabelBackend).mockResolvedValue(latte);
-    vi.mocked(repo.updateProductLabelBackend).mockRejectedValueOnce(networkError);
-    render(<ProductLabelModal productId={7} onClose={() => undefined} onSaved={() => undefined} />);
+    vi.mocked(repo.updateProductLabelBackend).mockReset().mockRejectedValueOnce(networkError);
+    open();
     fireEvent.click(await screen.findByLabelText('Contiene Uova'));
-    fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
-    await screen.findByRole('alert');
-    expect((screen.getByLabelText('Contiene Uova') as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText('Contiene Latte') as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(button('Salva')!);
+    await screen.findByText(/Impossibile salvare il prodotto/);
+    expect(box('Contiene Uova').checked).toBe(true);
+    expect(box('Contiene Latte').checked).toBe(true);
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProductLabelModal: conferma degli allergeni (D49)', () => {
+  it('da verificare: riepilogo e conferma dell\'elenco visto', async () => {
+    open();
+    expect((await screen.findByTestId('allergens-state')).textContent).toContain('Allergeni da verificare');
+    expect(screen.getByTestId('allergens-confirm').textContent).toContain('Contiene: Latte. Può contenere: Frutta a guscio.');
+    expect(screen.queryByLabelText('Non contiene nessuno dei 14 allergeni')).toBeNull();
+    fireEvent.click(button('Confermo gli allergeni')!);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(repo.confirmProductAllergensBackend).toHaveBeenCalledWith(7, { allergens: ['milk'], mayContain: ['nuts'], noAllergens: false });
+    expect(repo.updateProductLabelBackend).not.toHaveBeenCalled();
+  });
+
+  it('senza allergeni: conferma possibile solo con la scelta esplicita', async () => {
+    vi.mocked(repo.getProductLabelBackend).mockResolvedValue({ ...latte, name: 'Sale', allergens: [], mayContain: [] });
+    open();
+    await screen.findByTestId('allergens-confirm');
+    expect(button('Confermo gli allergeni')).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Non contiene nessuno dei 14 allergeni'));
+    fireEvent.click(button('Confermo gli allergeni')!);
+    await waitFor(() => expect(repo.confirmProductAllergensBackend).toHaveBeenCalledWith(7, { allergens: [], mayContain: [], noAllergens: true }));
+  });
+
+  it('modifica: prima si salva, poi la finestra resta aperta sulla conferma', async () => {
+    open();
+    fireEvent.click(await screen.findByLabelText('Contiene Uova'));
+    expect(button('Confermo gli allergeni')).toBeNull();
+    fireEvent.click(button('Salva')!);
+    await waitFor(() => expect(screen.getByTestId('allergens-confirm').textContent).toContain('Contiene: Latte, Uova.'));
+    expect(onSaved).not.toHaveBeenCalled();
+    fireEvent.click(button('Confermo gli allergeni')!);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(repo.confirmProductAllergensBackend).toHaveBeenCalledWith(7, { allergens: ['milk', 'eggs'], mayContain: ['nuts'], noAllergens: false });
+  });
+
+  it('chiusa dopo aver salvato ma non confermato: la pagina si aggiorna', async () => {
+    open();
+    fireEvent.click(await screen.findByLabelText('Contiene Uova'));
+    fireEvent.click(button('Salva')!);
+    await screen.findByTestId('allergens-confirm');
+    fireEvent.click(button('Chiudi')!);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('già confermato: chi e quando; modificarlo avvisa che torna da verificare; il solo nome no', async () => {
+    vi.mocked(repo.getProductLabelBackend).mockResolvedValue(verified);
+    vi.mocked(repo.updateProductLabelBackend).mockReset().mockImplementation(async (_id, d) => ({ ...verified, ...d }));
+    open();
+    expect((await screen.findByTestId('allergens-state')).textContent).toBe('Allergeni confermati il 27/12/2026 da anna@example.it.');
+    expect(button('Confermo gli allergeni')).toBeNull();
+    fireEvent.click(box('Contiene Uova'));
+    expect(screen.getByRole('note').textContent).toContain('tornano da verificare');
+    fireEvent.click(box('Contiene Uova'));
+    expect(screen.queryByRole('note')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Nome in etichetta'), { target: { value: 'latte intero' } });
+    expect(screen.queryByRole('note')).toBeNull();
+    fireEvent.click(button('Salva')!);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  });
+
+  it('elenco cambiato da un altro dispositivo: conferma rifiutata, si vede quello nuovo', async () => {
+    vi.mocked(repo.getProductLabelBackend).mockReset().mockResolvedValueOnce(latte).mockResolvedValueOnce({ ...latte, allergens: ['milk', 'soybeans'] });
+    vi.mocked(repo.confirmProductAllergensBackend).mockReset().mockRejectedValueOnce({
+      response: { status: 409, data: { detail: { code: 'allergens_changed', message: 'Gli allergeni del prodotto sono cambiati nel frattempo.' } } },
+    });
+    open();
+    await screen.findByTestId('allergens-confirm');
+    fireEvent.click(button('Confermo gli allergeni')!);
+    await waitFor(() => expect(screen.getByTestId('allergens-confirm').textContent).toContain('Latte, Soia'));
+    expect(screen.getByText(/cambiati nel frattempo/)).toBeTruthy();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 });

@@ -2,17 +2,27 @@ import React, { useEffect, useState } from 'react';
 import { Modal } from './ui/Modal';
 import { Button } from './ui/Button';
 import type { AllergenTag } from '../domain/inventoryTypes';
-import { ALLERGEN_NAMES } from '../domain/allergens';
+import { ALLERGEN_NAMES, allergenNames } from '../domain/allergens';
 import {
   ALLERGEN_CODES,
+  ProductLabelData,
+  confirmProductAllergensBackend,
   describeApiError,
   getProductLabelBackend,
   updateProductLabelBackend,
 } from '../repositories/recipeBackendRepository';
 
+const sameTags = (a: AllergenTag[], b: AllergenTag[]) => a.length === b.length && a.every((t) => b.includes(t));
+
 /**
- * Nome in etichetta e allergeni di un prodotto del magazzino (PATCH /products/{id}, canEdit).
- * Valgono per le preparazioni create dopo il salvataggio: le etichette già create restano uguali.
+ * Nome in etichetta e allergeni di un prodotto del magazzino (canEdit), in due passi (D49):
+ *
+ * 1. "Salva" (PATCH /products/{id}): cambiare allergeni o tracce riporta il prodotto a "da verificare";
+ * 2. "Confermo gli allergeni" (POST /products/{id}/allergens/confirm): registra chi e quando. Senza
+ *    allergeni serve la scelta esplicita "Non contiene nessuno dei 14 allergeni".
+ *
+ * Finché non è confermato il server rifiuta le preparazioni che usano il prodotto. Le etichette già
+ * create restano uguali. `onSaved` chiude la finestra quando qualcosa è cambiato, `onClose` altrimenti.
  */
 export function ProductLabelModal({
   productId,
@@ -23,10 +33,12 @@ export function ProductLabelModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [name, setName] = useState('');
+  /** Dati sul server, dall'ultimo caricamento o salvataggio. */
+  const [saved, setSaved] = useState<ProductLabelData | null>(null);
   const [labelName, setLabelName] = useState('');
   const [allergens, setAllergens] = useState<AllergenTag[]>([]);
   const [mayContain, setMayContain] = useState<AllergenTag[]>([]);
+  const [noAllergens, setNoAllergens] = useState(false);
   // Il form compare solo dopo il caricamento del prodotto: un valore digitato prima verrebbe
   // sovrascritto dai dati in arrivo.
   const [loading, setLoading] = useState(productId !== null);
@@ -34,8 +46,18 @@ export function ProductLabelModal({
   // allergeni e tracce del prodotto.
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Qualcosa è già stato salvato: alla chiusura la pagina si ricarica. */
+  const [changed, setChanged] = useState(false);
+
+  const show = (p: ProductLabelData) => {
+    setSaved(p);
+    setLabelName(p.labelName);
+    setAllergens(p.allergens);
+    setMayContain(p.mayContain);
+    setNoAllergens(false);
+  };
 
   useEffect(() => {
     if (productId === null) return;
@@ -46,13 +68,7 @@ export function ProductLabelModal({
     setLoadError(null);
     setError(null);
     getProductLabelBackend(productId)
-      .then((p) => {
-        if (!active) return;
-        setName(p.name);
-        setLabelName(p.labelName);
-        setAllergens(p.allergens);
-        setMayContain(p.mayContain);
-      })
+      .then((p) => active && show(p))
       .catch((err) => active && setLoadError(describeApiError(err, 'Impossibile caricare il prodotto')))
       .finally(() => active && setLoading(false));
     return () => {
@@ -60,40 +76,85 @@ export function ProductLabelModal({
     };
   }, [productId, attempt]);
 
-  const toggle = (list: AllergenTag[], set: (v: AllergenTag[]) => void, code: AllergenTag) =>
+  const toggle = (list: AllergenTag[], set: (v: AllergenTag[]) => void, code: AllergenTag) => {
+    setNoAllergens(false);
     set(list.includes(code) ? list.filter((c) => c !== code) : [...list, code]);
+  };
+
+  const close = () => (changed ? onSaved() : onClose());
+
+  const allergensChanged = !!saved && !(sameTags(allergens, saved.allergens) && sameTags(mayContain, saved.mayContain));
+  const dirty = !!saved && (allergensChanged || labelName.trim() !== saved.labelName);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (productId === null || loading || loadError) return;
-    setSaving(true);
+    if (productId === null || !saved || !dirty || busy) return;
+    setBusy(true);
     setError(null);
     try {
-      await updateProductLabelBackend(productId, { labelName, allergens, mayContain });
-      onSaved();
+      const updated = await updateProductLabelBackend(productId, { labelName, allergens, mayContain });
+      setChanged(true);
+      show(updated);
+      // Ancora da confermare: la finestra resta aperta sul secondo passo.
+      if (updated.verifiedAt) onSaved();
     } catch (err) {
       setError(describeApiError(err, 'Impossibile salvare il prodotto'));
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   };
 
+  const handleConfirm = async () => {
+    if (productId === null || !saved || dirty || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await confirmProductAllergensBackend(productId, {
+        allergens: saved.allergens, mayContain: saved.mayContain, noAllergens,
+      });
+      onSaved();
+    } catch (err: any) {
+      setError(describeApiError(err, 'Impossibile confermare gli allergeni'));
+      // Elenco cambiato da un altro dispositivo: si mostra quello nuovo, da ricontrollare.
+      if (err?.response?.data?.detail?.code === 'allergens_changed') {
+        try {
+          show(await getProductLabelBackend(productId));
+        } catch {
+          // resta il messaggio di conflitto
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const name = saved?.name ?? '';
   return (
-    <Modal isOpen={productId !== null} onClose={onClose} title={name ? `Etichetta: ${name}` : 'Etichetta del prodotto'} size="lg">
+    <Modal isOpen={productId !== null} onClose={close} title={name ? `Etichetta: ${name}` : 'Etichetta del prodotto'} size="lg">
       {loading ? (
         <p className="text-gray-600 dark:text-gray-400">Caricamento…</p>
-      ) : loadError ? (
+      ) : loadError || !saved ? (
         <div className="space-y-4">
           <p role="alert" data-testid="product-label-load-error" className="text-sm text-red-600 dark:text-red-400">
             {loadError} Gli allergeni non sono stati modificati.
           </p>
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={onClose}>Chiudi</Button>
+            <Button type="button" variant="secondary" onClick={close}>Chiudi</Button>
             <Button type="button" variant="primary" onClick={() => setAttempt((n) => n + 1)}>Riprova</Button>
           </div>
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
+          <p
+            data-testid="allergens-state"
+            className={`rounded-xl border p-3 text-sm ${saved.verifiedAt
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-300'
+              : 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-300'}`}
+          >
+            {saved.verifiedAt
+              ? `Allergeni confermati il ${new Date(saved.verifiedAt).toLocaleDateString('it-IT')}${saved.verifiedByName ? ` da ${saved.verifiedByName}` : ''}.`
+              : 'Allergeni da verificare: finché non li confermi non si possono creare etichette con questo prodotto.'}
+          </p>
           <div>
             <label htmlFor="product-label-name" className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
               Nome in etichetta
@@ -143,10 +204,40 @@ export function ProductLabelModal({
           <p className="text-xs text-gray-500 dark:text-gray-400">
             Le modifiche valgono per le preparazioni create da ora in poi; le etichette già create non cambiano.
           </p>
+          {allergensChanged && saved.verifiedAt && (
+            <p role="note" className="text-sm text-amber-700 dark:text-amber-300">
+              Salvando, gli allergeni tornano da verificare e vanno confermati di nuovo.
+            </p>
+          )}
+
+          {!dirty && !saved.verifiedAt && (
+            <div data-testid="allergens-confirm" className="space-y-3 rounded-xl border border-gray-200 dark:border-brand-700 p-3 text-sm text-gray-900 dark:text-white">
+              <p>
+                <strong>Contiene:</strong> {allergenNames(saved.allergens) || 'nessun allergene'}.{' '}
+                <strong>Può contenere:</strong> {allergenNames(saved.mayContain) || 'nessuna traccia'}.
+              </p>
+              <p className="text-gray-600 dark:text-gray-300">
+                Conferma solo dopo aver controllato la confezione o la scheda tecnica del prodotto.
+              </p>
+              {saved.allergens.length === 0 && (
+                <label className="flex items-center gap-2 min-h-[44px]">
+                  <input type="checkbox" checked={noAllergens} onChange={(e) => setNoAllergens(e.target.checked)} />
+                  Non contiene nessuno dei 14 allergeni
+                </label>
+              )}
+            </div>
+          )}
+
           {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={onClose}>Annulla</Button>
-            <Button type="submit" variant="primary" disabled={saving}>{saving ? 'Salvataggio…' : 'Salva'}</Button>
+            <Button type="button" variant="secondary" onClick={close}>{dirty ? 'Annulla' : 'Chiudi'}</Button>
+            {dirty ? (
+              <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Salvataggio…' : 'Salva'}</Button>
+            ) : !saved.verifiedAt && (
+              <Button type="button" variant="primary" onClick={handleConfirm} disabled={busy || (saved.allergens.length === 0 && !noAllergens)}>
+                {busy ? 'Conferma in corso…' : 'Confermo gli allergeni'}
+              </Button>
+            )}
           </div>
         </form>
       )}

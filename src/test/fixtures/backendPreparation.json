@@ -36,7 +36,8 @@
         "allergenTags": [
           "cereals_containing_gluten"
         ],
-        "mayContain": []
+        "mayContain": [],
+        "allergensVerifiedAt": "2026-03-09T08:00:00+00:00"
       },
       {
         "itemId": "12",
@@ -49,7 +50,8 @@
         ],
         "mayContain": [
           "nuts"
-        ]
+        ],
+        "allergensVerifiedAt": "2026-03-09T08:00:00+00:00"
       },
       {
         "itemId": "13",
@@ -58,7 +60,8 @@
         "quantity": 0.05,
         "unit": "kg",
         "allergenTags": [],
-        "mayContain": []
+        "mayContain": [],
+        "allergensVerifiedAt": "2026-03-09T08:00:00+00:00"
       }
     ],
     "allergenSnapshot": [

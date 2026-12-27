@@ -59,6 +59,10 @@ class RecipeIngredientOut(BaseModel):
     # Giacenza del prodotto (somma IN - OUT del ledger), nella sua unità: solo informativa.
     available_quantity: Optional[float] = None
     product_unit: Optional[str] = None
+    # Allergeni del prodotto e loro verifica (D49): False = la preparazione verrebbe rifiutata.
+    allergens: List[str] = Field(default_factory=list)
+    may_contain: List[str] = Field(default_factory=list)
+    allergens_verified: bool = False
 
 
 class RecipeListItem(BaseModel):

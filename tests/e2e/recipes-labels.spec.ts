@@ -7,7 +7,9 @@
  *  (a) crea ricetta dall'interfaccia (ingrediente = prodotto del magazzino) → prepara →
  *      anteprima dell'etichetta con codice lotto del server, ingredienti e allergeni;
  *  (b) modifica nome in etichetta e allergeni del prodotto dal dettaglio ricetta → la nuova
- *      preparazione li riporta in etichetta.
+ *      preparazione li riporta in etichetta;
+ *  (c) ingrediente digitato e non scelto; (d) finestra Allergeni con la rete interrotta;
+ *  (e) allergeni da verificare: preparazione bloccata, collegamento alla finestra, conferma (D49).
  */
 import { test, expect } from '@playwright/test';
 const path = require('path');
@@ -70,6 +72,15 @@ async function createProduct(t: string, name: string, extra: Record<string, unkn
   return (await res.json()).id;
 }
 
+/** Conferma via API gli allergeni del prodotto con questo nome (D49). */
+async function confirmAllergens(t: string, name: string, allergens: string[], may_contain: string[]) {
+  const [product] = await (await api(`/api/v1/products?search=${encodeURIComponent(name)}`, { token: t })).json();
+  const res = await api(`/api/v1/products/${product.id}/allergens/confirm`, {
+    method: 'POST', token: t, body: { allergens, may_contain, no_allergens: allergens.length === 0 },
+  });
+  expect(res.status).toBe(200);
+}
+
 /** Prepara dalla pagina della ricetta e restituisce la modale di anteprima su /labels?prep=. */
 async function prepareFromDetail(page) {
   await page.getByRole('button', { name: 'Prepara e stampa etichetta' }).click();
@@ -96,6 +107,7 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     const productName = `E2E-REC Farina ${stamp}`;
     await createProduct(t, productName, { label_name: `farina e2e ${stamp}`, allergens: ['cereals_containing_gluten'], may_contain: ['soybeans', 'milk'] });
     const recipeName = `E2E Ricetta ${stamp}`;
+    await confirmAllergens(t, productName, ['cereals_containing_gluten'], ['soybeans', 'milk']);
 
     await goTo(page, '/recipes');
     await page.getByRole('button', { name: 'Nuova ricetta' }).click();
@@ -161,12 +173,17 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await page.getByLabel('Contiene Latte').check();
     await page.getByLabel('Può contenere Frutta a guscio').check();
     await page.getByRole('button', { name: 'Salva' }).click();
+    // Secondo passo nella stessa finestra: riepilogo e conferma.
+    await expect(page.getByTestId('allergens-confirm')).toContainText('Contiene: Uova, Latte. Può contenere: Frutta a guscio.');
+    await page.getByRole('button', { name: 'Confermo gli allergeni' }).click();
     await expect(page.getByLabel('Contiene Uova')).toHaveCount(0);
 
     const product = await (await api(`/api/v1/products/${productId}`, { token: t })).json();
     expect(product.allergens).toEqual(['eggs', 'milk']);
     expect(product.may_contain).toEqual(['nuts']);
     expect(product.label_name).toBe(`crema e2e ${stamp}`);
+    expect(product.allergens_verified_at).not.toBeNull();
+    expect(product.allergens_verified_by_name).toBe(E2E_ADMIN_EMAIL);
 
     const preview = await prepareFromDetail(page);
     await expect(preview).toContainText(`crema e2e ${stamp}`);
@@ -205,6 +222,56 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     expect(product.allergens).toEqual(['milk']);
     expect(product.may_contain).toEqual(['nuts']);
     expect(patches).toEqual([]);
+  });
+
+  test('(e) allergeni da verificare: preparazione bloccata, collegamento, conferma, modifica che riblocca', async ({ page }) => {
+    const stamp = Date.now().toString();
+    const t = await token();
+    const flour = await createProduct(t, `E2E-VER Farina ${stamp}`, { allergens: ['cereals_containing_gluten'] });
+    const salt = await createProduct(t, `E2E-VER Sale ${stamp}`);
+    const res = await api('/api/v1/recipes', {
+      method: 'POST', token: t,
+      body: { name: `E2E Ricetta verifica ${stamp}`, expected_yield: 1, yield_unit: 'kg',
+        ingredients: [{ product_id: flour, quantity: 1, unit: 'kg' }, { product_id: salt, quantity: 20, unit: 'g' }] },
+    });
+    expect(res.status).toBe(201);
+    const recipeId = (await res.json()).id;
+    const refused = await api(`/api/v1/recipes/${recipeId}/preparations`, {
+      method: 'POST', token: t,
+      body: { produced_quantity: 1, shelf_life_preset: '3_days', date_type: 'use_by', storage_condition: 'refrigerated' },
+    });
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).detail.products.map((p: any) => p.id)).toEqual([flour, salt]);
+
+    await goTo(page, `/recipes/${recipeId}`);
+    const panel = page.getByTestId('allergens-to-verify');
+    const prepare = page.getByRole('button', { name: 'Prepara e stampa etichetta' });
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    await expect(prepare).toBeDisabled();
+
+    await panel.getByRole('button', { name: `Verifica E2E-VER Farina ${stamp}` }).click();
+    await page.getByRole('button', { name: 'Confermo gli allergeni' }).click();
+    await expect(panel.getByRole('button')).toHaveCount(1);
+    await panel.getByRole('button', { name: `Verifica E2E-VER Sale ${stamp}` }).click();
+    const confirm = page.getByRole('button', { name: 'Confermo gli allergeni' });
+    await expect(confirm).toBeDisabled();
+    await page.getByLabel('Non contiene nessuno dei 14 allergeni').check();
+    await confirm.click();
+    await expect(panel).toHaveCount(0);
+
+    // Pagina aperta da prima: un altro dispositivo cambia gli allergeni, il server rifiuta.
+    await prepare.click();
+    await api(`/api/v1/products/${salt}`, { method: 'PATCH', token: t, body: { may_contain: ['celery'] } });
+    await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+    await expect(panel).toContainText('Preparazione non creata.');
+    await expect(page).toHaveURL(new RegExp(`/recipes/${recipeId}$`));
+    await panel.getByRole('button', { name: `Verifica E2E-VER Sale ${stamp}` }).click();
+    await page.getByLabel('Non contiene nessuno dei 14 allergeni').check();
+    await page.getByRole('button', { name: 'Confermo gli allergeni' }).click();
+    await expect(panel).toHaveCount(0);
+    const preview = await prepareFromDetail(page);
+    await expect(preview.locator('.print-may-contain')).toHaveText('Può contenere: Sedano');
+    await expect(page.getByTestId('label-unverified')).toHaveCount(0);
   });
 
   test('(c) ingrediente digitato e non scelto: errore bloccante, nessuna ricetta salvata', async ({ page }) => {
