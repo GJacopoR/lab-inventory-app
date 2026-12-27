@@ -60,8 +60,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(navigator, 'onLine'); // torna il valore di jsdom (in rete)
   delete (window as { matchMedia?: unknown }).matchMedia;
 });
+
+const setOnline = (value: boolean) =>
+  Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => value });
 
 const renderPage = (url = '/movements') =>
   render(<MemoryRouter initialEntries={[url]}><MovementsPage /></MemoryRouter>);
@@ -124,6 +128,24 @@ describe('Movimenti: elenco', () => {
     expect(document.body.textContent).not.toContain('Network Error');
   });
 
+  it('cambio di filtro non riuscito: via le righe di prima e "Carica altri", "Riprova" legge il filtro nuovo', async () => {
+    list.mockResolvedValueOnce(fullPage(100));
+    renderPage();
+    await screen.findByRole('button', { name: 'Carica altri' });
+    list.mockRejectedValueOnce(new Error('Network Error'));
+    fireEvent.change(screen.getByDisplayValue('Tutti'), { target: { value: 'OUT' } });
+    expect(await screen.findByText(/Impossibile caricare i movimenti: il server non risponde/)).toBeInTheDocument();
+    expect(screen.queryAllByTestId('movement-row')).toHaveLength(0);
+    expect(screen.queryByText('Nessun movimento trovato.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Carica altri' })).toBeNull();
+
+    list.mockResolvedValueOnce([mov(98, { type: 'OUT' })]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Riprova' }));
+    await waitFor(() => expect(screen.getAllByTestId('movement-row')).toHaveLength(1));
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'OUT', before_id: undefined }));
+    expect(screen.queryByText(/Impossibile caricare i movimenti/)).toBeNull();
+  });
+
   it('la risposta di un filtro superato non sostituisce l\'elenco più recente', async () => {
     let answerOld: (rows: MovementListItem[]) => void = () => undefined;
     renderPage();
@@ -165,6 +187,7 @@ describe('Movimenti: nuovo movimento', () => {
   it.each([
     ['nessuna risposta', new Error('Network Error')],
     ['504 del proxy', httpError(504, undefined)],
+    ['errore 500, possibile anche dopo la registrazione', httpError(500, undefined)],
   ])('%s: avvisa che potrebbe essere registrato e alla chiusura rilegge l\'elenco', async (_, error) => {
     create.mockRejectedValue(error);
     renderPage();
@@ -173,6 +196,49 @@ describe('Movimenti: nuovo movimento', () => {
     expect(await within(form()).findByRole('alert')).toHaveTextContent('potrebbe essere già registrato');
     fireEvent.click(within(form()).getByRole('button', { name: 'Annulla' }));
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  it('rete persa durante il salvataggio: mai "non registrato", nemmeno toccando di nuovo il pulsante', async () => {
+    create.mockImplementation(async () => {
+      // Il server ha registrato; il telefono esce dalla rete prima della risposta.
+      setOnline(false);
+      throw new Error('Network Error');
+    });
+    renderPage();
+    await fillOut();
+    fireEvent.submit(form());
+    expect(await within(form()).findByRole('alert')).toHaveTextContent('potrebbe essere già registrato');
+    expect(form()).not.toHaveTextContent('non registrato');
+    fireEvent.submit(form());
+    await waitFor(() => expect(within(form()).getByRole('alert')).toHaveTextContent('Il telefono non è in rete.'));
+    expect(within(form()).getByRole('alert')).toHaveTextContent('potrebbe essere già registrato');
+    expect(form()).not.toHaveTextContent('non registrato');
+    expect(create).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(form()).getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  it('telefono già fuori rete: la richiesta non parte e il messaggio dice "non registrato"', async () => {
+    renderPage();
+    await fillOut();
+    setOnline(false);
+    fireEvent.submit(form());
+    expect(await within(form()).findByRole('alert')).toHaveTextContent('movimento non registrato');
+    expect(create).not.toHaveBeenCalled();
+    setOnline(true);
+    fireEvent.submit(form());
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  });
+
+  it('esito incerto con un filtro che nasconderebbe il movimento: alla chiusura il filtro viene tolto', async () => {
+    create.mockRejectedValue(new Error('Network Error'));
+    renderPage('/movements?product_id=3');
+    await fillOut();
+    fireEvent.submit(form());
+    await within(form()).findByRole('alert');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Annulla' }));
+    expect(await screen.findByText(/Ho tolto i filtri: se il movimento è stato registrato/)).toBeInTheDocument();
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ product_id: undefined })));
   });
 
   it('doppio tocco: un solo movimento; durante il salvataggio la finestra non si chiude', async () => {

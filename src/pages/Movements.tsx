@@ -53,6 +53,10 @@ const readError = (err: any, fallback: string) =>
     ? describeApiError(err, fallback)
     : `${fallback}: il server non risponde. Controlla la connessione e riprova.`;
 
+/** Salvataggio inviato ma senza conferma: riprovare alla cieca registrerebbe il movimento due volte. */
+const MAYBE_SAVED =
+  "Il movimento potrebbe essere già registrato. Chiudi questa finestra e controlla l'elenco prima di riprovare.";
+
 const WIDE_QUERY = '(min-width: 768px)';
 /** Da `md` in su la tabella, sotto le schede: una sola delle due è nel DOM. */
 function useIsWide(): boolean {
@@ -117,10 +121,12 @@ export const MovementsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   // Blocca il secondo tocco anche prima che il pulsante risulti disabilitato.
   const savingRef = useRef(false);
-  // Salvataggio senza risposta: il movimento potrebbe esserci, l'elenco si rilegge alla chiusura.
-  const reloadOnClose = useRef(false);
+  // Movimento inviato senza conferma del server: potrebbe esserci, l'elenco si rilegge alla chiusura.
+  const unconfirmed = useRef<MovementCreateInput | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Elenco non letto: le righe di prima (altro filtro, o non aggiornate) non si mostrano.
+  const [listError, setListError] = useState<string | null>(null);
   const [stockError, setStockError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -151,9 +157,11 @@ export const MovementsPage: React.FC = () => {
       if (seq !== requestSeq.current) return;
       setMovements(page);
       setHasMore(page.length === MOVEMENTS_PAGE_SIZE);
+      setListError(null);
     } catch (err: any) {
       if (seq !== requestSeq.current) return;
-      setError(readError(err, 'Impossibile caricare i movimenti'));
+      setHasMore(false); // "Carica altri" continuerebbe dalle righe del filtro precedente
+      setListError(readError(err, 'Impossibile caricare i movimenti'));
     }
 
     // Giacenza derivata per il filtro corrente: via apiClient (token + refresh), errore visibile.
@@ -219,12 +227,29 @@ export const MovementsPage: React.FC = () => {
     setCreateOpen(true);
   };
 
+  /** Toglie i filtri che nasconderebbero il movimento inviato: se ne toglie, l'elenco si ricarica da solo. */
+  const dropHidingFilters = (sent: MovementCreateInput): boolean => {
+    const hidesProduct = filterProduct !== undefined && filterProduct !== sent.product_id;
+    const hidesSupplier = filterSupplier !== undefined && filterSupplier !== sent.supplier_id;
+    const hidesLot = filterLot !== undefined && filterLot !== sent.lot_id;
+    const hidesType = filterType !== '' && filterType !== sent.type;
+    if (hidesProduct) setFilterProduct(undefined);
+    if (hidesSupplier) setFilterSupplier(undefined);
+    if (hidesLot) setFilterLot(undefined);
+    if (hidesType) setFilterType('');
+    return hidesProduct || hidesSupplier || hidesLot || hidesType;
+  };
+
   /** Durante il salvataggio il modulo non si chiude: l'esito (anche un rifiuto) deve restare visibile. */
   const closeCreate = () => {
     if (savingRef.current) return;
     setCreateOpen(false);
-    if (reloadOnClose.current) {
-      reloadOnClose.current = false;
+    const sent = unconfirmed.current;
+    if (!sent) return;
+    unconfirmed.current = null;
+    if (dropHidingFilters(sent)) {
+      setSuccess("Ho tolto i filtri: se il movimento è stato registrato, lo trovi in cima all'elenco.");
+    } else {
       loadData();
     }
   };
@@ -241,52 +266,46 @@ export const MovementsPage: React.FC = () => {
       setCreateError('La quantità deve essere un numero maggiore di zero.');
       return;
     }
+    if (isOffline()) {
+      // Solo qui, prima dell'invio, "non registrato" è certo; non se un tentativo precedente è in dubbio.
+      setCreateError(
+        unconfirmed.current
+          ? `Il telefono non è in rete. ${MAYBE_SAVED}`
+          : 'Il telefono non è in rete: movimento non registrato. Riprova quando torna la connessione.',
+      );
+      return;
+    }
     savingRef.current = true;
     setSaving(true);
     setCreateError(null);
+    const input: MovementCreateInput = {
+      product_id: createProductId,
+      lot_id: createLotId,
+      supplier_id: createSupplierId,
+      type: createType,
+      quantity: qty,
+      note: createNote || undefined,
+    };
     try {
-      const input: MovementCreateInput = {
-        product_id: createProductId,
-        lot_id: createLotId,
-        supplier_id: createSupplierId,
-        type: createType,
-        quantity: qty,
-        note: createNote || undefined,
-      };
       await createMovementBackend(input);
     } catch (err: any) {
-      // 502/504 arrivano dal proxy: come senza risposta, non si sa se il server ha registrato.
-      const answered = err?.response && ![502, 504].includes(err.response.status);
-      if (answered) {
+      if (err?.response && err.response.status < 500) {
         // detail può essere un oggetto (es. 409 insufficient_stock): mai renderizzarlo grezzo.
         setCreateError(describeApiError(err, 'Impossibile creare il movimento'));
-      } else if (isOffline()) {
-        setCreateError('Il telefono non è in rete: movimento non registrato. Riprova quando torna la connessione.');
       } else {
-        // Nessuna risposta: la richiesta può essere arrivata. Riprovare alla cieca lo registrerebbe due volte.
-        reloadOnClose.current = true;
-        setCreateError(
-          'Il server non ha risposto: il movimento potrebbe essere già registrato. ' +
-            "Chiudi questa finestra e controlla l'elenco prima di riprovare.",
-        );
+        // Nessuna risposta (anche se intanto il telefono è uscito dalla rete) o 5xx: la richiesta è
+        // partita e il server può averla registrata.
+        unconfirmed.current = input;
+        setCreateError(`Il server non ha confermato il salvataggio. ${MAYBE_SAVED}`);
       }
       return;
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
-    reloadOnClose.current = false;
+    unconfirmed.current = null;
     setCreateOpen(false);
-    // Il movimento nuovo deve comparire in cima: si tolgono i filtri che lo nasconderebbero.
-    const hidesProduct = filterProduct !== undefined && filterProduct !== createProductId;
-    const hidesSupplier = filterSupplier !== undefined && filterSupplier !== createSupplierId;
-    const hidesLot = filterLot !== undefined && filterLot !== createLotId;
-    const hidesType = filterType !== '' && filterType !== createType;
-    if (hidesProduct || hidesSupplier || hidesLot || hidesType) {
-      if (hidesProduct) setFilterProduct(undefined);
-      if (hidesSupplier) setFilterSupplier(undefined);
-      if (hidesLot) setFilterLot(undefined);
-      if (hidesType) setFilterType(''); // il cambio di filtro ricarica l'elenco
+    if (dropHidingFilters(input)) {
       setSuccess('Movimento creato con successo. Ho tolto i filtri che lo nascondevano.');
     } else {
       setSuccess('Movimento creato con successo.');
@@ -437,7 +456,14 @@ export const MovementsPage: React.FC = () => {
             </Button>
           )}
         </div>
-        {movements.length === 0 ? (
+        {listError ? (
+          <div className="p-6 text-center">
+            <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{listError}</p>
+            <Button variant="secondary" onClick={loadData} disabled={loading} className="h-11">
+              {loading ? 'Caricamento…' : 'Riprova'}
+            </Button>
+          </div>
+        ) : movements.length === 0 ? (
           <div className="p-8 text-center text-gray-500 dark:text-gray-400">
             Nessun movimento trovato.
           </div>
