@@ -7,7 +7,8 @@ per richiesta, scritta da RequestLogMiddleware al posto di quella di uvicorn:
 
 Niente dati personali: mai query string (le ricerche contengono nomi), corpo, header, cookie, token,
 nome utente, e-mail o indirizzo IP. L'utente è solo un id. Dei controlli di salute riusciti
-(/health, /ready: uno ogni 15 s) non si scrive nulla; di quelli falliti sì.
+(/health, /ready: uno ogni 15 s) non si scrive nulla; di quelli falliti sì, compresi quelli scaduti:
+chi controllava ha chiuso la connessione prima della risposta.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from typing import List, Optional
 from urllib.parse import quote
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -108,6 +110,17 @@ def configure_logging() -> None:
     logging.getLogger("sqlalchemy.engine.Engine").handlers.clear()
 
 
+async def _client_gone(scope: Scope, receive: Receive) -> bool:
+    """True se chi ha fatto la richiesta ha già chiuso la connessione (senza attese).
+
+    Va chiamata prima di inviare la risposta (dopo, uvicorn dice sempre "disconnesso") e solo per i
+    controlli di salute: consuma i messaggi in arrivo, cioè il corpo. Il primo può essere il corpo
+    vuoto della GET, quindi si guarda due volte.
+    """
+    request = Request(scope, receive)
+    return await request.is_disconnected() or await request.is_disconnected()
+
+
 class RequestLogMiddleware:
     """Id della richiesta, riga di accesso ed errori non gestiti.
 
@@ -131,11 +144,13 @@ class RequestLogMiddleware:
         token = _request.set(current)
         started = time.perf_counter()
         status: Optional[int] = None
+        expired = False  # controllo di salute scaduto: la risposta non è arrivata a nessuno
 
         async def send_with_id(message: Message) -> None:
-            nonlocal status
+            nonlocal status, expired
             if message["type"] == "http.response.start":
                 status = message["status"]
+                expired = path in _PROBES and await _client_gone(scope, receive)
                 MutableHeaders(scope=message)[REQUEST_ID_HEADER] = request_id
             await send(message)
 
@@ -150,14 +165,15 @@ class RequestLogMiddleware:
                 )
                 await response(scope, receive, send_with_id)
         finally:
-            if path not in _PROBES or status is None or status >= 400:
+            if path not in _PROBES or status is None or status >= 400 or expired:
                 access_logger.log(
-                    logging.WARNING if status is None or status >= 500 else logging.INFO,
-                    "%s %s %s %d ms utente=%s",
+                    logging.WARNING if status is None or status >= 500 or expired else logging.INFO,
+                    "%s %s %s %d ms utente=%s%s",
                     scope["method"],
                     path,
                     status if status is not None else "-",
                     round((time.perf_counter() - started) * 1000),
                     current["user"] if current["user"] is not None else "-",
+                    " (scaduto: connessione chiusa prima della risposta)" if expired else "",
                 )
             _request.reset(token)

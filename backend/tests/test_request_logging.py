@@ -1,4 +1,5 @@
 """Log del backend (audit D26): formato delle righe, id della richiesta, niente dati personali."""
+import asyncio
 import io
 import logging
 import os
@@ -74,6 +75,18 @@ class TestAccessLine:
         app.dependency_overrides[get_db] = lambda: BrokenSession()
         assert (await client.get("/ready")).status_code == 503
         assert re.fullmatch(HEAD + r"GET /ready 503 \d+ ms utente=-", output().strip())
+
+    async def test_cancelled_probe_is_logged(self, output):
+        async def hung(scope, receive, send):
+            await asyncio.sleep(60)
+
+        scope = {"type": "http", "method": "GET", "path": "/ready", "headers": []}
+        probe = asyncio.create_task(RequestLogMiddleware(hung)(scope, None, None))
+        await asyncio.sleep(0)
+        probe.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await probe
+        assert re.fullmatch(HEAD + r"GET /ready - \d+ ms utente=-", output().strip())
 
     async def test_path_cannot_forge_a_line(self, client, output):
         resp = await client.get("/api/v1/x%0A2026-01-01T00:00:00.000+00:00 INFO app.auth [finta] Accesso riuscito")
@@ -216,13 +229,16 @@ class TestAuthEvents:
 class TestRealServer:
     def test_two_workers_with_the_release_command(self, migrated_database, tmp_path):
         """Come nel rilascio (2 worker, --proxy-headers): ogni richiesta una riga sola, nel nuovo
-        formato, qualunque worker risponda, e nessuna riga di accesso di uvicorn."""
+        formato, qualunque worker risponda, e nessuna riga di accesso di uvicorn. Con l'OCR bloccato
+        /ready risponde tardi: se chi controlla (l'HEALTHCHECK) non aspetta, il controllo si vede."""
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
+        ocr = socket.create_server(("127.0.0.1", 0))  # accetta la connessione e non risponde mai
         env = {
             **os.environ, "DATABASE_URL": migrated_database, "ENVIRONMENT": "test", "UPLOAD_DIR": str(tmp_path),
-            "JWT_SECRET": "test-secret-key-for-testing-only-32chars", "OCR_SERVICE_URL": "http://127.0.0.1:9",
+            "JWT_SECRET": "test-secret-key-for-testing-only-32chars", "OCR_TIMEOUT_SECONDS": "1",
+            "OCR_SERVICE_URL": f"http://127.0.0.1:{ocr.getsockname()[1]}",
         }
         out = tmp_path / "uvicorn.txt"
         with open(out, "wb") as f:
@@ -232,9 +248,9 @@ class TestRealServer:
                 cwd=Path(__file__).resolve().parents[1], env=env, stdout=f, stderr=subprocess.STDOUT,
             )
 
-        def get(path):
+        def get(path, timeout=5):
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as resp:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as resp:
                     return resp.status
             except urllib.error.HTTPError as err:
                 return err.code
@@ -247,15 +263,23 @@ class TestRealServer:
                 except OSError:
                     time.sleep(0.2)
             assert get("/ready") == 200
+            with pytest.raises(OSError):
+                get("/ready", timeout=0.3)
             for _ in range(20):
                 assert get("/api/v1/products?search=Mario") == 401
         finally:
             proc.send_signal(signal.SIGTERM)
             proc.wait(timeout=30)
+            ocr.close()
 
         text = out.read_text()
         assert len(re.findall(rf"^{HEAD}GET /api/v1/products 401 \d+ ms utente=-$", text, re.M)) == 20, text
         assert "Mario" not in text and "HTTP/1.1" not in text
-        assert "/health" not in text and "/ready" not in text
+        assert "/health" not in text
+        # Il controllo andato a buon fine (anche se lento) non si scrive, quello scaduto sì.
+        ready = [line for line in text.splitlines() if "/ready" in line]
+        assert len(ready) == 1, text
+        expired = r"GET /ready 200 \d+ ms utente=- \(scaduto: connessione chiusa prima della risposta\)"
+        assert re.fullmatch(HEAD + expired, ready[0]) and " WARNING " in ready[0]
         # Le righe dei worker di uvicorn hanno lo stesso formato (il processo padre no: non carica l'app).
         assert len(re.findall(rf"^{HEAD}Application startup complete\.$", text, re.M)) == 2, text
