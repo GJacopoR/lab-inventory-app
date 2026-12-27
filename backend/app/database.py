@@ -11,6 +11,7 @@ engine = create_async_engine(
     echo=settings.environment == "development",
     poolclass=NullPool if settings.environment == "test" else None,
     pool_pre_ping=True,
+    hide_parameters=True,  # D26: i valori delle query (nomi, hash) non finiscono nei log
 )
 
 AsyncSessionLocal = async_sessionmaker(

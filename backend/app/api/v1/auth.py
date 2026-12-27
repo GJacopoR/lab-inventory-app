@@ -1,5 +1,6 @@
 """Authentication API endpoints."""
 import hashlib
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -18,8 +19,12 @@ from app.auth.security import (
 )
 from app.config import settings
 from app.database import get_db
+from app.logging_config import log_user
 from app.models import RefreshSession, User
 from app.schemas.auth import LoginRequest, MeResponse, TokenResponse
+
+# Eventi di accesso (D26): solo l'id dell'utente, mai il nome digitato, l'e-mail o l'IP.
+logger = logging.getLogger("app.auth")
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -97,6 +102,7 @@ async def login(
         window=settings.login_failure_window_seconds,
     )
     if wait is not None:
+        logger.warning("Accesso rifiutato: troppi tentativi falliti, bloccato per altri %d s", wait)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Troppi tentativi di accesso falliti: riprova tra {max(1, (wait + 59) // 60)} minuti",
@@ -108,13 +114,19 @@ async def login(
 
     if not user or not verify_password(credentials.password, user.password_hash):
         login_rate_limiter.record_failure(ip, credentials.username)
+        if user:
+            logger.warning("Accesso rifiutato: password sbagliata, utente=%s", user.id)
+        else:
+            logger.warning("Accesso rifiutato: nome utente inesistente")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Credenziali non valide",
         )
     login_rate_limiter.reset_user(ip, credentials.username)
+    log_user(user.id)
 
     if not user.is_active:
+        logger.warning("Accesso rifiutato: utente disattivato, utente=%s", user.id)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Utente disattivato",
@@ -134,6 +146,7 @@ async def login(
     )
     db.add(session)
     await db.commit()
+    logger.info("Accesso riuscito, utente=%s", user.id)
 
     set_refresh_cookie(response, refresh_token)
     set_access_cookie(response, access_token)
@@ -224,6 +237,7 @@ async def logout(
         if session.revoked_at is None:
             session.revoked_at = datetime.now(timezone.utc)
         await db.commit()
+        logger.info("Uscita, utente=%s", session.user_id)
 
     clear_refresh_cookie(response)
     clear_access_cookie(response)
@@ -247,6 +261,7 @@ async def logout_all(
         .values(revoked_at=datetime.now(timezone.utc))
     )
     await db.commit()
+    logger.info("Uscita da tutti i dispositivi, utente=%s", current_user.id)
 
     clear_refresh_cookie(response)
     clear_access_cookie(response)

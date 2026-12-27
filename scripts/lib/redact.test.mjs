@@ -74,6 +74,16 @@ test('con i segreti da env, host e URL locali restano leggibili', () => {
   assertClean(r(`pw=${FAKE_DB_PW}`), FAKE_DB_PW);
 });
 
+test('le righe di log del backend e di nginx (D26) restano leggibili', () => {
+  const r = createRedactor();
+  for (const line of [
+    '2026-12-27T14:32:05.123+00:00 INFO app.access [0123456789abcdef0123456789abcdef] GET /api/v1/auth/me 200 12 ms utente=3',
+    '2026-12-27T14:32:05.123+00:00 WARNING app.auth [0123456789abcdef0123456789abcdef] Accesso rifiutato: password sbagliata, utente=3',
+    '2026-12-27T14:32:05.123+00:00 WARNING app.auth [0123456789abcdef0123456789abcdef] Rinnovo con una sessione già usata: revocate tutte, utente=3',
+    '2026-12-27T14:32:05+00:00 429 0.000 s backend=- [0123456789abcdef0123456789abcdef] "POST /api/v1/auth/refresh HTTP/2.0" 162',
+  ]) assert.equal(r(line), line);
+});
+
 test('tailLines restituisce le ultime N righe', () => {
   assert.deepEqual(tailLines('a\nb\nc\n', 2), ['b', 'c']);
   assert.deepEqual(tailLines('a\nb', 5), ['a', 'b']);
