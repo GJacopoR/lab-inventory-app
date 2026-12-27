@@ -81,4 +81,56 @@ describe('useAuth: rinnovo della sessione non riuscito', () => {
     if (status === 503) expect(result.current.connectionMessage).toContain('HTTP 503');
     if (status === undefined) expect(result.current.connectionMessage).toContain('Server non raggiungibile');
   });
+
+  it.each([429, 503])('rinnovo periodico rifiutato (%i): il banner sparisce alla prima richiesta riuscita', async (status) => {
+    renewed = true;
+    const timers = vi.spyOn(window, 'setInterval');
+    const { result } = renderHook(() => useAuth());
+    await waitFor(() => expect(result.current.user).not.toBeNull());
+    const renew = timers.mock.calls.find(([, ms]) => ms === 10 * 60 * 1000)![0] as () => Promise<void>;
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/auth/refresh') throw httpError(status, config);
+      return adapter(config);
+    };
+    await act(() => renew());
+    expect(result.current.isOffline).toBe(true);
+    expect(result.current.connectionMessage).toContain(status === 429 ? TOO_MANY_REQUESTS_MESSAGE : 'HTTP 503');
+    await act(async () => {
+      await apiClient.get('/lots');
+    });
+    expect(result.current.isOffline).toBe(false);
+    expect(result.current.connectionMessage).toBeNull();
+    expect(result.current.user?.username).toBe('anna');
+  });
+
+  it('"Riprova" rifiutato durante l\'uso (503): il banner sparisce alla prima richiesta riuscita', async () => {
+    renewed = true;
+    const { result } = renderHook(() => useAuth());
+    await waitFor(() => expect(result.current.user).not.toBeNull());
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/auth/me') throw httpError(503, config);
+      return adapter(config);
+    };
+    await act(() => result.current.retryConnection());
+    expect(result.current.isOffline).toBe(true);
+    await act(async () => {
+      await apiClient.get('/lots');
+    });
+    expect(result.current.isOffline).toBe(false);
+  });
+
+  it('429 su /auth/me senza utente: nessuna catena di richieste', async () => {
+    let calls = 0;
+    apiClient.defaults.adapter = async (config) => {
+      calls += 1;
+      await wait(5);
+      throw httpError(429, config);
+    };
+    const { result } = renderHook(() => useAuth());
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    await act(() => result.current.retryConnection());
+    await act(() => wait(150));
+    expect(calls).toBe(2);
+    expect(result.current.connectionMessage).toBe(TOO_MANY_REQUESTS_MESSAGE);
+  });
 });

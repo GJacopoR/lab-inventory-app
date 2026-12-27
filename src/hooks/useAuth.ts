@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { me, refresh, logout as apiLogout, logoutAll as apiLogoutAll, login as apiLogin } from '../api/auth';
 import type { MeResponse, LoginRequest, LoginResponse } from '../api/auth';
-import { setAccessToken } from '../api/client';
+import { setAccessToken, signalOffline } from '../api/client';
 import { classifyAuthError, connectionErrorMessage } from '../api/authErrors';
 
 /** Hook return type */
@@ -94,7 +94,10 @@ export function useAuth(): UseAuthReturn {
       if (kind === 'unauthorized' || kind === 'forbidden') {
         applyUser(null);
         markOnline();
+      } else if (userRef.current) {
+        signalOffline(error); // la prossima risposta riuscita toglie il banner
       } else {
+        // Senza utente `auth:online` rilancia /auth/me: con un 429 sarebbe una catena senza fine (D57).
         markOffline(error);
       }
       return false;
@@ -137,12 +140,13 @@ export function useAuth(): UseAuthReturn {
         if (kind === 'unauthorized' || kind === 'forbidden') {
           endSession();
         } else {
-          // Rete o server: la sessione resta, si riprova al prossimo giro o con "Riprova".
-          markOffline(error);
+          // Rete o server: la sessione resta, si riprova al prossimo giro o con "Riprova";
+          // il banner sparisce già alla prossima risposta riuscita.
+          signalOffline(error);
         }
       }
     }, 10 * 60 * 1000);
-  }, [fetchMe, endSession, markOffline]);
+  }, [fetchMe, endSession]);
 
   /** Login: call API, store the Bearer token, then fetch user */
   const login = useCallback(async (credentials: LoginRequest) => {

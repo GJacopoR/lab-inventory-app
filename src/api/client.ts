@@ -34,8 +34,9 @@ let pendingRequests: Array<{ resolve: (token: string) => void; reject: (error: u
  * `auth:online` alla prima risposta riuscita dopo. Un 401 non è mai "offline".
  */
 let offlineSignaled = false;
-/** `detail` è l'errore: l'app ne ricava il motivo (rete, 5xx, 429), D57. */
-function signalOffline(error: unknown) {
+/** `detail` è l'errore: l'app ne ricava il motivo (rete, 5xx, 429), D57. Anche per useAuth: chi mostra
+ *  il banner senza passare di qui non riceve poi `auth:online`, e il banner resta. */
+export function signalOffline(error: unknown) {
   offlineSignaled = true;
   window.dispatchEvent(new CustomEvent('auth:offline', { detail: error }));
 }
