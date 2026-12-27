@@ -25,22 +25,32 @@ export interface AppBackup {
   documents: Document[];
 }
 
+/** The 10 legacy local tables covered by export and restore. */
+export const BACKUP_TABLES = [
+  'suppliers', 'products', 'inventoryItems', 'inventoryLots', 'inventoryMovements',
+  'recipes', 'recipeIngredients', 'productionBatches', 'recipePreparations', 'documents',
+] as const;
+
+export type BackupCounts = Record<(typeof BACKUP_TABLES)[number], number>;
+
+/** Rows in each exported table, shown in Settings so nobody takes the export for the server data (D56). */
+export async function countBackupData(): Promise<BackupCounts> {
+  const counts = await Promise.all(BACKUP_TABLES.map((t) => db[t].count()));
+  return Object.fromEntries(BACKUP_TABLES.map((t, i) => [t, counts[i]])) as BackupCounts;
+}
+
 /** Validate backup structure - exported for testing */
 export function validateBackup(data: unknown): data is AppBackup {
   if (typeof data !== 'object' || data === null) return false;
   const b = data as Record<string, unknown>;
   if (b.version !== '1.0') return false;
   if (typeof b.exportedAt !== 'string') return false;
-  // Check required arrays exist
-  const arrays = ['suppliers', 'products', 'inventoryItems', 'inventoryLots',
-                  'inventoryMovements', 'recipes', 'recipeIngredients',
-                  'productionBatches', 'recipePreparations', 'documents'];
   // Legacy key from pre-v2 backups: optional, but must be an array when present.
   if (b.users !== undefined && !Array.isArray(b.users)) return false;
-  return arrays.every(k => Array.isArray(b[k]));
+  return BACKUP_TABLES.every(k => Array.isArray(b[k]));
 }
 
-/** Export all app data to a JSON-serializable structure */
+/** Export the legacy data of this browser (never the server data) to a JSON-serializable structure */
 export async function exportBackup(): Promise<AppBackup> {
   const backup: AppBackup = {
     version: '1.0',
