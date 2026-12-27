@@ -64,5 +64,6 @@ For exhaustive checks, see `MANUAL_CHECKLIST.md`.
 | Service worker not registered | Check browser DevTools > Application > Service Workers; verify `index.html` inline registration |
 | Offline not working | Verify NavigationRoute in /dist/sw.js; check network tab for uncached requests |
 | LAN release: `migrate` fails with `No config file 'alembic.ini' found` | Checkout made with a restrictive umask (`077`): run `scripts/lan-install.sh --check-permissions`, then `chmod -R go+rX <repository>` and re-run the installer. Clone and update with `umask 022` (`docs/release/lan-install.md` §2, §7) |
+| A request failed with 500, or is slow | Take the `X-Request-ID` of the response (or `request_id` in a 500 body) and look for it in `./inventory logs backend` / `logs web` (E2E: `npm run e2e:logs -- backend`): one line per request with date, status, duration and user id, traceback included. Format and what is never logged: `docs/release/lan-install.md` §6. Before an update the logs are saved in `<state>/logs/` |
 
 See `docs/pwa-and-deploy.md` for PWA configuration details.

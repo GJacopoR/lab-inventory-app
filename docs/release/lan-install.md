@@ -136,6 +136,7 @@ La **cartella di stato** (default `deploy/lan/state/`, esclusa da git; altriment
 | `secrets/backend` | `DATABASE_URL`, `JWT_SECRET` | 600 |
 | `certs/fullchain.pem`, `certs/privkey.pem` | Certificato e chiave per nginx (se `LAN_CERT_DIR` non è impostata) | 644 / 600 |
 | `backups/` | Backup locali (default di `LAN_BACKUP_DIR`, §8) | 700, file 600 |
+| `logs/` | Log di backend e web delle versioni sostituite, copiati da ogni update (§9.2); ultimi 5 file | 700, file 600 |
 | `release.current`, `release.previous`, `releases.log` | Versione in esercizio, versione per il rollback, storico di update e rollback (§9); nessun segreto | 644 |
 
 I segreti sono generati con `openssl rand` (password del DB: 48 caratteri esadecimali;
@@ -221,6 +222,25 @@ curl -s https://<nome>/ready                       # {"db": true, "ocr": true}, 
 
 `docker compose down -v` (o `docker volume prune`) cancella DB, upload e modelli OCR:
 `lan-compose.sh` lo rifiuta; non va eseguito a mano.
+
+**Leggere i log (D26)**. Una riga per richiesta nel backend e una in nginx, con lo stesso
+identificativo tra parentesi quadre:
+
+```text
+2026-12-27T14:32:05.123+00:00 INFO app.access [4f0c…] GET /api/v1/products 200 12 ms utente=3
+2026-12-27T14:32:05+00:00 200 0.014 s backend=0.013 [4f0c…] "GET /api/v1/products HTTP/2.0" 812
+```
+
+- L'ora ha il fuso scritto accanto (nei container è UTC: +1 ora in inverno, +2 con l'ora legale).
+- Un errore 500 dà al dispositivo l'intestazione `X-Request-ID` e il campo `request_id`: cercando quel
+  codice nei log del backend si trova il traceback.
+- `app.auth` registra accessi riusciti e rifiutati (con il motivo), uscite e sessioni revocate.
+- Nessun dato personale: niente testo cercato, corpo, password, cookie, e-mail o IP; l'utente è solo il
+  suo id. Dei messaggi di errore di database e validazione resta il tipo, perché riportano i valori.
+- I controlli di salute riusciti (`/health`, `/ready`) non si scrivono, quelli falliti sì.
+- Fanno eccezione le poche righe di avvio del processo principale di uvicorn, senza data
+  (`./inventory logs` le mostra comunque; `scripts/lan-compose.sh logs -t` aggiunge l'ora di Docker), e i
+  messaggi di errore propri di nginx, che riportano la richiesta intera e l'IP.
 
 Smoke test attraverso nginx con un utente admin (scrive dati di prova con prefisso
 `LAN-SMOKE`, quindi non va lanciato su un'installazione con dati reali):
@@ -524,7 +544,9 @@ ordine:
 3. **backup** completo (§8): se fallisce, l'update non parte;
 4. **`check-data`** con la nuova immagine sul DB in uso: con violazioni l'update non parte
    (runbook-m1b §7);
-5. **fermo** di backend e web e **migrazione** (`alembic upgrade head`) in un container una
+5. copia dei **log** di backend e web in `<stato>/logs/<versione>-<data UTC>.txt` (i container nuovi
+   partono con i log vuoti): ultime 100.000 righe e al massimo 10 MB per servizio, ultimi 5 file; se
+   non riesce, un avviso e l'update prosegue. Poi **fermo** di backend e web e **migrazione** (`alembic upgrade head`) in un container una
    tantum con la nuova immagine. Le migrazioni girano in un'unica transazione: se una fallisce lo
    schema resta com'era e **riparte la versione precedente**;
 6. **switch**: `LAN_IMAGE_TAG` in `lan.conf`, `git checkout --detach <tag>`, avvio con attesa dei
