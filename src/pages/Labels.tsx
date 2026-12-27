@@ -9,6 +9,7 @@ import {
 } from '../repositories/recipeBackendRepository';
 import { LabelPreviewModal } from '../components/ui/LabelPreviewModal';
 import { AnimatedPage } from '../components/ui/PageHeader';
+import { printIfCurrent } from '../util/appUpdate';
 
 /**
  * Labels page – archive and reprint preparation labels.
@@ -73,14 +74,20 @@ const Labels: React.FC = () => {
     }
   }, [prepId, preparations, selectedPreparation, loading]);
 
-  // Auto-trigger print when preview opens via URL param (direct from recipe)
+  // Auto-trigger print when preview opens via URL param (direct from recipe).
+  // Con una versione nuova dell'app in attesa non parte (D62): dopo "Aggiorna ora" la pagina si
+  // ricarica con lo stesso ?prep= e stampa la versione nuova.
   useEffect(() => {
     if (showPreview && prepId && autoPrintedFor.current !== prepId) {
+      let open = true;
       const timer = setTimeout(() => {
         autoPrintedFor.current = prepId;
-        window.print();
+        printIfCurrent(() => open);
       }, 500);
-      return () => clearTimeout(timer);
+      return () => {
+        open = false;
+        clearTimeout(timer);
+      };
     }
   }, [showPreview, prepId]);
 
