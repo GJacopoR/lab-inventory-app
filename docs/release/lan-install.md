@@ -438,15 +438,20 @@ da un contatore giornaliero salvato nel database. Tornando a un backup più vecc
 tornerebbe indietro, e un'etichetta nuova avrebbe lo stesso codice di una stampata dopo il backup.
 Lo script lo evita, e dice nell'output quale dei due casi vale:
 
-- **il database in uso c'è**: i contatori si leggono prima di cancellarlo e dopo il restore si
-  riportano almeno a quei valori. La numerazione prosegue da dove era arrivata;
+- **il database in uso c'è ed è il seguito del backup**: i contatori si leggono prima di cancellarlo
+  e dopo il restore si riportano almeno a quei valori. La numerazione prosegue da dove era arrivata;
 - **il database in uso è perso** (o è quello vuoto di un server appena reinstallato, o è rimasto a
-  metà per un restore interrotto): gli ultimi numeri non si possono sapere, quindi la numerazione
+  metà per un restore interrotto, o è più vecchio del backup, come su un server di riserva
+  ripristinato tempo fa): gli ultimi numeri non si possono sapere, quindi la numerazione
   **salta avanti di 50** per i giorni fino a domani, compreso l'anno prima del backup (preparazioni
   registrate in ritardo). Un codice come `L20261227-54` è normale, e oltre 99 le cifre diventano tre.
   Il margine non basta solo se dopo il backup sono state fatte più di 50 preparazioni con la stessa
   data, o se si perde di nuovo il database e si riusa lo stesso backup: per questo, finito il
   restore, conviene fare subito un backup nuovo.
+
+Un caso lo script non lo riconosce: un server di riserva che ha già una copia di uno o due giorni prima.
+Lì i contatori possono sembrare aggiornati anche se il server perso ha stampato altre etichette dopo il
+backup: prima di creare preparazioni va controllato l'ultimo codice stampato.
 
 Se alla fine compare `ERRORE: la numerazione dei codici lotto NON è stata riportata avanti`, dati e
 upload sono a posto e i servizi partono (esito 0), ma prima di creare preparazioni va ripetuto lo
