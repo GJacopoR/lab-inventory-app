@@ -47,6 +47,12 @@ describe('Login', () => {
     expect(await placeholders(false)).toEqual([null, null]);
   });
 
+  it('i due campi hanno un nome per i lettori di schermo anche senza suggerimenti (D56)', () => {
+    render(<MemoryRouter><Login /></MemoryRouter>);
+    expect(screen.getByLabelText('Username')).toHaveAttribute('type', 'text');
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
+  });
+
   it.each([
     [{ isAxiosError: true, response: { status: 401, data: { detail: 'Credenziali non valide' } } }, 'Credenziali non valide.'],
     [{ isAxiosError: true, response: { status: 429, data: { detail: 'Troppi tentativi di accesso falliti: riprova tra 11 minuti' }, headers: {} } },

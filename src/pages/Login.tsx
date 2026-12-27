@@ -88,10 +88,11 @@ const Login: React.FC = () => {
             )}
             {error && <p className="text-red-600 dark:text-red-400 mb-2" role="alert">{error}</p>}
             <div>
-              <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+              <label htmlFor="login-username" className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
                 Username
               </label>
               <input
+                id="login-username"
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -103,10 +104,11 @@ const Login: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+              <label htmlFor="login-password" className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
                 Password
               </label>
               <input
+                id="login-password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
