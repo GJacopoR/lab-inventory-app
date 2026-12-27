@@ -1,4 +1,6 @@
 """PR-12c: import una tantum di ricette e preparazioni dai browser (POST /recipes/import)."""
+from datetime import datetime, timezone
+
 from httpx import AsyncClient
 
 from app.models import Product
@@ -52,7 +54,7 @@ def payload() -> dict:
 
 async def seed_products(db_session) -> None:
     db_session.add_all([
-        Product(name="Farina 00", default_unit="kg"),
+        Product(name="Farina 00", default_unit="kg", allergens_verified_at=datetime.now(timezone.utc)),
         Product(name="Sale", default_unit="kg"),
         Product(name="Sale", default_unit="g"),  # nome ambiguo
     ])

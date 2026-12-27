@@ -1,4 +1,5 @@
 """Product CRUD API endpoints."""
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -8,8 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Lot, Movement, Product, RecipeIngredient, Supplier
+from app.models import CapabilityEnum, Lot, Movement, Product, RecipeIngredient, Supplier, User
 from app.schemas.product import (
+    AllergensConfirm,
     ProductCreate,
     ProductListItem,
     ProductResponse,
@@ -17,6 +19,16 @@ from app.schemas.product import (
 )
 
 router = APIRouter(prefix="/products", tags=["products"])
+
+
+async def _product_response(db: AsyncSession, product: Product) -> ProductResponse:
+    """Prodotto con il nome di chi ha confermato gli allergeni."""
+    response = ProductResponse.model_validate(product)
+    if product.allergens_verified_by is not None:
+        response.allergens_verified_by_name = (
+            await db.execute(select(User.username).where(User.id == product.allergens_verified_by))
+        ).scalar_one_or_none()
+    return response
 
 
 @router.get("", response_model=List[ProductListItem])
@@ -51,7 +63,7 @@ async def get_product(
     product = result.scalar_one_or_none()
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prodotto non trovato")
-    return ProductResponse.model_validate(product)
+    return await _product_response(db, product)
 
 
 @router.post("", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
@@ -92,8 +104,9 @@ async def update_product(
     current_user: None = Depends(require_capability(CapabilityEnum.CAN_EDIT)),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
-    """Update an existing product."""
-    result = await db.execute(select(Product).where(Product.id == product_id))
+    """Update an existing product. Cambiare allergeni o tracce riporta il prodotto a "da verificare"."""
+    # FOR UPDATE: una conferma contemporanea aspetta e poi vede l'elenco nuovo.
+    result = await db.execute(select(Product).where(Product.id == product_id).with_for_update())
     product = result.scalar_one_or_none()
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prodotto non trovato")
@@ -107,15 +120,60 @@ async def update_product(
                 detail="Fornitore di riferimento non esistente",
             )
 
+    declared = (set(product.allergens or []), set(product.may_contain or []))
     update_data = product_in.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         if field in ("allergens", "may_contain") and value is None:
             value = []  # null esplicito = nessun allergene (colonne NOT NULL, PR-12a)
         setattr(product, field, value)
+    if (set(product.allergens or []), set(product.may_contain or [])) != declared:
+        product.allergens_verified_at = None
+        product.allergens_verified_by = None
 
     await db.commit()
     await db.refresh(product)
-    return ProductResponse.model_validate(product)
+    return await _product_response(db, product)
+
+
+@router.post("/{product_id}/allergens/confirm", response_model=ProductResponse)
+async def confirm_allergens(
+    product_id: int,
+    data: AllergensConfirm,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_EDIT)),
+    db: AsyncSession = Depends(get_db),
+) -> ProductResponse:
+    """Conferma allergeni e tracce del prodotto (operatore e admin), con data e autore (D49).
+
+    Non modifica l'elenco: `allergens` e `may_contain` sono quelli visti da chi conferma e devono
+    coincidere con quelli salvati (altrimenti 409). Un elenco di allergeni vuoto va confermato con
+    `no_allergens`, così "nessun allergene" è una scelta e non una dimenticanza.
+    """
+    product = (
+        await db.execute(select(Product).where(Product.id == product_id).with_for_update())
+    ).scalar_one_or_none()
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prodotto non trovato")
+    if bool(data.allergens) == data.no_allergens:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "no_allergens_choice",
+                "message": "Senza allergeni serve la scelta esplicita \"nessun allergene\"; con allergeni non è ammessa.",
+            },
+        )
+    if set(data.allergens) != set(product.allergens or []) or set(data.may_contain) != set(product.may_contain or []):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "allergens_changed",
+                "message": "Gli allergeni del prodotto sono cambiati nel frattempo: ricontrolla l'elenco e conferma di nuovo.",
+            },
+        )
+    product.allergens_verified_at = datetime.now(timezone.utc)
+    product.allergens_verified_by = current_user.id
+    await db.commit()
+    await db.refresh(product)
+    return await _product_response(db, product)
 
 
 @router.delete("/{product_id}", status_code=status.HTTP_204_NO_CONTENT)

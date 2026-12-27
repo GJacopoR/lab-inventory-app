@@ -222,6 +222,14 @@ class Product(Base):
     may_contain: Mapped[list[str]] = mapped_column(
         ARRAY(String(40)), nullable=False, default=list, server_default=text("'{}'")
     )
+    # Verifica degli allergeni (migrazione 014, D49): NULL = "da verificare", blocca le preparazioni.
+    # Si imposta solo con POST /products/{id}/allergens/confirm e si azzera a ogni modifica.
+    allergens_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    allergens_verified_by: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_products_allergens_verified_by_users"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -239,6 +247,10 @@ class Product(Base):
         ),
         CheckConstraint(_allergen_array_check("allergens"), name="ck_products_allergens_valid"),
         CheckConstraint(_allergen_array_check("may_contain"), name="ck_products_may_contain_valid"),
+        CheckConstraint(
+            "allergens_verified_by IS NULL OR allergens_verified_at IS NOT NULL",
+            name="ck_products_allergens_verified_by_with_date",
+        ),
     )
 
 

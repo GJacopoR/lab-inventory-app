@@ -44,8 +44,21 @@ class ProductUpdate(BaseModel):
     _allergens = field_validator("allergens", "may_contain")(_check_allergens)
 
 
+class AllergensConfirm(BaseModel):
+    """Conferma dell'elenco visto a schermo (D49): se nel DB è cambiato, la conferma è rifiutata."""
+    allergens: List[str] = Field(..., description="Allergeni visti da chi conferma")
+    may_contain: List[str] = Field(..., description="Tracce viste da chi conferma")
+    no_allergens: bool = Field(False, description="Scelta esplicita \"nessun allergene\", obbligatoria se allergens è vuoto")
+
+    _allergens = field_validator("allergens", "may_contain")(_check_allergens)
+
+
 class ProductResponse(ProductBase):
     id: int
+    allergens_verified_at: Optional[datetime] = None
+    allergens_verified_by: Optional[int] = None
+    # Nome utente di chi ha confermato: solo nel dettaglio e dopo una modifica o una conferma.
+    allergens_verified_by_name: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -61,5 +74,6 @@ class ProductListItem(BaseModel):
     label_name: Optional[str] = None
     allergens: List[str] = Field(default_factory=list)
     may_contain: List[str] = Field(default_factory=list)
+    allergens_verified_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}

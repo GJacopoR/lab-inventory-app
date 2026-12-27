@@ -1,6 +1,6 @@
 """PR-12a: ricette, preparazioni ed etichette su PostgreSQL (docs/design/recipes-labels-backend.md)."""
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 from httpx import AsyncClient
@@ -32,11 +32,13 @@ async def lettura_user(db_session) -> User:
 
 @pytest.fixture
 async def products(db_session) -> dict:
-    """Farina (glutine), latte (latte, tracce di frutta a guscio), sale; giacenza della farina 7 kg."""
+    """Farina (glutine), latte (latte, tracce di frutta a guscio), sale; giacenza della farina 7 kg.
+    Allergeni già confermati: senza, le preparazioni sono rifiutate (test_allergens_verification.py)."""
+    ok = {"allergens_verified_at": datetime.now(timezone.utc)}
     farina = Product(name="Farina 00", default_unit="kg", label_name="farina di grano tenero tipo 00",
-                     allergens=["cereals_containing_gluten"])
-    latte = Product(name="Latte intero", default_unit="l", allergens=["milk"], may_contain=["nuts", "milk"])
-    sale = Product(name="Sale fino", default_unit="kg")
+                     allergens=["cereals_containing_gluten"], **ok)
+    latte = Product(name="Latte intero", default_unit="l", allergens=["milk"], may_contain=["nuts", "milk"], **ok)
+    sale = Product(name="Sale fino", default_unit="kg", **ok)
     db_session.add_all([farina, latte, sale])
     await db_session.flush()
     db_session.add_all([
@@ -228,8 +230,9 @@ class TestPreparations:
 
     async def test_ingredients_ordered_by_weight_across_units(self, client: AsyncClient, test_user, products, db_session):
         """Peso decrescente con unità diverse (30 g dopo 2 kg); senza peso (pz) in fondo, in ordine di ricetta."""
-        uova, vaniglia = Product(name="Uova", default_unit="pz"), Product(name="Bacche di vaniglia", default_unit="pz")
-        olio = Product(name="Olio", default_unit="l")
+        ok = {"allergens_verified_at": datetime.now(timezone.utc)}
+        uova, vaniglia = Product(name="Uova", default_unit="pz", **ok), Product(name="Bacche di vaniglia", default_unit="pz", **ok)
+        olio = Product(name="Olio", default_unit="l", **ok)
         db_session.add_all([uova, vaniglia, olio])
         await db_session.commit()
         await login(client, OPERATORE)

@@ -4,6 +4,7 @@ Le ricette usano i prodotti del magazzino come ingredienti. Una preparazione sal
 immutabile dell'etichetta (forma di RecipePreparation del frontend) con un codice lotto generato
 dal server, univoco per installazione. Le preparazioni non scaricano il magazzino (Q-R1).
 Ricette con preparazioni si archiviano invece di cancellarsi; le preparazioni si annullano.
+Una preparazione richiede che gli allergeni di ogni ingrediente siano stati confermati (D49).
 """
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional
@@ -138,6 +139,9 @@ async def _recipe_out(db: AsyncSession, recipe: Recipe) -> RecipeOut:
                 position=i.position,
                 available_quantity=stock.get(i.product_id),
                 product_unit=i.product.default_unit,
+                allergens=_ordered(i.product.allergens or []),
+                may_contain=_ordered(i.product.may_contain or []),
+                allergens_verified=i.product.allergens_verified_at is not None,
             )
             for i in recipe.ingredients
         ],
@@ -213,6 +217,11 @@ def build_label_snapshot(
                 "unit": i.unit,
                 "allergenTags": _ordered(i.product.allergens or []),
                 "mayContain": _ordered(i.product.may_contain or []),
+                # Quando sono stati confermati gli allergeni stampati (D49). Assente nelle etichette
+                # create prima della migrazione 014: il frontend lo segnala alla ristampa.
+                "allergensVerifiedAt": (
+                    i.product.allergens_verified_at.isoformat() if i.product.allergens_verified_at else None
+                ),
             }
             for i in recipe.ingredients
         ),
@@ -524,6 +533,18 @@ async def create_preparation(
     recipe = await _load_recipe(db, recipe_id)
     if recipe.archived_at is not None:
         raise conflict("recipe_archived", "La ricetta è archiviata: non si possono creare preparazioni.")
+    # Allergeni mai confermati o modificati dopo la conferma: niente etichetta (D49). Prima di
+    # next_lot_code, così un rifiuto non consuma un numero di lotto.
+    unverified = [i.product for i in recipe.ingredients if i.product.allergens_verified_at is None]
+    if unverified:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "allergens_unverified",
+                "message": "Allergeni da verificare: " + ", ".join(p.name for p in unverified) + ".",
+                "products": [{"id": p.id, "name": p.name} for p in unverified],
+            },
+        )
     now = datetime.now(timezone.utc)
     produced_at = data.produced_at or now.date()
     prep = RecipePreparation(
