@@ -94,7 +94,7 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     const stamp = Date.now().toString();
     const t = await token();
     const productName = `E2E-REC Farina ${stamp}`;
-    await createProduct(t, productName, { label_name: `farina e2e ${stamp}`, allergens: ['cereals_containing_gluten'] });
+    await createProduct(t, productName, { label_name: `farina e2e ${stamp}`, allergens: ['cereals_containing_gluten'], may_contain: ['soybeans', 'milk'] });
     const recipeName = `E2E Ricetta ${stamp}`;
 
     await goTo(page, '/recipes');
@@ -126,7 +126,11 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(preview.locator('.print-lot')).toHaveText(new RegExp(`^L${ymd}-\\d{2,}$`));
     await expect(preview).toContainText(`farina e2e ${stamp}`);
     await expect(preview).toContainText('Cereali contenenti glutine');
-    await expect(preview.locator('.print-info')).toContainText(E2E_ADMIN_EMAIL);
+    await expect(preview.locator('.print-may-contain')).toHaveText('Può contenere: Soia, Latte');
+    // L'operatore (email) non è in etichetta, né in anteprima né in stampa: solo una nota a schermo.
+    await expect(preview).not.toContainText(E2E_ADMIN_EMAIL);
+    await expect(page.locator('.print-label')).not.toContainText(E2E_ADMIN_EMAIL);
+    await expect(page.getByTestId('label-screen-notes')).toContainText(E2E_ADMIN_EMAIL);
 
     // La preparazione è nel backend con lo stesso codice lotto.
     const prepId = Number(new URL(page.url()).searchParams.get('prep'));
@@ -155,7 +159,7 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await page.getByLabel('Nome in etichetta').fill(`crema e2e ${stamp}`);
     await page.getByLabel('Contiene Uova').check();
     await page.getByLabel('Contiene Latte').check();
-    await page.getByLabel('Può contenere Noci').check();
+    await page.getByLabel('Può contenere Frutta a guscio').check();
     await page.getByRole('button', { name: 'Salva' }).click();
     await expect(page.getByLabel('Contiene Uova')).toHaveCount(0);
 
@@ -167,6 +171,40 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     const preview = await prepareFromDetail(page);
     await expect(preview).toContainText(`crema e2e ${stamp}`);
     await expect(preview).toContainText('(Uova, Latte)');
+    await expect(preview.locator('.print-may-contain')).toHaveText('Può contenere: Frutta a guscio');
+  });
+
+  test('(d) finestra Allergeni: caricamento fallito, nessun salvataggio possibile, "Riprova" recupera', async ({ page }) => {
+    const stamp = Date.now().toString();
+    const t = await token();
+    const productId = await createProduct(t, `E2E-REC Latte ${stamp}`, { allergens: ['milk'], may_contain: ['nuts'] });
+    const res = await api('/api/v1/recipes', {
+      method: 'POST', token: t,
+      body: { name: `E2E Ricetta rete ${stamp}`, expected_yield: 1, yield_unit: 'kg',
+        ingredients: [{ product_id: productId, quantity: 1, unit: 'kg' }] },
+    });
+    expect(res.status).toBe(201);
+    const patches: string[] = [];
+    page.on('request', (r) => { if (r.method() === 'PATCH') patches.push(r.url()); });
+    const productUrl = new RegExp(`/api/v1/products/${productId}$`);
+    await page.route(productUrl, (r) => (r.request().method() === 'GET' ? r.abort() : r.continue()));
+
+    await goTo(page, `/recipes/${(await res.json()).id}`);
+    await page.locator('table').getByRole('button', { name: 'Allergeni' }).click();
+    const loadError = page.getByTestId('product-label-load-error');
+    await expect(loadError).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: 'Salva' })).toHaveCount(0);
+    await expect(page.getByLabel('Contiene Latte')).toHaveCount(0);
+
+    await page.unroute(productUrl);
+    // "Riprova" della finestra: con la rete assente anche il banner dell'app ne ha uno.
+    await loadError.locator('..').getByRole('button', { name: 'Riprova' }).click();
+    await expect(page.getByLabel('Contiene Latte')).toBeChecked({ timeout: 15000 });
+    await expect(page.getByLabel('Può contenere Frutta a guscio')).toBeChecked();
+    const product = await (await api(`/api/v1/products/${productId}`, { token: t })).json();
+    expect(product.allergens).toEqual(['milk']);
+    expect(product.may_contain).toEqual(['nuts']);
+    expect(patches).toEqual([]);
   });
 
   test('(c) ingrediente digitato e non scelto: errore bloccante, nessuna ricetta salvata', async ({ page }) => {

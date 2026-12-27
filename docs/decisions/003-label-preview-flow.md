@@ -15,3 +15,21 @@ Single `LabelPreviewModal` component in `src/components/ui/LabelPreviewModal.tsx
 - Modal has `print-none`, print-only `.print-label` div for actual label
 - Labels page auto-triggers `window.print()` after 500ms when `?prep=` URL param present
 - Two preview modes: inline modal (RecipeDetail) vs auto-modal + auto-print (Labels with param)
+
+## Label content (audit D44, 2026-12-26)
+
+Preview and `.print-label` show the same text, checked word by word in `LabelPreviewModal.print.test.tsx`:
+
+1. food name, lot code, quantity;
+2. ingredients in descending order of weight, allergens in bold with their class in brackets;
+3. "Può contenere: …" from `mayContainSnapshot`, only when there are traces;
+4. "Da consumarsi preferibilmente entro il" (`best_before`) or "Da consumarsi entro il" (`use_by`);
+5. storage condition and, if configured, the plant code.
+
+- Allergen names come only from `src/domain/allergens.ts`, shared with `ProductLabelModal`.
+- The operator is never printed: it stays in the preparation (`operator_name`) and in a screen-only note.
+- The server orders the ingredients when it creates the snapshot (`LABEL_WEIGHT_G` in `recipes.py`):
+  g/kg and ml/l are converted, volumes count as water (1 l = 1 kg, for ordering only). Units without a
+  known weight (`pz`) go last, in recipe order, and a screen-only note asks to check them.
+- Snapshots are immutable. Labels created before this change keep their saved order: on screen a warning
+  says so; the texts and "Può contenere" are rendered by the frontend, so a reprint shows the new ones.

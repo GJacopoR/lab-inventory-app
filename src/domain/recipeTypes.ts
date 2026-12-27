@@ -55,6 +55,8 @@ export interface RecipePreparation {
   plantCode: string;
   ingredientSnapshot: PreparationIngredientSnapshot[];
   allergenSnapshot: AllergenTag[];
+  /** Tracce ("può contenere") non già in allergenSnapshot. Assente nelle etichette importate dai browser. */
+  mayContainSnapshot?: AllergenTag[];
   nutritionSnapshot?: NutritionSnapshot;
   createdAt: string;
   updatedAt: string;

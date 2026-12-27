@@ -1,6 +1,6 @@
 /**
- * PR-12b: l'etichetta stampata dai dati del backend è identica a quella del flusso locale
- * precedente (LabelPreviewModal invariato, invariante 2 di AGENTS.md).
+ * PR-12b: a parità di dati, l'etichetta dai dati del backend è identica a quella del flusso
+ * locale precedente (stesso LabelPreviewModal, invariante 2 di AGENTS.md).
  *
  * - Etichetta "prima": prodotta dalla funzione legacy reale `createRecipePreparation`
  *   (recipeRepository, Dexie simulato in memoria).
@@ -85,13 +85,14 @@ describe('LabelPreviewModal: etichetta dal backend identica a quella del flusso 
     );
     expect([...after.allergenSnapshot].sort()).toEqual([...before.allergenSnapshot].sort());
 
-    const htmlBefore = renderLabel(before);
+    // Il flusso locale non salvava le tracce: si aggiungono per confrontare lo stesso contenuto.
+    const htmlBefore = renderLabel({ ...before, mayContainSnapshot: after.mayContainSnapshot });
     const htmlAfter = renderLabel(after);
     expect(htmlAfter).toBe(htmlBefore);
 
     // Il markup contiene davvero i dati dell'etichetta (non un confronto tra due vuoti).
-    for (const text of ['Pane al latte', 'L20260310-01', 'Scadenza: 13/03/2026', 'Quantità netta: 5 kg', 'farina di grano tenero tipo 00',
-      'Cereali contenenti glutine', 'Latte', 'operatore@example.it - IT 1234 CE', 'Conservare refrigerato']) {
+    for (const text of ['Pane al latte', 'L20260310-01', 'Da consumarsi entro il 13/03/2026', 'Quantità netta: 5 kg', 'farina di grano tenero tipo 00',
+      'Cereali contenenti glutine', 'Latte', 'Può contenere:', 'Frutta a guscio', 'IT 1234 CE', 'Conservare refrigerato']) {
       expect(htmlAfter).toContain(text);
     }
     expect(htmlAfter).toContain('print-label');

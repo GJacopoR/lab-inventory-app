@@ -3,29 +3,13 @@ import { createPortal } from 'react-dom';
 import { Modal } from './Modal';
 import { Button } from './Button';
 import { RecipePreparation, StorageCondition } from '../../domain/recipeTypes';
+import { allergenNames } from '../../domain/allergens';
 
 interface LabelPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   preparation: RecipePreparation | null;
 }
-
-const allergenLabels: Record<string, string> = {
-  cereals_containing_gluten: 'Cereali contenenti glutine',
-  crustaceans: 'Crostacei',
-  eggs: 'Uova',
-  fish: 'Pesce',
-  peanuts: 'Arachidi',
-  soybeans: 'Soia',
-  milk: 'Latte',
-  nuts: 'Noci',
-  celery: 'Sedano',
-  mustard: 'Senape',
-  sesame: 'Sesamo',
-  sulphites: 'Sulfiti',
-  lupin: 'Lupino',
-  molluscs: 'Molluschi',
-};
 
 // Stampa dell'etichetta (D40). A schermo il blocco .print-label è nascosto; in stampa ogni altro
 // figlio di <body> (#root con pagina e modale, altri portal) è display:none, quindi non occupa
@@ -42,6 +26,14 @@ export const PRINT_LABEL_CSS = `
   }
 `;
 
+// Stessi pesi con cui il server ordina gli ingredienti (LABEL_WEIGHT_G in recipes.py): qui servono
+// solo per avvisare a schermo. Le unità assenti (pz) non hanno un peso noto.
+const WEIGHT_G: Record<string, number> = { kg: 1000, g: 1, mg: 0.001, l: 1000, cl: 10, ml: 1 };
+const weightOf = (i: { quantity: number; unit: string }): number | undefined => {
+  const factor = WEIGHT_G[i.unit.trim().toLowerCase()];
+  return factor === undefined ? undefined : i.quantity * factor;
+};
+
 export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   isOpen,
   onClose,
@@ -55,17 +47,25 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   const getDateLabel = (prep: RecipePreparation): string => {
     const dateStr = formatDate(prep.expiresAt);
     if (prep.dateType === 'best_before') {
-      return `Best before: ${dateStr}`;
+      return `Da consumarsi preferibilmente entro il ${dateStr}`;
     }
-    return `Scadenza: ${dateStr}`;
+    return `Da consumarsi entro il ${dateStr}`;
   };
 
   const getStorageLabel = (condition: StorageCondition): string => {
     if (condition === 'refrigerated') return 'Conservare refrigerato';
-    return 'Conservare in luogo aspro e secco';
+    return 'Conservare in luogo fresco e asciutto';
   };
 
   if (!preparation) return null;
+
+  // Le etichette importate dai browser (PR-12c) non hanno mayContainSnapshot.
+  const mayContain = preparation.mayContainSnapshot ?? [];
+  const ingredients = preparation.ingredientSnapshot;
+  const unweighed = ingredients.length > 1 ? ingredients.filter((i) => weightOf(i) === undefined) : [];
+  // Etichette create prima della correzione: snapshot immutabile, ordinato senza guardare l'unità.
+  const weights = ingredients.map(weightOf).filter((w): w is number => w !== undefined);
+  const wrongOrder = weights.some((w, i) => i > 0 && w > weights[i - 1]);
 
   return (
     <>
@@ -101,13 +101,18 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                     </span>
                     {isAllergen && ing.allergenTags.length > 0 && (
                       <span className="text-2xs italic text-red-600 dark:text-red-500">
-                        {' '}({ing.allergenTags.map(t => allergenLabels[t] || t).join(', ')})
+                        {' '}({allergenNames(ing.allergenTags)})
                       </span>
                     )}
                   </span>
                 );
               })}
             </p>
+            {mayContain.length > 0 && (
+              <p className="text-sm text-gray-700 dark:text-gray-300 leading-relaxed mt-1 print-may-contain">
+                <span className="font-semibold">Può contenere:</span> {allergenNames(mayContain)}
+              </p>
+            )}
           </div>
 
           {/* Date marking */}
@@ -116,10 +121,26 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
           {/* Storage conditions */}
           <div className="text-sm text-gray-600 dark:text-gray-400 mb-2 print-storage">{getStorageLabel(preparation.storageCondition)}</div>
 
-          {/* Operator and Plant - de-emphasized */}
-          <div className="text-xs text-gray-500 dark:text-gray-500 print-info">
-            {preparation.operatorName} - {preparation.plantCode}
-          </div>
+          {/* Stabilimento, se configurato. L'operatore non va in etichetta: resta nella preparazione. */}
+          {preparation.plantCode && (
+            <div className="text-xs text-gray-500 dark:text-gray-500 print-info">{preparation.plantCode}</div>
+          )}
+        </div>
+
+        {/* Note solo a schermo, fuori dal riquadro dell'etichetta */}
+        <div className="mt-3 space-y-2 text-xs text-gray-500 dark:text-gray-400 print-none" data-testid="label-screen-notes">
+          {wrongOrder && (
+            <p role="alert" data-testid="label-wrong-order" className="text-red-700 dark:text-red-300">
+              Gli ingredienti di questa etichetta non sono in ordine di peso. Per averla corretta crea una nuova preparazione.
+            </p>
+          )}
+          {unweighed.length > 0 && (
+            <p role="note" data-testid="label-order-warning" className="text-amber-700 dark:text-amber-300">
+              Controlla l'ordine degli ingredienti. In fondo all'elenco perché senza un peso noto:{' '}
+              {unweighed.map((i) => `${i.labelName} (${i.unit})`).join(', ')}.
+            </p>
+          )}
+          {preparation.operatorName && <p>Preparata da {preparation.operatorName} (non stampato in etichetta).</p>}
         </div>
 
         <div className="p-4 flex justify-center gap-3 print-none">
@@ -155,18 +176,23 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                         </span>
                         {isAllergen && ing.allergenTags.length > 0 && (
                           <span className="text-2xs italic">
-                            {' '}({ing.allergenTags.map(t => allergenLabels[t] || t).join(', ')})
+                            {' '}({allergenNames(ing.allergenTags)})
                           </span>
                         )}
                       </span>
                     );
                   })}
                 </p>
+                {mayContain.length > 0 && (
+                  <p className="text-sm leading-relaxed mt-1 print-may-contain">
+                    <span className="font-semibold">Può contenere:</span> {allergenNames(mayContain)}
+                  </p>
+                )}
               </div>
 
               <div className="text-lg mb-2 print-date">{getDateLabel(preparation)}</div>
               <div className="text-sm mb-2 print-storage">{getStorageLabel(preparation.storageCondition)}</div>
-              <div className="text-xs print-info">{preparation.operatorName} - {preparation.plantCode}</div>
+              {preparation.plantCode && <div className="text-xs print-info">{preparation.plantCode}</div>}
             </div>
           </div>
           </div>

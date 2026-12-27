@@ -58,7 +58,8 @@ Two preview paths:
 Since PR-12b the Recipes, RecipeDetail and Labels pages read and write only through the backend
 (`src/repositories/recipeBackendRepository.ts`, no Dexie writes and no new cache): ingredients are
 warehouse products, label name and allergens are edited on the product (`ProductLabelModal`, `canEdit`).
-`LabelPreviewModal` is unchanged and receives the server snapshot as is; date-only values
+If the product cannot be loaded the form is not shown, so a network error can never overwrite the allergens (D45).
+`LabelPreviewModal` receives the server snapshot as is (printed content: `docs/decisions/003-label-preview-flow.md`); date-only values
 (`AAAA-MM-GG`) are passed as local noon so the printed day is the same in every time zone. A
 comparison test (`LabelPreviewModal.compare.test.tsx`) renders the label from the legacy local
 function and from the real backend serializer output and requires identical markup. No offline

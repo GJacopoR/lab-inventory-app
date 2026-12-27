@@ -187,6 +187,18 @@ def _ordered(codes: Iterable[str]) -> List[str]:
     return [c for c in ALLERGEN_CODES if c in present]
 
 
+# Peso in grammi di un'unità, per l'ordine degli ingredienti in etichetta (peso decrescente).
+# I volumi valgono come l'acqua (1 l = 1 kg): approssimazione usata SOLO per ordinare, mai per
+# convertire quantità di magazzino. Le unità senza un peso noto (pz) non sono confrontabili.
+LABEL_WEIGHT_G = {"kg": 1000.0, "g": 1.0, "mg": 0.001, "l": 1000.0, "cl": 10.0, "ml": 1.0}
+
+
+def _label_order(ingredient: dict) -> tuple:
+    """Prima i pesi noti, dal maggiore; poi gli altri, nell'ordine della ricetta."""
+    factor = LABEL_WEIGHT_G.get(ingredient["unit"].strip().lower())
+    return (1, 0.0) if factor is None else (0, -ingredient["quantity"] * factor)
+
+
 def build_label_snapshot(
     prep: RecipePreparation, recipe: Recipe, nutrition: Optional[Dict[str, float]], now: datetime
 ) -> dict:
@@ -204,7 +216,7 @@ def build_label_snapshot(
             }
             for i in recipe.ingredients
         ),
-        key=lambda x: -x["quantity"],
+        key=_label_order,
     )
     allergens = _ordered(tag for ing in ingredients for tag in ing["allergenTags"])
     may_contain = [c for c in _ordered(tag for ing in ingredients for tag in ing["mayContain"]) if c not in allergens]
