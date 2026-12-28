@@ -31,7 +31,7 @@ class TestReviewBlockedAfterLink:
         await _login(client)
         product = await _product(db_session)
         doc = await _document(db_session, "reviewed")
-        payload = {"items": [{"lineIndex": 0, "productId": product.id, "lotNumber": f"D04-{_uid()}",
+        payload = {"items": [{"lineIndex": 0, "noExpiry": True, "productId": product.id, "lotNumber": f"D04-{_uid()}",
                               "quantity": 10, "unit": "kg"}]}
 
         first = await client.post(f"/api/v1/documents/{doc.id}/create-lots", json=payload)

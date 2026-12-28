@@ -25,6 +25,7 @@ class InventoryLotRow(BaseModel):
     lot_number: str
     quantity: float
     expiry_date: Optional[datetime] = None
+    no_expiry: bool = False
     supplier_id: Optional[int] = None
     supplier_name: Optional[str] = None
 

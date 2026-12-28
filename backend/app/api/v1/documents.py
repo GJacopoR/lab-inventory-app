@@ -578,6 +578,7 @@ async def _create_lot_with_movement(
     quantity: float,
     unit: str,
     expiry_date: Optional[datetime],
+    no_expiry: bool,
     document_id: int,
     note: Optional[str] = None,
 ) -> tuple[Lot, Movement]:
@@ -599,6 +600,7 @@ async def _create_lot_with_movement(
         supplier_id=supplier_id,
         quantity=quantity,
         expiry_date=expiry_date,
+        no_expiry=no_expiry,
         lot_number=lot_number,
     )
     db.add(lot)
@@ -687,11 +689,24 @@ async def create_lots(
         if item.expiryDate:
             try:
                 expiry_dt = datetime.fromisoformat(item.expiryDate)
+                # Un giorno senza ora è la mezzanotte UTC, qualunque sia il fuso della macchina: sul server
+                # LAN (UTC) era già così, altrove il giorno salvato poteva essere quello prima.
+                if expiry_dt.tzinfo is None:
+                    expiry_dt = expiry_dt.replace(tzinfo=timezone.utc)
             except ValueError:
                 raise HTTPException(
                     status_code=HTTP_422_UNPROCESSABLE,
                     detail=f"Riga {item.lineIndex + 1}: data di scadenza non valida",
                 )
+        # Scadenza obbligatoria oppure "senza scadenza" per scelta (D66): un lotto senza nessuna delle
+        # due non verrebbe mai segnalato in scadenza e nessuno se ne accorgerebbe.
+        if expiry_dt is not None and item.noExpiry:
+            raise _line_error(item.lineIndex, "expiry_conflict", "indica la scadenza oppure «Senza scadenza», non entrambe")
+        if expiry_dt is None and not item.noExpiry:
+            raise _line_error(
+                item.lineIndex, "expiry_missing",
+                "indica la scadenza oppure scegli «Senza scadenza» (se non vedi questa scelta, aggiorna l'app)",
+            )
         if item.newProduct is not None and canonical_unit(item.newProduct.unit) not in VALID_UNITS:
             raise _line_error(
                 item.lineIndex, "invalid_unit",
@@ -707,6 +722,7 @@ async def create_lots(
                 "quantity": item.quantity,
                 "unit": item.unit,
                 "expiryDate": expiry_dt,
+                "noExpiry": item.noExpiry,
             }
         )
 
@@ -804,6 +820,7 @@ async def create_lots(
                 quantity,
                 product_unit,
                 item["expiryDate"],
+                item["noExpiry"],
                 document_id,
                 note,
             )

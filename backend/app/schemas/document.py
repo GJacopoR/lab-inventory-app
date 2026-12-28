@@ -130,7 +130,8 @@ class CreateLotItem(BaseModel):
     lotNumber: Optional[str] = Field(None, max_length=100, description="Numero lotto (se omesso, generato)")
     quantity: Quantity = Field(..., description="Quantità del lotto")
     unit: str = Field(..., min_length=1, max_length=20, description="Unità di misura")
-    expiryDate: Optional[str] = Field(None, description="Data di scadenza (ISO, opzionale)")
+    expiryDate: Optional[str] = Field(None, description="Data di scadenza (ISO): obbligatoria, salvo noExpiry")
+    noExpiry: bool = Field(False, description="Scelta esplicita \"senza scadenza\", alternativa a expiryDate (D66)")
 
     model_config = {"extra": "allow"}
 

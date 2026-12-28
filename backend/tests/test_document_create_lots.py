@@ -92,9 +92,9 @@ class TestCreateLotsUnits:
         burro = await _make_product(db_session, "Burro", "kg")
         latte = await _make_product(db_session, "Latte", "Litri")
         r = await self._create(client, reviewed_document, [
-            {"lineIndex": 0, "productId": burro.id, "lotNumber": "B1", "quantity": 500, "unit": "g"},
-            {"lineIndex": 1, "productId": latte.id, "lotNumber": "L1", "quantity": 1500, "unit": "ml"},
-            {"lineIndex": 2, "newProduct": {"name": "Zafferano", "unit": "Kg"}, "lotNumber": "Z1", "quantity": 2, "unit": "g"},
+            {"lineIndex": 0, "noExpiry": True, "productId": burro.id, "lotNumber": "B1", "quantity": 500, "unit": "g"},
+            {"lineIndex": 1, "noExpiry": True, "productId": latte.id, "lotNumber": "L1", "quantity": 1500, "unit": "ml"},
+            {"lineIndex": 2, "noExpiry": True, "newProduct": {"name": "Zafferano", "unit": "Kg"}, "lotNumber": "Z1", "quantity": 2, "unit": "g"},
         ])
         assert r.status_code == 201, r.text
         lots = r.json()["createdLots"]
@@ -123,8 +123,8 @@ class TestCreateLotsUnits:
         # invece una sola sessione, dove le righe non confermate resterebbero visibili.
         app.dependency_overrides.pop(get_db, None)
         r = await self._create(client, reviewed_document, [
-            {"lineIndex": 0, "productId": ok.id, "lotNumber": "F1", "quantity": 1, "unit": "kg"},
-            {"lineIndex": 1, "productId": product.id, "lotNumber": "P1", **row},
+            {"lineIndex": 0, "noExpiry": True, "productId": ok.id, "lotNumber": "F1", "quantity": 1, "unit": "kg"},
+            {"lineIndex": 1, "noExpiry": True, "productId": product.id, "lotNumber": "P1", **row},
         ])
         assert r.status_code == 422, r.text
         detail = r.json()["detail"]
@@ -136,7 +136,7 @@ class TestCreateLotsUnits:
     async def test_new_product_with_unknown_unit(self, client: AsyncClient, admin_user, db_session, reviewed_document: Document):
         await _login_as_admin(client)
         r = await self._create(client, reviewed_document, [
-            {"lineIndex": 0, "newProduct": {"name": "Uova", "unit": "cartoni"}, "lotNumber": "U1", "quantity": 3, "unit": "pz"},
+            {"lineIndex": 0, "noExpiry": True, "newProduct": {"name": "Uova", "unit": "cartoni"}, "lotNumber": "U1", "quantity": 3, "unit": "pz"},
         ])
         assert r.status_code == 422
         assert r.json()["detail"]["code"] == "invalid_unit" and r.json()["detail"]["lineIndex"] == 0
@@ -225,7 +225,7 @@ class TestCreateLotsSuccess:
             json={
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "newProduct": {
                             "name": "Novità Test",
                             "unit": "kg",
@@ -277,7 +277,7 @@ class TestCreateLotsSuccess:
             json={
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-LINKED",
                         "quantity": 1,
@@ -317,7 +317,7 @@ class TestCreateLotsSuccess:
                 "supplierId": supplier.id,
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-VIS",
                         "quantity": 7,
@@ -375,7 +375,7 @@ class TestCreateLotsErrors:
                 json={
                     "items": [
                         {
-                            "lineIndex": 0,
+                            "lineIndex": 0, "noExpiry": True,
                             "productId": product.id,
                             "lotNumber": "LOT-X",
                             "quantity": 1,
@@ -423,7 +423,7 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-IDEM",
                         "quantity": 2,
@@ -440,7 +440,7 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-IDEM",
                         "quantity": 2,
@@ -480,7 +480,7 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-STOCK",
                         "quantity": 10.5,
@@ -528,14 +528,14 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-DUP-REQ",
                         "quantity": 5,
                         "unit": "kg",
                     },
                     {
-                        "lineIndex": 1,
+                        "lineIndex": 1, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-DUP-REQ",
                         "quantity": 3,
@@ -579,14 +579,14 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-ROLLBACK-OK",
                         "quantity": 5,
                         "unit": "kg",
                     },
                     {
-                        "lineIndex": 1,
+                        "lineIndex": 1, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-ROLLBACK-BAD",
                         "quantity": 0,
@@ -639,7 +639,7 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 3,
+                        "lineIndex": 3, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-DUP-EXIST",
                         "quantity": 1,
@@ -685,7 +685,7 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 2,
+                        "lineIndex": 2, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-QTY",
                         "quantity": 0,
@@ -716,7 +716,7 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 4,
+                        "lineIndex": 4, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-UNIT",
                         "quantity": 1,
@@ -775,7 +775,7 @@ class TestCreateLotsErrors:
         product = await _make_product(db_session, "MANY", "kg")
         items = [
             {
-                "lineIndex": i,
+                "lineIndex": i, "noExpiry": True,
                 "productId": product.id,
                 "lotNumber": f"LOT-MANY-{i}",
                 "quantity": 1,
@@ -829,7 +829,7 @@ class TestCreateLotsErrors:
             json={
                 "items": [
                     {
-                        "lineIndex": 0,
+                        "lineIndex": 0, "noExpiry": True,
                         "productId": product.id,
                         "lotNumber": "LOT-FORB",
                         "quantity": 1,
@@ -860,7 +860,7 @@ class TestCreateLotsConcurrency:
         body = {
             "items": [
                 {
-                    "lineIndex": 0,
+                    "lineIndex": 0, "noExpiry": True,
                     "productId": product.id,
                     "lotNumber": "LOT-CONC",
                     "quantity": 1,

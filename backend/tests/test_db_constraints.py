@@ -234,7 +234,7 @@ class TestQuantityContract:
 
 
 def _create_lots_payload(product_id, lot_number, line_index=0, **extra):
-    item = {"lineIndex": line_index, "productId": product_id, "lotNumber": lot_number, "quantity": 4.5, "unit": "kg"}
+    item = {"lineIndex": line_index, "noExpiry": True, "productId": product_id, "lotNumber": lot_number, "quantity": 4.5, "unit": "kg"}
     item.update(extra)
     return {"items": [item]}
 
@@ -276,9 +276,9 @@ class TestCreateLotsUniqueness:
 
         payload = {
             "items": [
-                {"lineIndex": 0, "newProduct": {"name": f"Nuovo {_uid()}", "unit": "kg"},
+                {"lineIndex": 0, "noExpiry": True, "newProduct": {"name": f"Nuovo {_uid()}", "unit": "kg"},
                  "lotNumber": f"L-{_uid()}", "quantity": 1, "unit": "kg"},
-                {"lineIndex": 2, "productId": product_id, "lotNumber": existing_number, "quantity": 1, "unit": "kg"},
+                {"lineIndex": 2, "noExpiry": True, "productId": product_id, "lotNumber": existing_number, "quantity": 1, "unit": "kg"},
             ]
         }
         r = await client.post(f"/api/v1/documents/{doc_id}/create-lots", json=payload)
@@ -301,7 +301,7 @@ class TestCreateLotsUniqueness:
         doc_id = doc.id
         payload = {
             "items": [
-                {"lineIndex": 1, "newProduct": {"name": "Doppione", "sku": sku, "unit": "kg"},
+                {"lineIndex": 1, "noExpiry": True, "newProduct": {"name": "Doppione", "sku": sku, "unit": "kg"},
                  "lotNumber": f"L-{_uid()}", "quantity": 1, "unit": "kg"},
             ]
         }

@@ -163,7 +163,7 @@ async def test_get_document_after_create_lots(client: AsyncClient, admin_user: U
     lots_payload = {
         "items": [
             {
-                "lineIndex": 0,
+                "lineIndex": 0, "noExpiry": True,
                 "newProduct": {"name": "Prodotto REG", "unit": "kg"},
                 "lotNumber": "LOT-REG-001",
                 "quantity": 5,
