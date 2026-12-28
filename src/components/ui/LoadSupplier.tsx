@@ -18,15 +18,29 @@ export const NO_SUPPLIER_CHOICE: LoadSupplierChoice = { lotSupplierId: null, lot
 export const hasSupplierChoice = (c: LoadSupplierChoice) => c.lotSupplierId !== null || c.noSupplier;
 
 const MAX_SIMILAR = 3;
+/** Lunghezza massima accettata dal server. */
+const MAX_NAME = 200;
 /** Parole che da sole non distinguono un fornitore da un altro. */
-const GENERIC_WORD = /^(s\.?r\.?l\.?s?|s\.?p\.?a\.?|s\.?n\.?c\.?|s\.?a\.?s\.?|ditta|azienda|società|societa|soc\.?|coop\.?|fratelli|f\.?lli|alimentari|forniture)$/i;
+const GENERIC_WORD = new RegExp(
+  `^(${[
+    's\\.?r\\.?l\\.?s?\\.?', 's\\.?p\\.?a\\.?', 's\\.?n\\.?c\\.?', 's\\.?a\\.?s\\.?', 'soc\\.?', 'coop\\.?', 'agr\\.?', 'az\\.?', 'f\\.?lli',
+    'società', 'societa', 'cooperativa', 'ditta', 'azienda', 'impresa', 'gruppo', 'fratelli', 'eredi', 'agricol[ao]', 'alimentari?',
+    'forniture', 'ingrosso', 'distribuzione', 'commerciale', 'prodotti', 'caseificio', 'molino', 'mulino', 'salumificio',
+    'panificio', 'pastificio', 'macelleria', 'latteria', 'cantina', 'oleificio', 'frantoio', 'ortofrutta', 'ittica', 'pescheria',
+  ].join('|')})$`,
+  'i',
+);
 
 const normal = (s: string) => s.trim().replace(/\s+/g, ' ').toLocaleLowerCase('it-IT');
 
 /** Fornitori con lo stesso nome letto dall'OCR o, se non ce ne sono, con la sua prima parola significativa. */
 async function findSimilar(name: string): Promise<{ id: number; name: string }[]> {
   const byName = await listSuppliersFromBackend({ search: name, limit: 20 });
-  if (byName.length > 0) return byName.slice(0, MAX_SIMILAR);
+  if (byName.length > 0) {
+    // Quello con lo stesso identico nome per primo: il server ordina per id.
+    const same = byName.filter((s) => normal(s.name) === normal(name));
+    return [...same, ...byName.filter((s) => !same.includes(s))].slice(0, MAX_SIMILAR);
+  }
   const word = name.split(/\s+/).find((w) => w.length >= 4 && !GENERIC_WORD.test(w));
   if (!word || normal(word) === normal(name)) return [];
   return (await listSuppliersFromBackend({ search: word, limit: 20 })).slice(0, MAX_SIMILAR);
@@ -42,12 +56,15 @@ export function LoadSupplier({
   value,
   disabled,
   onChange,
+  onBusyChange,
 }: {
   ocrName: string;
   needsReview: boolean;
   value: LoadSupplierChoice;
   disabled: boolean;
   onChange: (choice: LoadSupplierChoice) => void;
+  /** Vero mentre si aggiunge un fornitore: la pagina non deve salvare. */
+  onBusyChange: (busy: boolean) => void;
 }) {
   const id = useId();
   const [similar, setSimilar] = useState<{ id: number; name: string }[]>([]);
@@ -78,11 +95,12 @@ export function LoadSupplier({
     onChange({ lotSupplierId: s.id, lotSupplierName: s.name, noSupplier: false });
   };
 
-  const newName = typed ?? name;
+  const newName = typed ?? name.slice(0, MAX_NAME);
   const handleAdd = async () => {
     const wanted = newName.trim().replace(/\s+/g, ' ');
     if (!wanted || busy) return;
     setBusy(true);
+    onBusyChange(true);
     setError(null);
     try {
       // Stesso nome già in elenco (maiuscole a parte): si usa quello, senza doppioni.
@@ -93,6 +111,7 @@ export function LoadSupplier({
       setError(apiErrorMessage(err, 'Impossibile aggiungere il fornitore. Riprova.'));
     } finally {
       setBusy(false);
+      onBusyChange(false);
     }
   };
 
@@ -163,7 +182,7 @@ export function LoadSupplier({
                     type="text"
                     value={newName}
                     onChange={(e) => setTyped(e.target.value)}
-                    maxLength={200}
+                    maxLength={MAX_NAME}
                     disabled={locked}
                     placeholder="Nome del fornitore"
                     className="w-full min-w-0 min-h-[44px] border border-gray-300 dark:border-brand-600 rounded-xl px-3 py-2 text-base md:text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"

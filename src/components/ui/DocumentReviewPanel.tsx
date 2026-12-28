@@ -23,7 +23,7 @@ import { deleteDocumentBackend } from '../../repositories/documentRepository';
 import { describeOcrError } from '../../util/ocrErrors';
 import { canonicalUnit, convertQuantity, isKnownUnit } from '../../util/units';
 import { ProductSearchSelect, PRODUCT_SEARCH_LIMIT } from './ProductSearchSelect';
-import { LoadSupplier, hasSupplierChoice, type LoadSupplierChoice } from './LoadSupplier';
+import { LoadSupplier, NO_SUPPLIER_CHOICE, hasSupplierChoice, type LoadSupplierChoice } from './LoadSupplier';
 
 const VALID_UNITS = ['kg', 'g', 'l', 'ml', 'pz'] as const;
 
@@ -75,6 +75,9 @@ function withIds(items: Record<string, unknown>[]): ReviewItem[] {
 }
 
 const formatQuantity = (n: number) => n.toLocaleString('it-IT', { maximumFractionDigits: 3 });
+
+/** Data nella forma del campo data; altrimenti vuota, com'è il campo: va indicata a mano. */
+const asDay = (value: unknown) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value ?? '')) ? String(value) : '');
 
 /** Il giorno di oggi sul dispositivo, AAAA-MM-GG come il campo data. */
 function today(): string {
@@ -142,6 +145,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   const [isCreatingLots, setIsCreatingLots] = useState(false);
   // Salvataggio e rilettura in corso: niente tocchi né modifiche, partirebbero dalla versione vecchia (D64).
   const [savingReview, setSavingReview] = useState(false);
+  // Fornitore in creazione: un salvataggio adesso, con la sua rilettura, cancellerebbe la scelta.
+  const [addingSupplier, setAddingSupplier] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [globalMessage, setGlobalMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -183,8 +188,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       lotNumber: String(item.lotCode ?? ''),
       quantity: typeof item.quantity === 'number' ? item.quantity : null,
       unit: String(item.unit ?? ''),
-      expiryDate: String(item.expiryDate ?? ''),
-      noExpiry: !item.expiryDate && item.noExpiry === true,
+      expiryDate: asDay(item.expiryDate),
+      noExpiry: !asDay(item.expiryDate) && item.noExpiry === true,
       needsReview: Boolean(item.needsReview),
     })),
     [reviewItems, links]
@@ -370,6 +375,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   const handleResolveConflictOverwrite = useCallback(async () => {
     if (!review || !conflictVersion) return;
     clearMessages();
+    setSavingReview(true); // come il salvataggio normale: la rilettura cancellerebbe le modifiche (D64)
     try {
       const header: ReviewHeader = review.header as ReviewHeader;
       const items: ReviewLineItem[] = (review.items as unknown as ReviewLineItem[]).map((item, idx) => ({
@@ -377,12 +383,12 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         id: item.id ?? `line-${idx}`,
       }));
       await saveReview(documentId, { header, items, version: conflictVersion.version });
+      loadServerReview(await getReview(documentId));
+      setConflictVersion(null);
       setGlobalMessage({
         text: 'Revisione salvata con successo (sovrascrittura).',
         type: 'success',
       });
-      loadServerReview(await getReview(documentId));
-      setConflictVersion(null);
     } catch (err: any) {
       const s = err?.response?.status;
       if (s === 409) {
@@ -398,6 +404,8 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         return;
       }
       setError(apiErrorMessage(err, 'Errore durante la sovrascrittura della review.'));
+    } finally {
+      setSavingReview(false);
     }
   }, [documentId, review, conflictVersion, clearMessages, saveReview, getReview]);
 
@@ -406,11 +414,14 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     if (!documentId) return;
     clearMessages();
     setError(null);
+    setSavingReview(true);
     try {
       loadServerReview(await getReview(documentId));
       setConflictVersion(null);
     } catch (err: any) {
       setError(apiErrorMessage(err, 'Errore durante il caricamento della versione del server.'));
+    } finally {
+      setSavingReview(false);
     }
   }, [documentId, clearMessages, getReview]);
 
@@ -906,9 +917,12 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             onChange={(field: any, value: any) => {
               clearMessages();
               setDirty(true);
+              // Fornitore del documento corretto dopo la scelta: va scelto di nuovo, altrimenti la
+              // revisione direbbe un nome e i lotti ne porterebbero un altro (D66).
+              const again = field === 'supplierName' && value !== header.supplierName ? NO_SUPPLIER_CHOICE : {};
               setReview((prev: any) => ({
                 ...prev,
-                header: { ...prev.header, [field]: value },
+                header: { ...prev.header, [field]: value, ...again },
               }));
             }}
           />
@@ -936,6 +950,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             value={supplier}
             disabled={isCreatingLots || !review}
             onChange={updateSupplier}
+            onBusyChange={setAddingSupplier}
           />
           {matching && (
             <div className="flex items-center gap-2 mb-4" role="status">
@@ -953,7 +968,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
           <Button
             onClick={handleSaveReview}
             variant="secondary"
-            disabled={isCreatingLots || !review}
+            disabled={isCreatingLots || addingSupplier || !review}
             className="w-full sm:w-auto"
           >
             {savingReview ? 'Salvataggio…' : 'Salva revisione'}

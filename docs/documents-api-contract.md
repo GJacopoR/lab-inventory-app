@@ -317,7 +317,8 @@ lettura, 401 se non autenticato.
       },
       "lotNumber": "LOT-20240115-002",
       "quantity": 5,
-      "unit": "kg"
+      "unit": "kg",
+      "noExpiry": true
     }
   ]
 }

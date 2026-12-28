@@ -127,6 +127,77 @@ describe('Fornitore della merce', () => {
   });
 });
 
+describe('Fornitore: modifiche contemporanee e nomi difficili', () => {
+  const pick = async (name: string) => fireEvent.click(await block().findByRole('button', { name: `Usa fornitore esistente: ${name}` }));
+
+  it('nome del documento corretto dopo la scelta: il fornitore va scelto di nuovo', async () => {
+    await openReview('Molino Rossi', { expiryDate: '2099-01-31' });
+    await pick('Molino Rossi');
+    expect(confirm()).toBeEnabled();
+    fireEvent.change(document.querySelector('input[name="supplierName"]')!, { target: { value: 'Eurofish Napoli' } });
+    expect(screen.queryByTestId('review-supplier-selected')).toBeNull();
+    expect(confirm()).toBeDisabled();
+    await pick('Eurofish Napoli');
+    // Un'altra correzione dell'intestazione non tocca la scelta.
+    fireEvent.change(document.querySelector('input[name="documentNumber"]')!, { target: { value: 'DDT-2' } });
+    expect(screen.getByTestId('review-supplier-selected')).toHaveTextContent('Eurofish Napoli');
+  });
+
+  it('conflitto e sovrascrittura: pagina ferma fino alla rilettura, la scelta resta', async () => {
+    await openReview('Molino Rossi', { expiryDate: '2099-01-31' });
+    await pick('Molino Rossi');
+    vi.mocked(saveReview).mockRejectedValueOnce({ response: { status: 409, data: { detail: 'obsoleta' } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Salva revisione' }));
+    const overwrite = await screen.findByRole('button', { name: 'Sovrascrivi con le mie modifiche' });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const read = vi.mocked(getReview).getMockImplementation()!;
+    vi.mocked(getReview).mockImplementationOnce(async (id) => { await gate; return read(id); });
+    fireEvent.click(overwrite);
+    await waitFor(() => expect(getReview).toHaveBeenCalled());
+    expect(noExpiry()).toBeDisabled();
+    expect(block().getByRole('button', { name: 'Cambia fornitore' })).toBeDisabled();
+    expect(screen.queryByText(/sovrascrittura/)).toBeNull();
+    release();
+    await screen.findByText('Revisione salvata con successo (sovrascrittura).');
+    expect(screen.getByTestId('review-supplier-selected')).toHaveTextContent('Molino Rossi');
+    expect(noExpiry()).toBeEnabled();
+  });
+
+  it('mentre un fornitore si aggiunge la revisione non si salva; un doppio tocco ne crea uno', async () => {
+    let done!: (s: unknown) => void;
+    vi.mocked(createSupplierBackend).mockImplementation(() => new Promise((resolve) => { done = resolve as never; }));
+    await openReview('Caseificio Verdi', { expiryDate: '2099-01-31' });
+    const add = block().getByRole('button', { name: 'Aggiungi fornitore' });
+    fireEvent.click(add);
+    fireEvent.click(add);
+    await waitFor(() => expect(createSupplierBackend).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: 'Salva revisione' })).toBeDisabled();
+    done({ id: 9, name: 'Caseificio Verdi' });
+    expect(await screen.findByTestId('review-supplier-selected')).toHaveTextContent('Caseificio Verdi');
+    expect(screen.getByRole('button', { name: 'Salva revisione' })).toBeEnabled();
+    expect(createSupplierBackend).toHaveBeenCalledTimes(1);
+  });
+
+  it('proposte: prima il nome identico; le parole di mestiere non bastano a somigliarsi', async () => {
+    const names = (texts: string[]) => list.mockImplementation(async (f?: any) => texts
+      .map((name, i) => ({ id: i + 1, name })).filter((s) => s.name.toLowerCase().includes(f.search.toLowerCase())) as never);
+    names(['Molino Rossi', 'Caseificio Rossi', 'Rossi Carni', 'Rossi']);
+    await openReview('Rossi');
+    const proposals = async () => (await block().findAllByRole('button', { name: /^Usa fornitore/ })).map((b) => b.textContent);
+    expect(await proposals()).toEqual(['Rossi', 'Molino Rossi', 'Caseificio Rossi'].map((n) => `Usa fornitore esistente: ${n}`));
+    cleanup();
+    names(['Azienda Agricola Bianchi', 'Azienda Agricola Neri', 'Azienda Agricola Verdi']);
+    await openReview('Azienda Agricola Verdi di Mario Verdi');
+    expect(await proposals()).toEqual(['Usa fornitore esistente: Azienda Agricola Verdi']);
+  });
+
+  it('nome lunghissimo letto dall\'OCR: proposto entro il limite del server', async () => {
+    await openReview('x'.repeat(260));
+    expect((block().getByLabelText('oppure aggiungi un fornitore nuovo') as HTMLInputElement).value).toHaveLength(200);
+  });
+});
+
 describe('Scadenza obbligatoria o "Senza scadenza"', () => {
   const withoutSupplier = () => fireEvent.click(block().getByLabelText('Il documento non indica il fornitore: carica senza'));
 
@@ -155,6 +226,16 @@ describe('Scadenza obbligatoria o "Senza scadenza"', () => {
     fireEvent.click(confirm());
     await waitFor(() => expect(createLots).toHaveBeenCalledTimes(1));
     expect(sent().items[0]).toMatchObject({ expiryDate: '2098-05-01', noExpiry: undefined });
+  });
+
+  it('data letta in una forma che il campo non mostra: conta come mancante', async () => {
+    await openReview(null, { expiryDate: '31/12/2099' });
+    withoutSupplier();
+    expect(expiry()).toHaveValue('');
+    expect(confirm()).toBeDisabled();
+    expect(screen.getByTestId('review-incomplete')).toHaveTextContent('Righe da completare: 1.');
+    fireEvent.click(noExpiry());
+    expect(confirm()).toBeEnabled();
   });
 
   it('data già passata: avviso, non blocco', async () => {
