@@ -336,10 +336,10 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
       const newName = row.locator('input[placeholder="Nome nuovo prodotto"]');
       if (await newName.isVisible()) {
         await newName.fill(expected.name);
-        await row.locator('input[placeholder="Unità (es. kg)"]').fill('kg');
+        await row.getByLabel('Unità del prodotto nuovo').selectOption('kg');
       }
       await row.locator('input[placeholder="Quantità"]').fill(String(expected.quantity));
-      await row.locator('select').selectOption('kg');
+      await row.getByLabel('Unità', { exact: true }).selectOption('kg');
       const lot = `E2E-${runId}-${i + 1}`;
       lotNumbers.push(lot);
       await row.locator('input[placeholder="Lotto"]').fill(lot);
@@ -487,17 +487,17 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
 
     // Secondo blocco: riga 1 prodotto nuovo in kg, riga 2 prodotto esistente in kg con 500 g.
     await rows.nth(0).locator('input[placeholder="Nome nuovo prodotto"]').fill(`E2E Olio ${runId}`);
-    await rows.nth(0).locator('input[placeholder="Unità (es. kg)"]').fill('kg');
-    await rows.nth(0).locator('select').selectOption('kg');
+    await rows.nth(0).getByLabel('Unità del prodotto nuovo').selectOption('kg');
+    await rows.nth(0).getByLabel('Unità', { exact: true }).selectOption('kg');
     await rows.nth(1).getByLabel('Cerca prodotto esistente, riga 2').fill(existing.name);
     await page.getByRole('button', { name: new RegExp(existing.name) }).first().click();
     await rows.nth(1).locator('input[placeholder="Quantità"]').fill('500');
     await rows.nth(1).locator('input[placeholder="Lotto"]').fill(`E2E-FIX-${runId}-2`);
-    await rows.nth(1).locator('select').selectOption('pz');
+    await rows.nth(1).getByLabel('Unità', { exact: true }).selectOption('pz');
     await expect(rows.nth(1).getByTestId('review-unit-error')).toContainText('non si può convertire');
     const createLotsButton = page.getByRole('button', { name: 'Conferma e crea lotti' });
     await expect(createLotsButton).toBeDisabled();
-    await rows.nth(1).locator('select').selectOption('g');
+    await rows.nth(1).getByLabel('Unità', { exact: true }).selectOption('g');
     await expect(rows.nth(1).getByTestId('review-stock-hint')).toHaveText('500 g = 0,5 kg in magazzino');
 
     // Senza "Salva revisione": la conferma salva da sé le modifiche, poi crea i lotti.
@@ -513,5 +513,54 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
     expect(review.items.map((i: any) => [i.quantity, i.unit, i.lotCode])).toEqual([
       [7.5, 'kg', `E2E-FIX-${runId}-1`], [500, 'g', `E2E-FIX-${runId}-2`],
     ]);
+  });
+
+  test('E2E-OCR-04. telefono a 375 px: la ricerca del prodotto è larga e si sceglie con il dito (D51)', async ({ page }) => {
+    const runId = Date.now();
+    const existing = await (await apiFetch('/api/v1/products', {
+      method: 'POST', token, body: { name: `E2E Olio extravergine di oliva ${runId}`, default_unit: 'kg' },
+    })).json();
+    await login(page);
+    await gotoDocuments(page);
+    await page.setViewportSize({ width: 375, height: 812 });
+    tempFile = makeOcrImage();
+    documentId = await uploadAndGetDocumentId(page, tempFile);
+    await runOcr(page);
+    const { matching, rows, count } = await expectReviewWithItems(page);
+    expect(count).toBe(OCR_FIXTURE_PRODUCTS.length);
+
+    // Un campo per riga dello schermo, largo e alto abbastanza per il dito (era 26 px).
+    const row = rows.nth(0);
+    await expect(row.getByRole('heading', { name: 'Riga 1' })).toBeVisible();
+    const search = row.getByLabel('Cerca prodotto esistente, riga 1');
+    for (const field of [
+      search,
+      row.getByLabel('Nome del prodotto nuovo'),
+      row.getByLabel('Unità del prodotto nuovo'),
+      row.getByLabel('Quantità'),
+      row.getByLabel('Unità', { exact: true }),
+      row.getByLabel('Lotto'),
+      row.getByLabel('Scadenza'),
+    ]) {
+      await field.scrollIntoViewIfNeeded();
+      const box = (await field.boundingBox())!;
+      expect(box.width).toBeGreaterThan(200);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x + box.width).toBeLessThanOrEqual(375);
+    }
+
+    await search.fill(existing.name);
+    const option = row.getByRole('listbox').getByRole('button', { name: existing.name });
+    await expect(option).toBeVisible({ timeout: 10_000 });
+    const optionBox = (await option.boundingBox())!;
+    expect(optionBox.height).toBeGreaterThanOrEqual(44);
+    // Tocco vicino al bordo del bersaglio, non al centro: deve bastare.
+    await option.click({ position: { x: optionBox.width - 12, y: optionBox.height - 6 } });
+    await expect(row.getByTestId('review-product-0')).toContainText(existing.name);
+    await expect(row.getByLabel('Nome del prodotto nuovo')).toHaveCount(0);
+
+    // Nessuno scorrimento orizzontale, neanche con il nome lungo appena scelto.
+    const overflow = await matching.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
   });
 });

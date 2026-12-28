@@ -26,6 +26,14 @@ import { ProductSearchSelect, PRODUCT_SEARCH_LIMIT } from './ProductSearchSelect
 
 const VALID_UNITS = ['kg', 'g', 'l', 'ml', 'pz'] as const;
 
+// Campi delle schede di abbinamento (D51): alti 44 px per il dito e, sul telefono, con testo da
+// 16 px, altrimenti iOS ingrandisce la pagina quando si tocca un campo.
+const FIELD_CLASS =
+  'w-full min-w-0 min-h-[44px] border border-gray-300 dark:border-brand-600 rounded-xl px-3 py-2 text-base md:text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50';
+const LABEL_CLASS = 'block font-medium mb-1 text-sm text-gray-700 dark:text-gray-300';
+// La ricerca è un componente comune: qui si alzano il campo, i risultati e i pulsanti del blocco.
+const SEARCH_TOUCH_CLASS = '[&_input]:min-h-[44px] [&_button]:min-h-[44px]';
+
 /** Prodotto scelto (o da creare) per una riga: l'unico dato che non sta nella revisione. */
 interface ProductLink {
   productId: number | null;
@@ -540,190 +548,192 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
   }, [documentId, matchedItems, validateAllItems, clearMessages, refreshMatches, dirty, review, handleSaveReview, setLineErrors]);
 
   // ---------- Render item row ----------
+  // Una scheda per riga (D51): prima la ricerca del prodotto a tutta larghezza, poi il prodotto
+  // nuovo, poi i dati del lotto. Una colonna sul telefono, due da md dove i campi restano leggibili.
   const renderItemRow = (item: MatchedItem) => {
     const match = matchProduct(item.productName);
     const hint = stockHint(item);
     const unitError = item.error ? null : unitProblem(item);
+    const lineNumber = item.lineIndex + 1;
+    const fieldId = `review-line-${item.lineIndex}`;
+    // Senza una scelta il prodotto nuovo prende l'unità della riga: il campo mostra quella.
+    const newUnit = item.newProductUnit ?? (VALID_UNITS.find((u) => u === item.unit) ?? '');
     return (
-      <div key={item.id} data-testid="review-line" className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 mb-3">
-        <div className="flex items-start justify-between gap-2 mb-2">
-          <div className="flex-1 min-w-0">
-            <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300 flex items-center gap-1">
-              Prodotto
-              {item.needsReview && <span className="text-red-500" aria-hidden="true">*</span>}
-            </label>
-            <div className="flex items-center gap-2">
-              {item.productId ? (
-                <span className="bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 rounded px-2 py-1 text-xs text-emerald-700 dark:text-emerald-300" data-testid={`review-product-${item.lineIndex}`}>
-                  {productNames[item.productId] ?? match?.name ?? item.productName}
-                  <button
-                    type="button"
-                    onClick={() => updateLink(item.id, { productId: null, productUnit: null })}
-                    disabled={isCreatingLots}
-                    className="ml-2 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
-                  >
-                    Modifica
-                  </button>
-                </span>
-              ) : (
-                <>
-                  {!item.newProductName && (
-                    <div className="w-full mb-2">
-                      <ProductSearchSelect
-                        label={`Cerca prodotto esistente, riga ${item.lineIndex + 1}`}
-                        placeholder="Cerca prodotto esistente…"
-                        testId={`review-search-${item.lineIndex}`}
-                        value={null}
-                        disabled={isCreatingLots}
-                        onChange={(p) =>
-                          p && handleSelectProduct(item.id, { productId: p.id, name: p.name, unit: p.defaultUnit })
-                        }
-                      />
-                    </div>
-                  )}
-                  <input
-                    type="text"
-                    value={item.newProductName ?? ''}
-                    onChange={(e) =>
-                      updateLink(item.id, { newProductName: e.target.value || null })
-                    }
-                    disabled={isCreatingLots}
-                    className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
-                    placeholder="Nome nuovo prodotto"
-                  />
-                  <input
-                    type="text"
-                    value={item.newProductUnit ?? ''}
-                    onChange={(e) =>
-                      updateLink(item.id, { newProductUnit: e.target.value || null })
-                    }
-                    disabled={isCreatingLots}
-                    className="mt-2 w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
-                    placeholder="Unità (es. kg)"
-                  />
-                  <Button
-                    onClick={() =>
-                      updateLink(item.id, {
-                        productId: null,
-                        productUnit: null,
-                        newProductName: item.newProductName ?? '',
-                        newProductUnit: item.newProductUnit ?? item.unit,
-                      })
-                    }
-                    variant="secondary"
-                    disabled={
-                      isCreatingLots ||
-                      !item.newProductName ||
-                      !item.newProductUnit
-                    }
-                    className="mt-2 text-sm"
-                  >
-                    Crea nuovo prodotto
-                  </Button>
-                </>
-              )}
-              {!item.productId && !item.newProductName && match && (
+      <div
+        key={item.id}
+        data-testid="review-line"
+        role="group"
+        aria-labelledby={`${fieldId}-title`}
+        className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-3 md:p-4 mb-3 space-y-4"
+      >
+        <div>
+          <div className="flex items-center gap-2">
+            <h3 id={`${fieldId}-title`} className="font-semibold text-gray-900 dark:text-white">Riga {lineNumber}</h3>
+            <NeedsReviewBadge needsReview={item.needsReview} size="sm" />
+          </div>
+          <p className="text-sm text-gray-600 dark:text-gray-300 break-words">
+            {item.productName ? <>Nel documento: <strong>{item.productName}</strong></> : 'Nessuna descrizione nel documento.'}
+          </p>
+        </div>
+
+        <div role="group" aria-labelledby={`${fieldId}-product`} className={SEARCH_TOUCH_CLASS}>
+          <p id={`${fieldId}-product`} className={LABEL_CLASS}>Prodotto in magazzino</p>
+          {item.productId ? (
+            <div
+              data-testid={`review-product-${item.lineIndex}`}
+              className="flex items-center justify-between gap-2 pl-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/30 text-sm text-emerald-700 dark:text-emerald-300"
+            >
+              <span className="min-w-0 break-words font-medium">{productNames[item.productId] ?? match?.name ?? item.productName}</span>
+              <button
+                type="button"
+                onClick={() => updateLink(item.id, { productId: null, productUnit: null })}
+                disabled={isCreatingLots}
+                className="shrink-0 px-3 text-gray-600 dark:text-gray-300 underline disabled:opacity-50"
+              >
+                Modifica
+              </button>
+            </div>
+          ) : (
+            <>
+              <ProductSearchSelect
+                label={`Cerca prodotto esistente, riga ${lineNumber}`}
+                placeholder="Cerca prodotto esistente…"
+                testId={`review-search-${item.lineIndex}`}
+                value={null}
+                disabled={isCreatingLots}
+                onChange={(p) =>
+                  p && handleSelectProduct(item.id, { productId: p.id, name: p.name, unit: p.defaultUnit })
+                }
+              />
+              {match && match.productId !== null && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const m = matchProduct(item.productName);
-                    if (m && m.productId !== null) {
-                      handleSelectProduct(item.id, {
-                        productId: m.productId,
-                        name: m.name,
-                        unit: m.unit,
-                      });
-                    }
-                  }}
-                  className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                  onClick={() => handleSelectProduct(item.id, { productId: match.productId as number, name: match.name, unit: match.unit })}
+                  className="mt-2 w-full px-3 py-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/30 text-left text-sm text-blue-700 dark:text-blue-300 break-words disabled:opacity-50"
                   disabled={isCreatingLots}
                 >
-                  Usa prodotto esistente: {match?.name}
+                  Usa prodotto esistente: {match.name}
                 </button>
               )}
-              {item.error && (
-                <p className="mt-1 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-xl p-2" role="alert">
-                  ⚠ {item.error}
-                </p>
-              )}
+            </>
+          )}
+        </div>
+
+        {!item.productId && (
+          <div className="border-t border-gray-200 dark:border-brand-700 pt-3">
+            <p className="font-medium text-sm text-gray-700 dark:text-gray-300">oppure crea un prodotto nuovo</p>
+            <p className="mb-2 text-xs text-gray-600 dark:text-gray-400">
+              Solo se non lo trovi qui sopra: un prodotto nuovo ha gli allergeni ancora da confermare.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor={`${fieldId}-new-name`} className={LABEL_CLASS}>Nome del prodotto nuovo</label>
+                <input
+                  id={`${fieldId}-new-name`}
+                  type="text"
+                  value={item.newProductName ?? ''}
+                  onChange={(e) => updateLink(item.id, { newProductName: e.target.value || null })}
+                  disabled={isCreatingLots}
+                  className={FIELD_CLASS}
+                  placeholder="Nome nuovo prodotto"
+                />
+              </div>
+              <div>
+                <label htmlFor={`${fieldId}-new-unit`} className={LABEL_CLASS}>Unità del prodotto nuovo</label>
+                <select
+                  id={`${fieldId}-new-unit`}
+                  value={newUnit}
+                  onChange={(e) => updateLink(item.id, { newProductUnit: e.target.value || null })}
+                  disabled={isCreatingLots}
+                  className={FIELD_CLASS}
+                >
+                  {!newUnit && <option value="">Unità</option>}
+                  {VALID_UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">
-                Quantità
-              </label>
-              <input
-                type="number"
-                value={item.quantity ?? ''}
-                onChange={(e) => updateLine(item.id, 'quantity', e.target.value ? Number(e.target.value) : null)}
-                min="0"
-                step="0.001"
-                disabled={isCreatingLots}
-                className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
-                placeholder="Quantità"
-              />
-            </div>
-            <div>
-              <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">
-                Unità
-              </label>
-              <select
-                value={item.unit}
-                onChange={(e) => updateLine(item.id, 'unit', e.target.value || null)}
-                disabled={isCreatingLots}
-                className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
-              >
-                <option value="">Unità</option>
-                {VALID_UNITS.map((u) => (
-                  <option key={u} value={u}>
-                    {u}
-                  </option>
-                ))}
-              </select>
-            </div>
+        )}
+
+        <div className="border-t border-gray-200 dark:border-brand-700 pt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor={`${fieldId}-quantity`} className={LABEL_CLASS}>Quantità</label>
+            <input
+              id={`${fieldId}-quantity`}
+              type="number"
+              value={item.quantity ?? ''}
+              onChange={(e) => updateLine(item.id, 'quantity', e.target.value ? Number(e.target.value) : null)}
+              min="0"
+              step="0.001"
+              disabled={isCreatingLots}
+              className={FIELD_CLASS}
+              placeholder="Quantità"
+            />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">
-                Lotto
-              </label>
-              <input
-                type="text"
-                value={item.lotNumber}
-                onChange={(e) => updateLine(item.id, 'lotCode', e.target.value || null)}
-                disabled={isCreatingLots}
-                className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
-                placeholder="Lotto"
-              />
-            </div>
-            <div>
-              <label className="block font-medium mb-1 text-xs text-gray-700 dark:text-gray-300">
-                Scadenza
-              </label>
-              <input
-                type="date"
-                value={item.expiryDate}
-                onChange={(e) => updateLine(item.id, 'expiryDate', e.target.value || null)}
-                disabled={isCreatingLots}
-                className="w-full border rounded-xl p-2 text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
-                placeholder="Scadenza"
-              />
-            </div>
+          <div>
+            <label htmlFor={`${fieldId}-unit`} className={LABEL_CLASS}>Unità</label>
+            <select
+              id={`${fieldId}-unit`}
+              value={item.unit}
+              onChange={(e) => updateLine(item.id, 'unit', e.target.value || null)}
+              disabled={isCreatingLots}
+              className={FIELD_CLASS}
+            >
+              <option value="">Unità</option>
+              {VALID_UNITS.map((u) => (
+                <option key={u} value={u}>
+                  {u}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor={`${fieldId}-lot`} className={LABEL_CLASS}>Lotto</label>
+            <input
+              id={`${fieldId}-lot`}
+              type="text"
+              value={item.lotNumber}
+              onChange={(e) => updateLine(item.id, 'lotCode', e.target.value || null)}
+              disabled={isCreatingLots}
+              className={FIELD_CLASS}
+              placeholder="Lotto"
+            />
+          </div>
+          <div>
+            <label htmlFor={`${fieldId}-expiry`} className={LABEL_CLASS}>Scadenza</label>
+            <input
+              id={`${fieldId}-expiry`}
+              type="date"
+              value={item.expiryDate}
+              onChange={(e) => updateLine(item.id, 'expiryDate', e.target.value || null)}
+              disabled={isCreatingLots}
+              className={FIELD_CLASS}
+              placeholder="Scadenza"
+            />
           </div>
         </div>
+
+        {item.error && (
+          <p className="text-sm text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-xl p-2 break-words" role="alert">
+            ⚠ {item.error}
+          </p>
+        )}
         <div className="flex items-center justify-between gap-2">
           {unitError ? (
-            <p role="alert" data-testid="review-unit-error" className="text-xs text-red-600 dark:text-red-400">{unitError}</p>
+            <p role="alert" data-testid="review-unit-error" className="min-w-0 text-sm text-red-600 dark:text-red-400">{unitError}</p>
           ) : (
-            <span className="text-xs text-gray-600 dark:text-gray-300" data-testid="review-stock-hint">{hint}</span>
+            <span className="min-w-0 text-sm text-gray-600 dark:text-gray-300" data-testid="review-stock-hint">{hint}</span>
           )}
           <button
             type="button"
             onClick={() => removeLine(item.id)}
             disabled={isCreatingLots}
-            aria-label={`Togli dal carico la riga ${item.lineIndex + 1}`}
-            className="shrink-0 text-sm px-2 py-1 text-red-700 dark:text-red-300 hover:underline disabled:opacity-50"
+            aria-label={`Togli dal carico la riga ${lineNumber}`}
+            className="shrink-0 min-h-[44px] text-sm px-2 text-red-700 dark:text-red-300 hover:underline disabled:opacity-50"
           >
             Togli riga
           </button>
@@ -857,7 +867,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             disabled={isCreatingLots}
           />
         </div>
-        <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-6 mt-6">
+        <div className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 md:p-6 mt-6">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
             Abbinamento prodotti
           </h2>
@@ -872,7 +882,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
           )}
           {matchedItems.map((item) => renderItemRow(item))}
           {matchedItems.length === 0 && <div className="p-4">Nessuna riga: aggiungi i prodotti a mano.</div>}
-          <Button type="button" variant="secondary" onClick={addLine} disabled={isCreatingLots || !review} className="w-full sm:w-auto mb-4">
+          <Button type="button" variant="secondary" onClick={addLine} disabled={isCreatingLots || !review} className="h-11 w-full sm:w-auto mb-4">
             + Aggiungi riga prodotto
           </Button>
         </div>

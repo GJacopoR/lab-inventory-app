@@ -283,7 +283,7 @@ class TestCreateLotsUniqueness:
         }
         r = await client.post(f"/api/v1/documents/{doc_id}/create-lots", json=payload)
         assert r.status_code == 409, r.text
-        assert "Riga 2" in r.json()["detail"] and existing_number in r.json()["detail"]
+        assert "Riga 3:" in r.json()["detail"] and existing_number in r.json()["detail"]
 
         # La sessione del client è quella dell'errore: verifica da una sessione nuova.
         from app.database import AsyncSessionLocal
@@ -307,7 +307,7 @@ class TestCreateLotsUniqueness:
         }
         r = await client.post(f"/api/v1/documents/{doc_id}/create-lots", json=payload)
         assert r.status_code == 409, r.text
-        assert "Riga 1" in r.json()["detail"] and sku in r.json()["detail"]
+        assert "Riga 2:" in r.json()["detail"] and sku in r.json()["detail"]
 
         from app.database import AsyncSessionLocal
         async with AsyncSessionLocal() as s:
@@ -355,7 +355,7 @@ class TestConcurrentCreateLots:
         )
         assert sorted(r.status_code for r in results) == [201, 409], [r.text for r in results]
         loser = next(r for r in results if r.status_code == 409)
-        assert "Riga 0" in loser.json()["detail"]
+        assert "Riga 1:" in loser.json()["detail"]
 
         from app.database import AsyncSessionLocal
         async with AsyncSessionLocal() as s:

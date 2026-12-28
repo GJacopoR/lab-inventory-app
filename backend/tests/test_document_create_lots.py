@@ -649,6 +649,8 @@ class TestCreateLotsErrors:
             },
         )
         assert response.status_code == 409, response.text
+        # Righe contate da 1, come le schede della revisione (D51): lineIndex 3 è la "Riga 4".
+        assert response.json()["detail"] == "Riga 4: lotto già esistente 'LOT-DUP-EXIST'"
 
         # Nessun nuovo lotto creato.
         from app.database import AsyncSessionLocal
