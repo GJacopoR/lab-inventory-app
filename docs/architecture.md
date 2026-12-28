@@ -26,7 +26,7 @@ src/
 │   ├── db.ts             # Dexie schema and singleton
 │   ├── backupRepository.ts # Export/restore functions
 │   ├── documentRepository.ts
-│   ├── inventoryRepository.ts        # Local Dexie inventory, read-only for Recipes until PR-12 (dev seed only writes it)
+│   ├── inventoryRepository.ts        # Legacy local inventory (Dexie): read only by the import of old recipes; dev seed only writes it
 │   ├── inventoryBackendRepository.ts # Inventory page: GET /inventory, GET /inventory/{product_id} (read-only, no cache)
 │   ├── productRepository.ts      # Product: backend-first (PostgreSQL source, IndexedDB cache)
 │   ├── recipeRepository.ts
@@ -211,7 +211,7 @@ Client UI  →  Repository (productRepository/supplierRepository)
 - **No silent deletion**: deletes always go through the API; the local cache entry is removed only after the API returns success.
 - **No offline queue**: write operations fail fast if the backend is unreachable; no client-side write buffering.
 - **RBAC enforcement**: all mutating endpoints require the corresponding capability (`canCreate`, `canEdit`, `canDelete`) via FastAPI dependencies; reads require `canRead`.
-- **Existing flows untouched**: lots, movements, documents, recipes and legacy Dexie tables continue to use IndexedDB only — no changes to their repositories or UI flows.
+- Lots, movements, documents, inventory, recipes and labels moved to PostgreSQL later (sections below, "Label/Recipe/Flow"); the legacy Dexie tables are read only by the Migration page and the local export.
 
 ### API surface
 
@@ -244,7 +244,6 @@ Client UI  →  Repository (lotRepository)
 - **No silent deletion**: deletes always go through the API; the local cache entry is removed only after the API returns success.
 - **No offline queue**: write operations fail fast if the backend is unreachable; no client-side write buffering.
 - **RBAC enforcement**: all mutating endpoints require the corresponding capability (`canCreate`, `canEdit`, `canDelete`) via FastAPI dependencies; reads require `canRead`.
-- **Existing flows untouched**: movements, recipes and legacy Dexie tables continue to use IndexedDB only — no changes to their repositories or UI flows.
 - **Legacy lots untouched**: legacy `lots` in IndexedDB are never modified by `lotRepository` (its cache is `cache_lots`).
 
 ### API surface
@@ -281,7 +280,7 @@ Rules:
 - `lot_count` and `earliest_expiry` count only lots with positive stock; products whose stock is zero are not listed.
 - `Lot.quantity` is **not** stock: a lot created via `POST /lots` without movements does not appear (column still disconnected, audit D08 → PR-9).
 - The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>`. The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
-- Recipes and Labels still use the local Dexie inventory (`listAggregatedItems`) until PR-12 (14F); only the development seed writes those tables.
+- Recipes and Labels read products and stock from the backend since PR-12b; the local inventory tables are legacy data, written only by the development seed.
 
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 

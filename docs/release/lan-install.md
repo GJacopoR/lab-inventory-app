@@ -501,6 +501,11 @@ git tag -a v1.0.0 -m "Rilascio v1.0.0: <sintesi>"
 git push origin v1.0.0
 ```
 
+**Durante il pilota** i tag si creano su `dev` e hanno la forma `v0.1.0-pilot.N`, dopo la CI verde e
+`npm run e2e:verify` sul commit da rilasciare: `main` è fermo a prima del backend e si riallinea con la
+prima versione stabile. Il comando è lo stesso, con il commit di `dev`:
+`git tag -a v0.1.0-pilot.N <commit> -m "…"`.
+
 Nelle note del rilascio (descrizione del tag o della release su GitHub) vanno indicate le
 migrazioni Alembic incluse, le nuove chiavi di `lan.conf` (l'update non le aggiunge da solo) e
 un eventuale cambio dell'immagine OCR (`LAN_OCR_IMAGE`, aggiornata a mano con `up -d ocr`).
