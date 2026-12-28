@@ -87,6 +87,60 @@ jobs:
       - name: Pytest
         run: python -m pytest -q
 
+  # Playwright sullo stack completo (audit D63): PostgreSQL, backend, frontend e un finto OCR a
+  # risposta fissa (l'immagine OCR vera non è pubblicata). Tutti i progetti di
+  # playwright.e2e.config.ts: desktop, iPhone (WebKit) e Android.
+  e2e:
+    name: e2e (Playwright desktop, iPhone, Android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          # Credenziali fittizie di un container effimero della CI, non usate altrove.
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: inventory_e2e
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d inventory_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Browser di Playwright (versione del lockfile)
+        run: npx playwright install --with-deps chromium webkit
+      # Python 3.12 come l'immagine del backend: quello del runner è più recente del lockfile.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Pillow e font per le immagini degli spec, ambiente Python del backend
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          python3 -m pip install --no-cache-dir Pillow==11.3.0
+          python3 -m venv backend/.venv-e2e
+          backend/.venv-e2e/bin/pip install --no-cache-dir -r backend/requirements.txt -c backend/requirements.lock
+      - name: Playwright
+        run: bash scripts/ci-e2e.sh
+      - name: Rapporto e output dello stack (solo dati sintetici)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e
+          path: |
+            playwright-report/e2e
+            test-results/e2e
+            ${{ runner.temp }}/e2e-output
+          retention-days: 7
+
   migrations:
     name: migrations (upgrade, downgrade base, upgrade, alembic check)
     runs-on: ubuntu-latest
