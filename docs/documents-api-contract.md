@@ -152,7 +152,7 @@ Richiede capability `canCreate`.
 }
 ```
 
-- `header`: oggetto con campi noti opzionali e tipi controllati. Campi extra ammessi (es. `originalValues`, `isModified` gestiti dal frontend).
+- `header`: oggetto con campi noti opzionali e tipi controllati. Campi extra ammessi (es. `originalValues`, `isModified`, e la scelta del fornitore del carico `lotSupplierId`, `lotSupplierName`, `noSupplier`, gestiti dal frontend).
 - `items`: lista (max 500) di oggetti. Campi noti: `productName`, `quantity`, `unit`, `lotCode`, `expiryDate`, `notes`, `confidence`, `needsReview`, `lotCodeNeedsReview`, `lotCodeSource`, `suggestedLotCode`, `suggestedLotCodeSource`. Tipi controllati; campi extra ammessi.
 - `version`: versione `review_version` letta dal client (ottimismo lock).
 
@@ -336,7 +336,8 @@ lettura, 401 se non autenticato.
   Es. `500` `g` su un prodotto in `kg` → lotto e movimento `0.5`; la nota del movimento conserva la
   quantità del documento. Si convertono solo kg/g e l/ml. `createdLots[].unit` è l'unità del prodotto.
 - `newProduct.unit`: una delle stesse unità, anche scritta per esteso (`Litri` → `l`).
-- `expiryDate`: opzionale, formato ISO (YYYY-MM-DD).
+- `expiryDate`: formato ISO (YYYY-MM-DD), salvata come mezzanotte UTC. Obbligatoria, salvo `noExpiry`.
+- `noExpiry`: `true` = "senza scadenza" per scelta (D66), alternativa a `expiryDate`; salvata in `lots.no_expiry`.
 
 ### Validazione di business
 | Regola | Errore |
@@ -346,6 +347,8 @@ lettura, 401 se non autenticato.
 | Unità della riga non convertibile in quella del prodotto (es. `pz` su un prodotto in `kg`), o più di 3 decimali dopo la conversione | 422 `{"code": "unit_mismatch", "lineIndex", "message"}` |
 | `newProduct.unit` sconosciuta | 422 `{"code": "invalid_unit", "lineIndex", "message"}` |
 | `expiryDate` non parsabile | 422 con `lineIndex` |
+| Né `expiryDate` né `noExpiry` | 422 `expiry_missing` con `lineIndex`: nessun lotto creato |
+| `expiryDate` e `noExpiry` insieme | 422 `expiry_conflict` con `lineIndex` |
 | `quantity` non finita, con più di 3 decimali o ≥ 10^11 | 422 (errore di validazione Pydantic) |
 | `lotNumber` già esistente per quel prodotto | 409 "Riga N: lotto già esistente '...'" (N conta da 1, come le schede della revisione) |
 | `newProduct.sku` già usato da un altro prodotto | 409 con `lineIndex` ("Riga N: SKU già esistente '...'") |
