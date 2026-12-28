@@ -25,7 +25,7 @@ import { DocumentReviewPanel } from './DocumentReviewPanel';
 
 const ocrItem = (id: string, productName: string, quantity: number | null, unit: string | null, extra = {}) => ({
   id, productName, quantity, unit, lotCode: `LOTTO-${id}`, lotCodeSource: 'item', lotCodeNeedsReview: false,
-  suggestedLotCode: null, expiryDate: null, notes: null, confidence: 'high', needsReview: false, ...extra,
+  suggestedLotCode: null, expiryDate: '2099-01-31', notes: null, confidence: 'high', needsReview: false, ...extra,
 });
 const catalog = [
   { id: 1, name: 'Burro', defaultUnit: 'kg' },
@@ -59,6 +59,8 @@ async function openReview(items: unknown[]) {
   render(<DocumentReviewPanel documentId={9} />);
   fireEvent.click(screen.getByRole('button', { name: 'Analizza con OCR' }));
   await screen.findByText('Abbinamento prodotti');
+  // Il fornitore ha i suoi test (DocumentReviewPanel.supplier.test.tsx): qui si carica senza (D66).
+  fireEvent.click(screen.getByLabelText('Il documento non indica il fornitore: carica senza'));
 }
 const lines = () => screen.queryAllByTestId('review-line');
 const field = (line: HTMLElement, placeholder: string) => within(line).getByPlaceholderText(placeholder) as HTMLInputElement;
@@ -158,6 +160,7 @@ describe('DocumentReviewPanel: un solo elenco di righe (D46)', () => {
     fireEvent.change(field(lines()[1], 'Nome nuovo prodotto'), { target: { value: 'Lievito' } });
     fireEvent.change(field(lines()[1], 'Quantità'), { target: { value: '2' } });
     fireEvent.change(field(lines()[1], 'Lotto'), { target: { value: 'LV1' } });
+    fireEvent.click(within(lines()[1]).getByLabelText('Senza scadenza'));
     // Unità non letta: va scelta, non diventa "pz" da sola.
     expect(screen.getByTestId('review-incomplete').textContent).toContain('Righe da completare: 1, 2.');
     fireEvent.change(within(lines()[1]).getByLabelText('Unità'), { target: { value: 'kg' } });

@@ -187,6 +187,9 @@ async function uploadAndGetDocumentId(page: any, filePath: string): Promise<numb
   return body.id;
 }
 
+/** Riga sotto i pulsanti che dice che cosa manca per creare i lotti. */
+const createLotsDisabledReason = (page: any) => page.getByTestId('review-incomplete');
+
 /** Imposta nella review valori noti per l'header (persistiti con "Salva revisione"). */
 async function setKnownHeaderValues(page: any, documentNumber: string) {
   const docNumber = page.locator('input[name="documentNumber"]');
@@ -347,6 +350,14 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
     }
     await expect(matching).toBeVisible();
 
+    // Fornitore della merce (D66): il nome letto dall'OCR è una proposta, qui se ne aggiunge uno nuovo.
+    const supplierName = `E2E Fornitore ${runId}`;
+    const supplier = page.getByTestId('review-supplier');
+    await expect(createLotsDisabledReason(page)).toContainText('scegli il fornitore');
+    await supplier.getByLabel('oppure aggiungi un fornitore nuovo').fill(supplierName);
+    await supplier.getByRole('button', { name: 'Aggiungi fornitore' }).click();
+    await expect(page.getByTestId('review-supplier-selected')).toContainText(supplierName);
+
     // Salva la review (stato 'reviewed' sul backend).
     await page.click('button:has-text("Salva revisione")');
     await expect(page.locator('text=Revisione salvata con successo.').first()).toBeVisible({ timeout: 15000 });
@@ -500,6 +511,15 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
     await rows.nth(1).getByLabel('Unità', { exact: true }).selectOption('g');
     await expect(rows.nth(1).getByTestId('review-stock-hint')).toHaveText('500 g = 0,5 kg in magazzino');
 
+    // Fornitore già in elenco, trovato con la ricerca; seconda riga dichiarata senza scadenza (D66).
+    const supplier = await (await apiFetch('/api/v1/suppliers', { method: 'POST', token, body: { name: `E2E Molino ${runId}` } })).json();
+    const supplierBlock = page.getByTestId('review-supplier');
+    await supplierBlock.getByLabel('Cerca fornitore esistente').fill(supplier.name);
+    await supplierBlock.getByRole('listbox').getByRole('button', { name: supplier.name }).click();
+    await rows.nth(0).getByLabel('Scadenza', { exact: true }).fill('2028-01-31');
+    await rows.nth(1).getByLabel('Senza scadenza').check();
+    await expect(rows.nth(1).getByLabel('Scadenza', { exact: true })).toBeDisabled();
+
     // Senza "Salva revisione": la conferma salva da sé le modifiche, poi crea i lotti.
     await createLotsButton.click();
     await expect(page.locator('text=Documento collegato e lotti creati.').first()).toBeVisible({ timeout: 30000 });
@@ -507,6 +527,9 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
     const lots = await (await apiFetch(`/api/v1/lots?search=E2E-FIX-${runId}`, { token })).json();
     expect(lots.map((l: any) => [l.lot_number, l.quantity])).toEqual([[`E2E-FIX-${runId}-1`, 7.5], [`E2E-FIX-${runId}-2`, 0.5]]);
     expect(lots[1].product_id).toBe(existing.id);
+    expect(lots.map((l: any) => [l.supplier_id, (l.expiry_date ?? '').slice(0, 10), l.no_expiry])).toEqual([
+      [supplier.id, '2028-01-31', false], [supplier.id, '', true],
+    ]);
     const stock = await (await apiFetch(`/api/v1/movements/stock-by-document?document_id=${documentId}`, { token })).json();
     expect(stock.find((x: any) => x.document_id === documentId).movements_count).toBe(2);
     const review = await (await apiFetch(`/api/v1/documents/${documentId}/review`, { token })).json();
@@ -540,7 +563,9 @@ test.describe('E2E - OCR → Review → Create Lots (M1B-B-SYNC-14D)', () => {
       row.getByLabel('Quantità'),
       row.getByLabel('Unità', { exact: true }),
       row.getByLabel('Lotto'),
-      row.getByLabel('Scadenza'),
+      row.getByLabel('Scadenza', { exact: true }),
+      page.getByTestId('review-supplier').getByLabel('Cerca fornitore esistente'),
+      page.getByTestId('review-supplier').getByLabel('oppure aggiungi un fornitore nuovo'),
     ]) {
       await field.scrollIntoViewIfNeeded();
       const box = (await field.boundingBox())!;

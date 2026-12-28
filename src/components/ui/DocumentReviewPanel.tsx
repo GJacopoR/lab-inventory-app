@@ -23,6 +23,7 @@ import { deleteDocumentBackend } from '../../repositories/documentRepository';
 import { describeOcrError } from '../../util/ocrErrors';
 import { canonicalUnit, convertQuantity, isKnownUnit } from '../../util/units';
 import { ProductSearchSelect, PRODUCT_SEARCH_LIMIT } from './ProductSearchSelect';
+import { LoadSupplier, hasSupplierChoice, type LoadSupplierChoice } from './LoadSupplier';
 
 const VALID_UNITS = ['kg', 'g', 'l', 'ml', 'pz'] as const;
 
@@ -55,6 +56,8 @@ interface MatchedItem extends ProductLink {
   quantity: number | null;
   unit: string;
   expiryDate: string;
+  /** Scelta esplicita "Senza scadenza", alternativa alla data (D66). */
+  noExpiry: boolean;
   needsReview: boolean;
 }
 
@@ -72,6 +75,12 @@ function withIds(items: Record<string, unknown>[]): ReviewItem[] {
 }
 
 const formatQuantity = (n: number) => n.toLocaleString('it-IT', { maximumFractionDigits: 3 });
+
+/** Il giorno di oggi sul dispositivo, AAAA-MM-GG come il campo data. */
+function today(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 /** Quantità non esprimibile nell'unità del prodotto: si mostra subito, prima dell'invio. */
 function unitProblem(i: MatchedItem): string | null {
@@ -94,6 +103,7 @@ function lineProblems(i: MatchedItem): string[] {
   if (!i.quantity || i.quantity <= 0) problems.push('Quantità deve essere maggiore di zero.');
   if (!VALID_UNITS.includes(i.unit as (typeof VALID_UNITS)[number])) problems.push('Scegli l\'unità.');
   if (!i.lotNumber) problems.push('Lotto mancante.');
+  if (!i.expiryDate && !i.noExpiry) problems.push('Indica la scadenza o scegli «Senza scadenza».');
   const unit = unitProblem(i);
   if (unit) problems.push(unit);
   return problems;
@@ -174,6 +184,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       quantity: typeof item.quantity === 'number' ? item.quantity : null,
       unit: String(item.unit ?? ''),
       expiryDate: String(item.expiryDate ?? ''),
+      noExpiry: !item.expiryDate && item.noExpiry === true,
       needsReview: Boolean(item.needsReview),
     })),
     [reviewItems, links]
@@ -403,15 +414,38 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     }
   }, [documentId, clearMessages, getReview]);
 
-  /** Modifica una riga della revisione, da uno qualsiasi dei due blocchi. */
-  const updateLine = useCallback(
-    (id: string, field: string, value: unknown) => {
+  const patchLine = useCallback(
+    (id: string, change: Record<string, unknown>) => {
       clearMessages();
       setDirty(true);
       setReview((prev) => prev && {
         ...prev,
-        items: prev.items.map((it) => (it.id === id ? { ...it, [field]: value } : it)),
+        items: prev.items.map((it) => (it.id === id ? { ...it, ...change } : it)),
       });
+    },
+    [clearMessages]
+  );
+
+  /** Modifica una riga della revisione, da uno qualsiasi dei due blocchi. */
+  const updateLine = useCallback(
+    // Una data scritta, anche nel primo blocco, toglie "Senza scadenza".
+    (id: string, field: string, value: unknown) =>
+      patchLine(id, field === 'expiryDate' && value ? { expiryDate: value, noExpiry: false } : { [field]: value }),
+    [patchLine]
+  );
+
+  // Fornitore del carico (D66): sta nell'intestazione della revisione, quindi si salva con lei.
+  const supplier: LoadSupplierChoice = {
+    lotSupplierId: typeof review?.header.lotSupplierId === 'number' ? review.header.lotSupplierId : null,
+    lotSupplierName: typeof review?.header.lotSupplierName === 'string' ? review.header.lotSupplierName : null,
+    noSupplier: review?.header.noSupplier === true,
+  };
+  const supplierMissing = !hasSupplierChoice(supplier);
+  const updateSupplier = useCallback(
+    (choice: LoadSupplierChoice) => {
+      clearMessages();
+      setDirty(true);
+      setReview((prev) => prev && { ...prev, header: { ...prev.header, ...choice } });
     },
     [clearMessages]
   );
@@ -486,6 +520,10 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
       setError('Correggi gli errori evidenziati nelle righe.');
       return;
     }
+    if (supplierMissing) {
+      setError('Scegli il fornitore della merce.');
+      return;
+    }
     setIsCreatingLots(true);
     // I lotti nascono sempre dalla revisione salvata: prima le modifiche ancora aperte.
     if ((dirty || !review?.version) && !(await handleSaveReview())) {
@@ -501,6 +539,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         quantity: number;
         unit: string;
         expiryDate?: string;
+        noExpiry?: boolean;
       }> = matchedItems.map((i) => ({
         lineIndex: i.lineIndex,
         productId: i.productId ?? undefined,
@@ -511,8 +550,9 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         quantity: i.quantity ?? 0,
         unit: i.unit as 'kg' | 'g' | 'l' | 'ml' | 'pz',
         expiryDate: i.expiryDate || undefined,
+        noExpiry: i.noExpiry || undefined,
       }));
-      await createLots(documentId, { items: itemsPayload });
+      await createLots(documentId, { supplierId: supplier.lotSupplierId ?? undefined, items: itemsPayload });
       setStatus('linked');
       // Ricarica catalogo prodotti dal backend per includere i nuovi prodotti creati (cache prodotti aggiornata).
       refreshMatches();
@@ -545,7 +585,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
         setError(apiErrorMessage(err, 'Errore durante la creazione dei lotti.'));
       }
     }
-  }, [documentId, matchedItems, validateAllItems, clearMessages, refreshMatches, dirty, review, handleSaveReview, setLineErrors]);
+  }, [documentId, matchedItems, validateAllItems, clearMessages, refreshMatches, dirty, review, handleSaveReview, setLineErrors, supplierMissing, supplier.lotSupplierId]);
 
   // ---------- Render item row ----------
   // Una scheda per riga (D51): prima la ricerca del prodotto a tutta larghezza, poi il prodotto
@@ -710,10 +750,25 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
               type="date"
               value={item.expiryDate}
               onChange={(e) => updateLine(item.id, 'expiryDate', e.target.value || null)}
-              disabled={isCreatingLots}
+              disabled={isCreatingLots || item.noExpiry}
               className={FIELD_CLASS}
               placeholder="Scadenza"
             />
+            <label className="mt-1 flex items-center gap-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-300">
+              <input
+                type="checkbox"
+                className="h-5 w-5 shrink-0"
+                checked={item.noExpiry}
+                disabled={isCreatingLots}
+                onChange={(e) => patchLine(item.id, e.target.checked ? { noExpiry: true, expiryDate: null } : { noExpiry: false })}
+              />
+              Senza scadenza
+            </label>
+            {item.expiryDate && item.expiryDate < today() && (
+              <p data-testid="review-expired" className="text-sm text-amber-700 dark:text-amber-300">
+                Questa data è già passata: controllala. Puoi caricare lo stesso il lotto.
+              </p>
+            )}
           </div>
         </div>
 
@@ -747,6 +802,7 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
     isCreatingLots ||
     status === 'linked' ||
     !allValid ||
+    supplierMissing ||
     matchedItems.length === 0;
 
   const renderStatusContent = () => {
@@ -872,8 +928,15 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
             Abbinamento prodotti
           </h2>
           <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-            Assegna ogni riga a un prodotto esistente o creane uno nuovo.
+            Scegli il fornitore, poi assegna ogni riga a un prodotto esistente o creane uno nuovo.
           </p>
+          <LoadSupplier
+            ocrName={typeof header.supplierName === 'string' ? header.supplierName : ''}
+            needsReview={header.supplierNeedsReview === true}
+            value={supplier}
+            disabled={isCreatingLots || !review}
+            onChange={updateSupplier}
+          />
           {matching && (
             <div className="flex items-center gap-2 mb-4" role="status">
               <div className="animate-spin rounded-full h-4 w-4 border-2 border-primary-600 border-t-transparent" />
@@ -903,10 +966,15 @@ export const DocumentReviewPanel: React.FC<DocumentReviewPanelProps> = ({
           >
             {isCreatingLots ? 'Creazione…' : 'Conferma e crea lotti'}
           </Button>
-          {!allValid && (
+          {(!allValid || (supplierMissing && matchedItems.length > 0)) && (
             <span data-testid="review-incomplete" className="text-xs text-gray-600 dark:text-gray-300 self-center">
-              Per creare i lotti completa prodotto, quantità, unità e lotto. Righe da completare:{' '}
-              {matchedItems.filter((i) => lineProblems(i).length > 0).map((i) => i.lineIndex + 1).join(', ')}.
+              {supplierMissing && 'Per creare i lotti scegli il fornitore della merce. '}
+              {!allValid && (
+                <>
+                  Per creare i lotti completa prodotto, quantità, unità, lotto e scadenza. Righe da completare:{' '}
+                  {matchedItems.filter((i) => lineProblems(i).length > 0).map((i) => i.lineIndex + 1).join(', ')}.
+                </>
+              )}
             </span>
           )}
           {globalMessage?.type === 'success' && (
