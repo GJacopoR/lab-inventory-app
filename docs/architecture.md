@@ -265,6 +265,13 @@ Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic m
 
 **DB constraints (PR-9, migration 012, audit D08).** PostgreSQL enforces the rules that were application-only: `UNIQUE (product_id, lot_number)` on lots, unique non-empty SKU (partial index), `movements.quantity > 0`, `movements.type IN ('IN','OUT')`, `lots.quantity >= 0`, and the known set of `documents.status` values. Quantities are `numeric(14,3)` in the DB and plain JSON numbers in the API (`asdecimal=False`). `Lot.quantity` is the lot's initial quantity: it is locked (409) once the lot has movements. Unhandled violations become 409 `integrity_conflict`; create-lots maps the lot/SKU uniqueness violations to 409 with `lineIndex`. The ORM models match the Alembic schema (`alembic check` runs in the CI `migrations` job). Read-only data check before upgrading: `python -m app.cli check-data` (`docs/runbook-m1b.md` §7).
 
+**Quantity fields of recipes and preparations (D50).** `NumberStepper` is a text field with the decimal
+keyboard: comma or dot, at most 3 decimals, no thousands separator (`src/util/decimal.ts`). An empty or
+invalid text reports 0 and shows what to fix, so the "> 0" checks stop the save; the previous number never
+stays in place. A cleared preparation quantity is refused, not replaced by the recipe yield (the yield is
+proposed again only when the preparation window is reopened). The field, the preparation lists and the label
+show a decimal comma ("Quantità netta: 0,5 kg").
+
 ## Inventory: read-only from the backend (PR-6, audit D06)
 
 The Inventory page (`/inventory`) shows the stock of the PostgreSQL movement ledger, the same derivation as `GET /movements/stock` (IN − OUT per product and lot, rounded to 6 decimals). It no longer reads or writes the local Dexie `inventoryItems` / `inventoryLots` tables.

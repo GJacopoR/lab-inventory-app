@@ -220,7 +220,7 @@ function CreateRecipeModal({
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Resa prevista</label>
-            <NumberStepper value={expectedYield} onChange={setExpectedYield} unit="" />
+            <NumberStepper label="Resa prevista" value={expectedYield} onChange={setExpectedYield} unit="" />
           </div>
           <div>
             <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Unità di resa</label>
@@ -270,7 +270,7 @@ function CreateRecipeModal({
                       }}
                     />
                   </div>
-                  <NumberStepper value={ing.quantity} onChange={(v) => updateIngredient(idx, 'quantity', v)} unit={ing.unit} />
+                  <NumberStepper label={`Quantità ingrediente ${idx + 1}`} value={ing.quantity} onChange={(v) => updateIngredient(idx, 'quantity', v)} unit={ing.unit} />
                   <select
                     value={ing.unit}
                     onChange={(e) => updateIngredient(idx, 'unit', e.target.value)}

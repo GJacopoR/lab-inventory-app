@@ -7,6 +7,7 @@ import { Modal } from '../components/ui/Modal';
 import { NumberStepper } from '../components/ui/NumberStepper';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { RecipePreparation } from '../domain/recipeTypes';
+import { formatDecimal } from '../util/decimal';
 import { useCapabilities } from '../auth/AuthContext';
 import { ProductLabelModal } from '../components/ProductLabelModal';
 import { describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
@@ -25,6 +26,8 @@ const RecipeDetail: React.FC = () => {
   /** Prodotti da verificare indicati dal server quando ha rifiutato la preparazione (D49). */
   const [refusedFor, setRefusedFor] = useState<{ id: number; name: string }[]>([]);
   const [prepQuantity, setPrepQuantity] = useState(0);
+  /** Invio rifiutato per la quantità: il messaggio sparisce quando la quantità è valida. */
+  const [quantityRefused, setQuantityRefused] = useState(false);
   const [shelfLife, setShelfLife] = useState<'3_days' | '7_days' | '2_years'>('7_days');
   const [dateType, setDateType] = useState<'best_before' | 'use_by'>('best_before');
   const [storageCond, setStorageCond] = useState<'refrigerated' | 'dry_place'>('refrigerated');
@@ -32,12 +35,16 @@ const RecipeDetail: React.FC = () => {
   const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<RecipePreparation | null>(null);
   const { canCreate, canEdit } = useCapabilities();
 
-  // Set initial quantity when recipe loads
+  // Quantità proposta = resa, una volta per ricetta: un campo svuotato non si riempie da solo (D50).
   useEffect(() => {
-    if (detail && prepQuantity === 0) {
-      setPrepQuantity(detail.expectedYield);
-    }
-  }, [detail, prepQuantity]);
+    if (detail) setPrepQuantity(detail.expectedYield);
+  }, [detail?.id, detail?.expectedYield]);
+  // Solo riaprendo la finestra: se il campo era rimasto vuoto si ripropone la resa e l'avviso riparte.
+  useEffect(() => {
+    if (!showPrepModal) return;
+    setQuantityRefused(false);
+    if (detail && !(prepQuantity > 0)) setPrepQuantity(detail.expectedYield);
+  }, [showPrepModal]);
 
   useEffect(() => {
     if (id) {
@@ -50,12 +57,14 @@ const RecipeDetail: React.FC = () => {
   const handleCreatePreparation = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setQuantityRefused(!(prepQuantity > 0));
+    if (!(prepQuantity > 0)) return;
     if (!detail) return;
     setSubmitting(true);
     try {
       // Scadenza, codice lotto, operatore, stabilimento e snapshot li calcola il server.
       const prep = await createPreparation(detail.id, {
-        producedQuantity: prepQuantity || detail.expectedYield,
+        producedQuantity: prepQuantity,
         producedUnit: detail.yieldUnit,
         shelfLifePreset: shelfLife,
         dateType: dateType,
@@ -284,7 +293,7 @@ const RecipeDetail: React.FC = () => {
                       <div className="text-sm text-primary-700 dark:text-primary-300 font-mono mt-1">Lotto {prep.lotCode}</div>
                     </div>
                     <div className="text-right">
-                      <div className="text-gray-700 dark:text-gray-300">{prep.producedQuantity} {prep.producedUnit}</div>
+                      <div className="text-gray-700 dark:text-gray-300">{formatDecimal(prep.producedQuantity)} {prep.producedUnit}</div>
                       <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">{new Date(prep.producedAt).toLocaleDateString('it-IT')}</div>
                     </div>
                   </div>
@@ -305,7 +314,12 @@ const RecipeDetail: React.FC = () => {
             <div className="space-y-3">
               <div>
                 <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Quantità preparata</label>
-                <NumberStepper value={prepQuantity} onChange={setPrepQuantity} unit={recipe.yieldUnit} />
+                <NumberStepper label="Quantità preparata" value={prepQuantity} onChange={setPrepQuantity} unit={recipe.yieldUnit} />
+                {quantityRefused && !(prepQuantity > 0) && (
+                  <p role="alert" data-testid="prep-quantity-error" className="mt-1 text-sm text-red-600 dark:text-red-400">
+                    La quantità preparata deve essere maggiore di 0.
+                  </p>
+                )}
               </div>
 
               <div>
