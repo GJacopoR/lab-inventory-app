@@ -27,7 +27,6 @@ from app.schemas.document import (
     CreatedLot,
     CreatedMovement,
     CreatedProduct,
-    DocumentCreate,
     DocumentListItem,
     DocumentResponse,
     DocumentUpdate,
@@ -113,7 +112,7 @@ async def list_documents(
 @router.get("/{document_id}", response_model=DocumentResponse)
 async def get_document(
     document_id: int,
-    current_user: None = Depends(require_capability(CapabilityEnum.CAN_READ)),
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_READ)),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentResponse:
     """Get a single document by ID."""
@@ -121,31 +120,16 @@ async def get_document(
     document = result.scalar_one_or_none()
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
-    return DocumentResponse.model_validate(document)
+    response = DocumentResponse.model_validate(document)
+    # Il risultato OCR è di chi fa la revisione (canCreate, decisione Q14): lettura vede solo i
+    # metadati, come per /ocr/result e /review (D55).
+    if CapabilityEnum.CAN_CREATE not in current_user.get_capabilities():
+        response.raw_text = response.ocr_header_json = response.ocr_items_json = None
+    return response
 
 
-@router.post("", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
-async def create_document(
-    document_in: DocumentCreate,
-    current_user: None = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
-    db: AsyncSession = Depends(get_db),
-) -> DocumentResponse:
-    """Create a new document record (metadata only, no file)."""
-    document = Document(
-        file_name=document_in.file_name,
-        stored_filename=document_in.stored_filename,
-        storage_path=document_in.storage_path,
-        mime_type=document_in.mime_type,
-        file_size=document_in.file_size,
-        file_hash=document_in.file_hash,
-        status=document_in.status,
-    )
-    db.add(document)
-    await db.commit()
-    await db.refresh(document)
-    return DocumentResponse.model_validate(document)
-
-
+# Un documento nasce solo da un file caricato: percorso e stato li decide il server, il tipo è uno
+# dei VALID_MIME_TYPES. Il vecchio POST /documents, che li prendeva dal client, è stato tolto (D55).
 @router.post("/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     file: UploadFile = File(...),
@@ -225,14 +209,22 @@ async def get_document_file(
     if not os.path.exists(full_path):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File non trovato")
 
+    # Il frontend apre il file nell'origine dell'app: mai HTML o altri tipi, che una riga creata
+    # prima di D55 può ancora dichiarare (anche mime_type NULL: il tipo verrebbe dal nome).
+    if document.mime_type not in VALID_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Tipo di file non consentito: si aprono solo PDF, PNG e JPEG.",
+        )
+
     # inline: il browser mostra PDF e immagini invece di scaricarli (D41); no-store: è un
-    # file autenticato, né il browser né un proxy lo conservano.
+    # file autenticato, né il browser né un proxy lo conservano; nosniff: vale il tipo dichiarato.
     return FileResponse(
         path=full_path,
         media_type=document.mime_type,
         filename=document.file_name,
         content_disposition_type="inline",
-        headers={"Cache-Control": "private, no-store"},
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -881,6 +873,20 @@ async def update_document(
     return DocumentResponse.model_validate(document)
 
 
+async def _file_used_by_others(db: AsyncSession, document_id: int, full_path: str) -> bool:
+    """True se un altro documento indica lo stesso file (possibile per righe create prima di D55).
+
+    Del percorso salvato conta solo il nome del file, come in document_file_path.
+    """
+    name = os.path.basename(full_path)
+    result = await db.execute(
+        select(Document.storage_path).where(
+            Document.id != document_id, Document.storage_path.endswith(name, autoescape=True)
+        )
+    )
+    return any(os.path.basename(path) == name for path in result.scalars())
+
+
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(
     document_id: int,
@@ -906,12 +912,13 @@ async def delete_document(
             detail="Puoi eliminare solo i documenti con errore OCR; per gli altri serve un amministratore.",
         )
 
-    # Delete file from disk (solo dentro UPLOAD_DIR; un percorso non valido non cancella nulla).
+    # Delete file from disk (solo dentro UPLOAD_DIR; un percorso non valido non cancella nulla, e
+    # un file usato da un altro documento resta).
     try:
         full_path = document_file_path(document.storage_path)
     except InvalidStoragePath:
         full_path = None
-    if full_path and os.path.exists(full_path):
+    if full_path and os.path.exists(full_path) and not await _file_used_by_others(db, document_id, full_path):
         os.remove(full_path)
 
     await db.delete(document)

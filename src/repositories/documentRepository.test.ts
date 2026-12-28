@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { DocumentDto, DocumentListItem, DocumentCreateInput } from '../models';
+import type { DocumentDto, DocumentListItem } from '../models';
 
 // Mock localStorage
 const localStorageMock = (() => {
@@ -33,7 +33,6 @@ import { resetFakeDb, type FakeDb, type FakeTable } from '../test/fakeDexie';
 import {
   listDocumentsFromBackend,
   getDocumentFromBackend,
-  createDocumentBackend,
   updateDocumentBackend,
   deleteDocumentBackend,
   uploadDocumentBackend,
@@ -94,28 +93,6 @@ describe('documentRepository backend', () => {
     expect(mockGet).toHaveBeenCalledWith('/documents/1');
     expect(doc.id).toBe(1);
     expect(cache.bulkPut).toHaveBeenCalled();
-  });
-
-  it('createDocumentBackend writes through API then cache', async () => {
-    const input: DocumentCreateInput = { file_name: 'Nuovo Documento.pdf' };
-    mockPost.mockResolvedValue({ data: { ...doc1, id: 99, file_name: 'Nuovo Documento.pdf' } } as any);
-
-    const doc = await createDocumentBackend(input);
-
-    expect(mockPost).toHaveBeenCalledWith('/documents', {
-      file_name: 'Nuovo Documento.pdf',
-      status: undefined,
-    });
-    expect(doc.id).toBe(99);
-    expect(cache.bulkPut).toHaveBeenCalled();
-  });
-
-  it('createDocumentBackend does not touch Dexie on API error', async () => {
-    const input: DocumentCreateInput = { file_name: 'Errore.pdf' };
-    mockPost.mockRejectedValue(new Error('API down') as any);
-
-    await expect(createDocumentBackend(input)).rejects.toThrow('API down');
-    expect(cache.bulkPut).not.toHaveBeenCalled();
   });
 
   it('updateDocumentBackend writes through API then cache', async () => {

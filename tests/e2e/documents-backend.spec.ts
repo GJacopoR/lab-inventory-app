@@ -90,9 +90,8 @@ async function apiFetch(path: string, { method = 'GET', body, token }: { method?
 /** Crea un documento con nome univoco e restituisce il suo ID e nome file.
  *
  * Usa l'endpoint di upload (come documents-upload.spec.ts), che accetta
- * solo il file e restituisce 201. Il POST generico /api/v1/documents
- * richiede tutti i campi di DocumentCreate (file_name, stored_filename,
- * storage_path, mime_type, file_size, file_hash) e risponderebbe 422.
+ * solo il file e restituisce 201: è l'unico modo di creare un documento
+ * (POST /api/v1/documents è stato tolto, D55).
  */
 async function createDocument(
   token: string,

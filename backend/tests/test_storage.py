@@ -5,7 +5,7 @@ import pytest
 
 from app.config import settings
 from app.storage import LEGACY_UPLOAD_DIR, InvalidStoragePath, document_file_path, upload_dir
-from .integrity_helpers import _login
+from .integrity_helpers import _document, _login
 
 PDF = b"%PDF-1.4 upload-dir test"
 
@@ -66,15 +66,10 @@ class TestUploadFlowUsesConfiguredFolder:
         assert (await client.delete(f"/api/v1/documents/{doc['id']}")).status_code == 204
         assert not stored.exists()
 
-    async def test_file_endpoint_rejects_traversal(self, client, admin_user):
+    async def test_file_endpoint_rejects_traversal(self, client, admin_user, db_session):
         await _login(client)
-        r = await client.post(
-            "/api/v1/documents",
-            json={
-                "file_name": "x.pdf", "stored_filename": "x.pdf", "storage_path": "../../etc/passwd",
-                "mime_type": "application/pdf", "file_size": 1, "file_hash": "sha256:x",
-            },
-        )
-        assert r.status_code == 201, r.text
-        r = await client.get(f"/api/v1/documents/{r.json()['id']}/file")
+        doc = await _document(db_session, "saved")
+        doc.storage_path = "../../etc/passwd"
+        await db_session.commit()
+        r = await client.get(f"/api/v1/documents/{doc.id}/file")
         assert r.status_code == 400

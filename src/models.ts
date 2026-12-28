@@ -208,12 +208,6 @@ export interface StorageInfo {
   updated_at?: string;
 }
 
-/** Input for creating a document. */
-export interface DocumentCreateInput {
-  file_name: string;
-  status?: string;
-}
-
 /** Filter options for document listing. */
 export interface DocumentFilter {
   search?: string;

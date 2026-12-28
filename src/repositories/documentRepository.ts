@@ -8,7 +8,7 @@
 import apiClient from '../api/client';
 import { db } from './db';
 import { fetchAllPages, replaceCacheSnapshot, upsertCache } from './cacheSync';
-import type { DocumentDto, DocumentListItem, DocumentCreateInput } from '../models';
+import type { DocumentDto, DocumentListItem } from '../models';
 
 const API_BASE = '/documents';
 
@@ -104,28 +104,6 @@ async function listAllDocumentsFromBackend(search?: string): Promise<DocumentLis
 /** Get a single document from backend and update the local cache. */
 export async function getDocumentFromBackend(id: number): Promise<DocumentDto> {
   const response = await apiClient.get<DocumentDto>(`${API_BASE}/${id}`);
-  const doc = mapDocument(response.data);
-  await cacheDocument({
-    id: doc.id,
-    file_name: doc.file_name,
-    status: doc.status,
-    created_at: doc.created_at,
-    updated_at: doc.updated_at,
-    stored_filename: doc.stored_filename,
-    storage_path: doc.storage_path,
-    mime_type: doc.mime_type,
-    file_size: doc.file_size,
-    file_hash: doc.file_hash,
-  });
-  return doc;
-}
-
-/** Create a document via backend, then update the local cache. */
-export async function createDocumentBackend(data: DocumentCreateInput): Promise<DocumentDto> {
-  const response = await apiClient.post<DocumentDto>(API_BASE, {
-    file_name: data.file_name,
-    status: data.status,
-  });
   const doc = mapDocument(response.data);
   await cacheDocument({
     id: doc.id,

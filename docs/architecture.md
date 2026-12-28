@@ -100,6 +100,8 @@ OCR errors (D42): the backend answers 422 (file not processable, including image
 
 State and errors are handled by `src/components/ui/DocumentReviewPanel.tsx`; API calls live in `src/repositories/documentOcrRepository.ts`. The in-browser Tesseract pipeline (`src/util/ocr.ts`, `useOCRReview`, `services/ocrApi.ts`, `*.traineddata`) and the local "Esegui OCR" / IndexedDB save flow were removed in PR-7 (audit D07); `src/api/legacyOcrGuard.test.ts` and a CI step prevent their return.
 
+Document files (D55): a document is created only by `POST /documents/upload`; the server sets path and status and accepts only PDF, PNG and JPEG (`POST /documents`, which took path, type and status from the client, was removed). `GET /documents/{id}/file` serves only PDF, PNG and JPEG inside `UPLOAD_DIR`, with `nosniff`; `DELETE` keeps a file that another document still uses; `GET /documents/{id}` returns the OCR fields empty without `canCreate` (Q14). Contract: `docs/documents-api-contract.md` §5.
+
 ## Data Model (Dexie)
 
 17 tables defined in `src/repositories/db.ts` (Dexie schema **version 2**, PR-5): 12 local tables and 5 `cache_*` tables. Version 2 removed the `users` table (demo password hashes; login is server-side, audit D29).
