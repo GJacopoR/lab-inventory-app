@@ -33,7 +33,7 @@ case "$*" in
   "info --format {{.MemTotal}}") echo "\${FAKE_MEM:-8589934592}" ;;
   "info --format {{.OperatingSystem}}") echo "Fake OS" ;;
   "image inspect"*) [ "\${FAKE_NO_OCR:-0}" = 1 ] && exit 1; exit 0 ;;
-  "port id-web") echo "443/tcp -> 0.0.0.0:\${FAKE_HTTPS_PORT}"; echo "80/tcp -> 0.0.0.0:\${FAKE_HTTP_PORT}" ;;
+  "port id-web") echo "443/tcp -> 0.0.0.0:\${FAKE_HTTPS_PORT}"; sleep "\${FAKE_PORT_DELAY:-0}"; echo "80/tcp -> 0.0.0.0:\${FAKE_HTTP_PORT}" ;;
   *RestartPolicy*)
     svc="\${*: -1}"; svc="\${svc#id-}"
     var="FAKE_POLICY_$svc"
@@ -220,9 +220,10 @@ test('start: porta occupata da un altro programma → si ferma prima di avviare'
     assert.match(r.out, new RegExp(`porta ${sb.https} è occupata`));
     assert.match(r.out, /lsof -nP/);
     assert.ok(!sb.calls().some((c) => c.includes(' up -d')));
-    // La stessa porta pubblicata dal nostro container web non è un conflitto.
+    // La stessa porta pubblicata dal nostro container web non è un conflitto, anche se docker
+    // scrive le sue righe con calma (D65: "docker port | grep -q" con pipefail a volte falliva).
     sb.reset();
-    const ours = sb.run(['start', '--timeout', '5'], { FAKE_WEB_UP: '1' });
+    const ours = sb.run(['start', '--timeout', '5'], { FAKE_WEB_UP: '1', FAKE_PORT_DELAY: '0.3' });
     assert.equal(ours.code, 0, ours.out);
   } finally {
     srv.close();

@@ -110,9 +110,13 @@ version_line() {
 
 # 0 se la porta è pubblicata dal container web di questo progetto.
 port_ours() {
-  local cid
+  local cid published
   cid="$(compose ps -q web 2>/dev/null || true)"
-  [ -n "$cid" ] && docker port "$cid" 2>/dev/null | grep -q ":$1\$"
+  [ -n "$cid" ] || return 1
+  # Prima tutto l'output, poi la ricerca: con "docker port | grep -q" e pipefail, grep usciva alla
+  # prima riga utile, docker moriva scrivendo la seconda e la porta risultava di un altro programma (D65).
+  published="$(docker port "$cid" 2>/dev/null || true)"
+  grep -q ":$1\$" <<< "$published"
 }
 
 # 0 se qualcosa ascolta sulla porta TCP locale.
