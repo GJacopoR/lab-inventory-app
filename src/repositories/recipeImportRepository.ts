@@ -30,6 +30,8 @@ export interface RecipeImportReport {
   recipesExisting: number;
   recipesRenamed: { from: string; to: string }[];
   ingredientsUnmatched: { recipe: string; productName: string; reason: string }[];
+  /** Ricette importate senza alcuna riga: il server non le prepara finché non si completano (D60). */
+  recipesWithoutIngredients: string[];
   preparationsCreated: number;
   preparationsExisting: number;
   preparationsWithoutRecipe: string[];
@@ -130,6 +132,7 @@ export async function importLocalRecipes(): Promise<RecipeImportReport> {
     recipesExisting: 0,
     recipesRenamed: [],
     ingredientsUnmatched: [...payload.unmatchedLocal],
+    recipesWithoutIngredients: [],
     preparationsCreated: 0,
     preparationsExisting: 0,
     preparationsWithoutRecipe: [],
@@ -143,6 +146,7 @@ export async function importLocalRecipes(): Promise<RecipeImportReport> {
     report.recipesRenamed.push(...r.recipes_renamed.map((x: any) => ({ from: x.from, to: x.to })));
     report.ingredientsUnmatched.push(...r.ingredients_unmatched.map((x: any) => ({
       recipe: x.recipe, productName: x.product_name, reason: x.reason })));
+    report.recipesWithoutIngredients.push(...(r.recipes_without_ingredients ?? []));
     report.preparationsCreated += r.preparations_created;
     report.preparationsExisting += r.preparations_existing;
     report.preparationsWithoutRecipe.push(...r.preparations_without_recipe);

@@ -82,7 +82,7 @@ describe('importLocalRecipes', () => {
     local.rows.recipes = Array.from({ length: IMPORT_CHUNK + 50 }, (_, i) => recipe(`r${i}`));
     local.rows.recipePreparations = [prep('01', 'r0'), prep('02', 'r-cancellata')];
     post
-      .mockResolvedValueOnce({ data: { ...emptyResponse, recipes_created: IMPORT_CHUNK } } as never)
+      .mockResolvedValueOnce({ data: { ...emptyResponse, recipes_created: IMPORT_CHUNK, recipes_without_ingredients: ['Ricetta r1'] } } as never)
       .mockResolvedValueOnce({ data: { ...emptyResponse, recipes_created: 49, recipes_existing: 1,
         recipes_renamed: [{ legacy_id: 'r3', from: 'Ricetta r3', to: 'Ricetta r3 (importata)' }] } } as never)
       .mockResolvedValueOnce({ data: { ...emptyResponse, preparations_created: 1, preparations_without_recipe: ['02'],
@@ -99,6 +99,8 @@ describe('importLocalRecipes', () => {
       preparationsCreated: 1, preparationsWithoutRecipe: ['02'],
       recipesRenamed: [{ from: 'Ricetta r3', to: 'Ricetta r3 (importata)' }],
       lotCodesRenamed: [{ from: 'L20260310-01', to: 'L20260310-01-dev1' }],
+      // Assente nelle altre risposte (server di una versione precedente): nessun errore.
+      recipesWithoutIngredients: ['Ricetta r1'],
     });
     expect(local.writes).not.toHaveBeenCalled();
   });

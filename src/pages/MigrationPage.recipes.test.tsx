@@ -22,6 +22,7 @@ const report = {
   ingredientsUnmatched: [{ recipe: 'Pane', productName: 'Lievito', reason: 'nessun prodotto con questo nome' }],
   preparationsCreated: 3, preparationsExisting: 0, preparationsWithoutRecipe: ['p9'],
   lotCodesRenamed: [{ from: 'L20260310-01', to: 'L20260310-01-dev1' }], skipped: [],
+  recipesWithoutIngredients: ['Ragù'],
 };
 
 beforeEach(() => {
@@ -40,6 +41,8 @@ describe('MigrationPage: import di ricette ed etichette', () => {
     expect(box).toHaveTextContent('«Pane» → «Pane (importata)»');
     expect(box).toHaveTextContent('L20260310-01 → L20260310-01-dev1');
     expect(box).toHaveTextContent('p9');
+    // D60: importata ma non pronta, il rapporto lo dice.
+    expect(box).toHaveTextContent(/Ricette importate senza ingredienti: non si possono preparare.*Ragù/);
   });
 
   it('errore 403: messaggio comprensibile', async () => {

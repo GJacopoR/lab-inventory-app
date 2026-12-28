@@ -224,6 +224,30 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     expect(patches).toEqual([]);
   });
 
+  test('D60: ricetta importata senza ingredienti: segnalata nel rapporto, non si può preparare', async ({ page }) => {
+    const stamp = Date.now().toString();
+    const t = await token();
+    const name = `E2E Ricetta vuota ${stamp}`;
+    const imported = await api('/api/v1/recipes/import', {
+      method: 'POST', token: t,
+      body: { recipes: [{ legacy_id: `e2e-vuota-${stamp}`, name, expected_yield: 1, yield_unit: 'kg',
+        ingredients: [{ product_name: `E2E prodotto inesistente ${stamp}`, quantity: 1, unit: 'kg' }] }] },
+    });
+    expect(imported.status).toBe(200);
+    expect((await imported.json()).recipes_without_ingredients).toEqual([name]);
+    const [recipe] = await (await api(`/api/v1/recipes?search=${encodeURIComponent(name)}`, { token: t })).json();
+    const refused = await api(`/api/v1/recipes/${recipe.id}/preparations`, {
+      method: 'POST', token: t,
+      body: { produced_quantity: 1, shelf_life_preset: '3_days', date_type: 'use_by', storage_condition: 'refrigerated' },
+    });
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).detail.code).toBe('recipe_without_ingredients');
+
+    await goTo(page, `/recipes/${recipe.id}`);
+    await expect(page.getByTestId('recipe-without-ingredients')).toContainText('non ha ingredienti', { timeout: 15000 });
+    await expect(page.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeDisabled();
+  });
+
   test('(e) allergeni da verificare: preparazione bloccata, collegamento, conferma, modifica che riblocca', async ({ page }) => {
     const stamp = Date.now().toString();
     const t = await token();

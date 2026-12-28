@@ -129,6 +129,24 @@ class TestRecipesImport:
         assert (await client.post(URL, json=bad)).status_code == 422
         assert (await client.post(URL, json={})).json()["recipes_created"] == 0
 
+    async def test_recipes_without_ingredients_are_reported_and_cannot_be_prepared(self, client: AsyncClient, admin_user, db_session):
+        """D60: nessuna riga abbinata (o nessuna riga locale): la ricetta si importa, il rapporto la indica
+        e il server rifiuta di prepararla."""
+        await seed_products(db_session)
+        await login(client, ADMIN)
+        body = payload()
+        body["recipes"].append({"legacy_id": "loc-r3", "name": "Ragù", "expected_yield": 2, "yield_unit": "kg",
+                                "ingredients": [{"product_name": "Prodotto sparito", "quantity": 1, "unit": "kg"}]})
+        report = (await client.post(URL, json=body)).json()
+        assert report["recipes_created"] == 3
+        assert report["recipes_without_ingredients"] == ["Crema", "Ragù"], "non «Pane al latte», che ha la farina"
+        ragu = next(x for x in (await client.get("/api/v1/recipes")).json() if x["name"] == "Ragù")
+        r = await client.post(f"/api/v1/recipes/{ragu['id']}/preparations", json={
+            "produced_quantity": 1, "shelf_life_preset": "3_days", "date_type": "use_by", "storage_condition": "refrigerated"})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "recipe_without_ingredients"
+        # Seconda esecuzione: ricette già importate, nulla da segnalare di nuovo.
+        assert (await client.post(URL, json=body)).json()["recipes_without_ingredients"] == []
+
     async def test_invalid_request_writes_nothing(self, client: AsyncClient, admin_user, db_session):
         """Una richiesta con un elemento non valido è rifiutata per intero: nessuna ricetta creata."""
         await seed_products(db_session)

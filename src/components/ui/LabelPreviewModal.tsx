@@ -68,6 +68,9 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   const wrongOrder = weights.some((w, i) => i > 0 && w > weights[i - 1]);
   // Etichette create prima della migrazione 014 (D49): allergeni mai confermati da nessuno.
   const unverified = ingredients.some((i) => !i.allergensVerifiedAt);
+  // Etichette nate da una ricetta senza righe, oggi rifiutate dal server (D60): nulla da verificare,
+  // ma l'elenco e gli allergeni mancano.
+  const noIngredients = ingredients.length === 0;
 
   return (
     <>
@@ -131,6 +134,11 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
 
         {/* Note solo a schermo, fuori dal riquadro dell'etichetta */}
         <div className="mt-3 space-y-2 text-xs text-gray-500 dark:text-gray-400 print-none" data-testid="label-screen-notes">
+          {noIngredients && (
+            <p role="alert" data-testid="label-no-ingredients" className="text-red-700 dark:text-red-300">
+              Etichetta senza ingredienti e senza allergeni: non usarla. Crea una nuova preparazione da una ricetta completa.
+            </p>
+          )}
           {unverified && (
             <p role="alert" data-testid="label-unverified" className="text-red-700 dark:text-red-300">
               Allergeni di questa etichetta mai verificati. Controlla l'elenco prima di stamparla, oppure crea una nuova preparazione.

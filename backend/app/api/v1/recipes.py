@@ -354,7 +354,8 @@ async def import_local_recipes(
 
     Idempotente sull'id locale (`legacy_id`): una seconda esecuzione non crea nulla. In una sola
     transazione per richiesta. Gli ingredienti si abbinano ai prodotti per nome esatto: i nomi
-    senza corrispondenza unica restano nel rapporto e la riga non si importa. Un nome già usato
+    senza corrispondenza unica restano nel rapporto e la riga non si importa; una ricetta rimasta
+    senza righe si importa ed è indicata nel rapporto: non si può preparare (D60). Un nome già usato
     da una ricetta attiva diventa "<nome> (importata)". Un codice lotto già presente riceve il
     suffisso -dev<n>, anche nello snapshot. Lo snapshot dell'etichetta si conserva com'è
     stampato. Nessun dato esistente viene modificato.
@@ -399,6 +400,8 @@ async def import_local_recipes(
             recipe.ingredients.append(RecipeIngredient(
                 product_id=ids[0], quantity=ing.quantity, unit=ing.unit, position=len(recipe.ingredients),
             ))
+        if not recipe.ingredients:
+            report.recipes_without_ingredients.append(name)
         db.add(recipe)
         await db.flush()
         report.recipes_created += 1
@@ -533,6 +536,13 @@ async def create_preparation(
     recipe = await _load_recipe(db, recipe_id)
     if recipe.archived_at is not None:
         raise conflict("recipe_archived", "La ricetta è archiviata: non si possono creare preparazioni.")
+    # Ricetta senza ingredienti (versioni vecchie, import senza righe abbinate): l'etichetta uscirebbe
+    # senza elenco e senza allergeni, e il controllo qui sotto non avrebbe nulla da verificare (D60).
+    if not recipe.ingredients:
+        raise conflict(
+            "recipe_without_ingredients",
+            "La ricetta non ha ingredienti: aggiungili prima di preparare l'etichetta.",
+        )
     # Allergeni mai confermati o modificati dopo la conferma: niente etichetta (D49). Prima di
     # next_lot_code, così un rifiuto non consuma un numero di lotto.
     unverified = [i.product for i in recipe.ingredients if i.product.allergens_verified_at is None]

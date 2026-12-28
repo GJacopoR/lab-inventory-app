@@ -95,6 +95,19 @@ describe('LabelPreviewModal: allergeni mai verificati (D49)', () => {
   });
 });
 
+describe('LabelPreviewModal: etichetta senza ingredienti (D60)', () => {
+  it('avviso a schermo, mai in stampa; nessun avviso con gli ingredienti', () => {
+    renderLabel();
+    expect(screen.queryByTestId('label-no-ingredients')).toBeNull();
+    cleanup();
+    const { preview, printed } = renderLabel({ ingredientSnapshot: [], allergenSnapshot: [], mayContainSnapshot: [] });
+    const warning = screen.getByTestId('label-no-ingredients');
+    expect(warning.textContent).toContain('senza ingredienti');
+    expect(warning.closest('.print-none')).not.toBeNull();
+    expect(preview + printed).not.toContain('senza ingredienti');
+  });
+});
+
 describe('LabelPreviewModal: stampa (D40)', () => {
   it('un solo blocco di stampa, figlio diretto di <body> e fuori dal contenitore della pagina', () => {
     const { container } = render(<LabelPreviewModal isOpen onClose={() => undefined} preparation={prep} />);
