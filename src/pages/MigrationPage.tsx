@@ -64,7 +64,7 @@ const MigrationPage: React.FC = () => {
       <div className="space-y-6">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Migrazione dati nel backend</h1>
         <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-          Copia i fornitori e i prodotti dalla cache locale (IndexedDB) nel
+          Copia i fornitori e i prodotti dai vecchi dati di questo browser (IndexedDB) nel
           database del backend PostgreSQL. I record già presenti non vengono
           duplicati; i dati locali non vengono mai modificati né cancellati.
         </p>

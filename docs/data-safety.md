@@ -1,6 +1,13 @@
 # Data Safety
 
-## Backup Contents
+The backup of the app is the **server backup** (`./inventory backup`, section "Server Backup" below).
+Settings → "Vecchi dati di questo browser" exports and restores only what the first versions left in
+IndexedDB on that device. It never reads or writes the server. The Migration page copies to the server
+the suppliers, products, recipes and preparations found there; legacy stock items, lots, movements and
+documents are not copied and stay only in the browser and in the exported file. The Settings page
+shows the number of rows in each table, zero included (`countBackupData`, D56).
+
+## Browser Export Contents
 
 The export includes 10 local entity tables (see Architecture for full table list). See `src/repositories/backupRepository.ts` for the exact list.
 
@@ -13,10 +20,10 @@ Metadata: `version` ('1.0'), `exportedAt` (ISO timestamp).
 
 ## Restore Behavior
 
-- **Destructive**: Restore completely replaces current data (all 10 tables cleared; `cache_*` tables untouched)
+- **Destructive**: Restore completely replaces the legacy data of this browser (all 10 tables cleared; `cache_*` tables and server data untouched)
 - Confirmation dialog required on Settings page before import
 - Validation: rejects invalid files with "File di backup non valido o corrotto"
-- Transaction ensures atomicity
+- Clearing and loading are one transaction: if the file passes the validation but a row cannot be added (e.g. duplicate id), the legacy data stays as it was and the page says so
 - Page auto-refreshes on success
 
 ## Validation Rules
@@ -51,7 +58,6 @@ check: [`docs/release/lan-install.md`](release/lan-install.md) §8.
 
 ## Recovery Strategy
 
-1. Export regularly: Settings → Export
-2. Store backup files securely
-3. Restore via Settings → Ripristina dati
-4. Verify Dashboard and Recipes load after restore
+1. Server data: scheduled backup plus `./inventory backup`, copy off the server, monthly restore check ([`docs/release/lan-install.md`](release/lan-install.md) §8)
+2. Legacy data of a browser, only if its counts in Settings are not all zero: run the Migration page; before clearing the browser or changing device, Settings → "Esporta i vecchi dati"
+3. Restore of that file: Settings → "Ripristina i vecchi dati", on any device; then run the Migration page there

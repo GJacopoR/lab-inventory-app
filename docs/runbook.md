@@ -40,9 +40,9 @@ with `LAN_SMOKE_USER` and `LAN_SMOKE_PASSWORD` set in the shell, then a label pr
 2. Login and navigate to Dashboard
 3. Create a recipe, prepare it, print label
 3b. Inventario → after creating lots from a document, search the product: it shows the stock from the backend and "Dettagli" lists the lot (read-only, no lot buttons)
-4. Go offline - offline banner should appear
-5. Settings → Export (downloads JSON file)
-6. Settings → Restore (shows confirmation)
+4. Go offline - offline banner should appear below the header (on a phone the menu button stays usable)
+5. Settings → "Esporta i vecchi dati" (legacy data of this browser, with row counts; downloads JSON file)
+6. Settings → "Ripristina i vecchi dati" (shows confirmation)
 7. Documents → Upload an invoice image — OCR parses items with correct quantity/unit/product
 8. Documents → Verify tabular (column-based) DDT documents detect layout and extract rows correctly
 9. Documents → Verify generic freeform documents fall back to `parseGeneric` and produce valid items

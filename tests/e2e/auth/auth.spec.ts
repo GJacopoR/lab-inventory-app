@@ -433,8 +433,8 @@ test.describe('Auth Flow - Offline Handling', () => {
     await page.waitForTimeout(1000);
 
     // Check for offline indicator (from OfflineIndicator component)
-    // It shows: "Modalità offline - le modifiche saranno sincronizzate al ripristino della connessione"
-    await expect(page.locator('text=/Modalità offline|offline/i')).toBeVisible({ timeout: 10000 });
+    // It says that nothing can be saved until the connection is back: there is no synchronisation (D56).
+    await expect(page.getByTestId('offline-banner')).toContainText('Sei offline', { timeout: 10000 });
   });
 
   test('11. Offline indicator disappears when connection restored', async ({ page }) => {
@@ -453,7 +453,7 @@ test.describe('Auth Flow - Offline Handling', () => {
       window.dispatchEvent(new Event('offline'));
     });
     await page.waitForTimeout(1000);
-    await expect(page.locator('text=/Modalità offline|offline/i')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('offline-banner')).toBeVisible({ timeout: 10000 });
 
     // Simulate connection restored
     await page.evaluate(() => {
@@ -462,7 +462,7 @@ test.describe('Auth Flow - Offline Handling', () => {
     await page.waitForTimeout(1000);
 
     // Should recover - offline indicator disappears
-    await expect(page.locator('text=/Modalità offline|offline/i')).not.toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('offline-banner')).not.toBeVisible({ timeout: 5000 });
   });
 });
 

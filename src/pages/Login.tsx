@@ -6,6 +6,11 @@ import { useAuth } from '../auth/AuthContext';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { loginErrorMessage, SESSION_EXPIRED_MESSAGE } from '../api/authErrors';
 
+/** Suggerimenti degli account demo: solo nelle build di sviluppo, dove quegli account esistono (D56). */
+const DEMO_HINTS = import.meta.env.DEV
+  ? { username: 'admin, operatore, o lettura', password: 'password' }
+  : { username: undefined, password: undefined };
+
 /**
  * Login screen with server-side authentication.
  */
@@ -83,30 +88,32 @@ const Login: React.FC = () => {
             )}
             {error && <p className="text-red-600 dark:text-red-400 mb-2" role="alert">{error}</p>}
             <div>
-              <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+              <label htmlFor="login-username" className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
                 Username
               </label>
               <input
+                id="login-username"
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-                placeholder="admin, operatore, o lettura"
+                placeholder={DEMO_HINTS.username}
                 required
                 disabled={isLoading}
                 autoComplete="username"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+              <label htmlFor="login-password" className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
                 Password
               </label>
               <input
+                id="login-password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-                placeholder="password"
+                placeholder={DEMO_HINTS.password}
                 required
                 disabled={isLoading}
                 autoComplete="current-password"

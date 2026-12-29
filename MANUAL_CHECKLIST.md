@@ -27,10 +27,11 @@ Use this checklist for features that require manual verification in a browser.
 - [ ] "Nuova versione disponibile" banner appears after deploy (test with dev mode)
 - [ ] Clicking "Aggiorna ora" refreshes the app
 
-## Backup/Restore
+## Browser legacy data: export and restore (not the server backup)
 
+- [ ] Row counts of the legacy tables are shown, zero included
 - [ ] Export button downloads a `.json` file
 - [ ] Exported file is valid JSON with `version` and `exportedAt` fields
 - [ ] Restore shows confirmation dialog before proceeding
-- [ ] Import of valid backup restores data and refreshes the page
+- [ ] Import of valid file restores the legacy data of this browser and refreshes the page
 - [ ] Import of invalid file shows "File di backup non valido o corrotto" error

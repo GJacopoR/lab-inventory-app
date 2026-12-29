@@ -25,22 +25,32 @@ export interface AppBackup {
   documents: Document[];
 }
 
+/** The 10 legacy local tables covered by export and restore. */
+export const BACKUP_TABLES = [
+  'suppliers', 'products', 'inventoryItems', 'inventoryLots', 'inventoryMovements',
+  'recipes', 'recipeIngredients', 'productionBatches', 'recipePreparations', 'documents',
+] as const;
+
+export type BackupCounts = Record<(typeof BACKUP_TABLES)[number], number>;
+
+/** Rows in each exported table, shown in Settings so nobody takes the export for the server data (D56). */
+export async function countBackupData(): Promise<BackupCounts> {
+  const counts = await Promise.all(BACKUP_TABLES.map((t) => db[t].count()));
+  return Object.fromEntries(BACKUP_TABLES.map((t, i) => [t, counts[i]])) as BackupCounts;
+}
+
 /** Validate backup structure - exported for testing */
 export function validateBackup(data: unknown): data is AppBackup {
   if (typeof data !== 'object' || data === null) return false;
   const b = data as Record<string, unknown>;
   if (b.version !== '1.0') return false;
   if (typeof b.exportedAt !== 'string') return false;
-  // Check required arrays exist
-  const arrays = ['suppliers', 'products', 'inventoryItems', 'inventoryLots',
-                  'inventoryMovements', 'recipes', 'recipeIngredients',
-                  'productionBatches', 'recipePreparations', 'documents'];
   // Legacy key from pre-v2 backups: optional, but must be an array when present.
   if (b.users !== undefined && !Array.isArray(b.users)) return false;
-  return arrays.every(k => Array.isArray(b[k]));
+  return BACKUP_TABLES.every(k => Array.isArray(b[k]));
 }
 
-/** Export all app data to a JSON-serializable structure */
+/** Export the legacy data of this browser (never the server data) to a JSON-serializable structure */
 export async function exportBackup(): Promise<AppBackup> {
   const backup: AppBackup = {
     version: '1.0',
@@ -59,19 +69,23 @@ export async function exportBackup(): Promise<AppBackup> {
   return backup;
 }
 
-/** Import and restore backup data. Returns count of restored items. */
+/**
+ * Import and restore backup data. Returns count of restored items.
+ * Clear and load share one transaction: if a row cannot be added, Dexie undoes the clear too and the
+ * data of this browser stays as it was.
+ */
 export async function restoreBackup(data: unknown, clearFirst: boolean = true): Promise<number> {
   if (!validateBackup(data)) {
     throw new Error('File di backup non valido o corrotto');
   }
 
-  if (clearFirst) {
-    // Clear all tables in reverse order of dependencies
-    await db.transaction('rw', [
-      db.recipePreparations, db.productionBatches, db.recipeIngredients, db.recipes,
-      db.inventoryMovements, db.inventoryLots, db.inventoryItems,
-      db.documents, db.products, db.suppliers
-    ], async () => {
+  await db.transaction('rw', [
+    db.suppliers, db.products, db.inventoryItems, db.inventoryLots,
+    db.inventoryMovements, db.recipes, db.recipeIngredients, db.productionBatches,
+    db.recipePreparations, db.documents
+  ], async () => {
+    if (clearFirst) {
+      // Clear all tables in reverse order of dependencies
       await Promise.all([
         db.recipePreparations.clear(),
         db.productionBatches.clear(),
@@ -84,17 +98,8 @@ export async function restoreBackup(data: unknown, clearFirst: boolean = true): 
         db.products.clear(),
         db.suppliers.clear(),
       ]);
-    });
-  }
-
-  let total = 0;
-  await db.transaction('rw', [
-    db.suppliers, db.products, db.inventoryItems, db.inventoryLots,
-    db.inventoryMovements, db.recipes, db.recipeIngredients, db.productionBatches,
-    db.recipePreparations, db.documents
-  ], async () => {
-    // Count returned by bulkAdd is number of items added (length of array)
-    const counts = await Promise.all([
+    }
+    await Promise.all([
       db.suppliers.bulkAdd(data.suppliers),
       db.products.bulkAdd(data.products),
       db.inventoryItems.bulkAdd(data.inventoryItems),
@@ -106,8 +111,8 @@ export async function restoreBackup(data: unknown, clearFirst: boolean = true): 
       db.recipePreparations.bulkAdd(data.recipePreparations),
       db.documents.bulkAdd(data.documents),
     ]);
-    total = counts.reduce((sum, arr) => sum + arr.length, 0);
   });
 
-  return total;
+  // Not from bulkAdd: it returns the last key, undefined for an empty table.
+  return BACKUP_TABLES.reduce((sum, t) => sum + data[t].length, 0);
 }

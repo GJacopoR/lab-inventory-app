@@ -32,6 +32,27 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('Login', () => {
+  it('suggerimenti degli account demo solo nelle build di sviluppo (D56)', async () => {
+    const placeholders = async (dev: boolean) => {
+      vi.stubEnv('DEV', dev);
+      vi.resetModules();
+      const { default: Page } = await import('./Login');
+      render(<MemoryRouter><Page /></MemoryRouter>);
+      const found = [...document.querySelectorAll('input')].map((i) => i.getAttribute('placeholder'));
+      cleanup();
+      vi.unstubAllEnvs();
+      return found;
+    };
+    expect(await placeholders(true)).toEqual(['admin, operatore, o lettura', 'password']);
+    expect(await placeholders(false)).toEqual([null, null]);
+  });
+
+  it('i due campi hanno un nome per i lettori di schermo anche senza suggerimenti (D56)', () => {
+    render(<MemoryRouter><Login /></MemoryRouter>);
+    expect(screen.getByLabelText('Username')).toHaveAttribute('type', 'text');
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
+  });
+
   it.each([
     [{ isAxiosError: true, response: { status: 401, data: { detail: 'Credenziali non valide' } } }, 'Credenziali non valide.'],
     [{ isAxiosError: true, response: { status: 429, data: { detail: 'Troppi tentativi di accesso falliti: riprova tra 11 minuti' }, headers: {} } },
