@@ -187,7 +187,7 @@ const IngredientGroup: React.FC<{
           </span>
         </label>
       ))}
-      <div className="flex flex-wrap gap-2">
+      <div className={`flex flex-wrap gap-2 ${rows.length === 0 ? 'mt-2' : ''}`}>
         {hidden > 0 && (
           <Button type="button" variant="secondary" className="min-h-[44px] text-sm" aria-label={`${hidden === 1 ? 'Mostra un altro lotto' : `Mostra altri ${hidden} lotti`} di ${name}`} onClick={() => { setExpanded(true); onMoved(); }}>
             {hidden === 1 ? 'Mostra un altro' : `Mostra altri ${hidden}`}
