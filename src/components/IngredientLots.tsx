@@ -75,11 +75,7 @@ export const IngredientLots: React.FC<IngredientLotsProps> = ({
           setUsable(found);
           setFailed(false);
         },
-        () => {
-          if (!current) return;
-          setUsable(null); // quelli letti prima possono non valere più
-          setFailed(true);
-        },
+        () => current && setFailed(true),
       )
       .then(() => current && setReading(false));
     return () => {
@@ -151,7 +147,7 @@ const IngredientGroup: React.FC<{
 
   const pick = (lot: LotOption) => {
     setPicked((prev) => [...prev, lot]);
-    if (!isChosen(lot)) onToggle(withStock.find((l) => l.id === lot.id) ?? lot);
+    if (!isChosen(lot)) onToggle(lot);
   };
 
   return (

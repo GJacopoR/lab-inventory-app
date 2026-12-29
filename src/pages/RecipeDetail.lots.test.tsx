@@ -177,6 +177,15 @@ describe('Lotti usati nella preparazione (D69)', () => {
     usable[12] = Array.from({ length: 6 }, (_, n) => lot(40 + n, `S-${n + 1}`));
     await openForm();
     expect(lotsOf('Farina 00')).toHaveLength(5);
+    // Uno più in basso scelto da "Altri lotti" si vede subito, con la sua giacenza.
+    allLots = [{ id: 26, product_id: 11, supplier_id: null, quantity: 5, expiry_date: null, no_expiry: true, lot_number: 'F-7' }];
+    click('Altri lotti di Farina 00');
+    fireEvent.focus(group('Farina 00').getByLabelText('Cerca un lotto di Farina 00'));
+    fireEvent.click(await group('Farina 00').findByRole('button', { name: /^F-7/ }));
+    expect(lotsOf('Farina 00')).toHaveLength(6);
+    expect(lotsOf('Farina 00').at(-1)).toBe('F-7 Senza scadenza · Giacenza 5 kg');
+    expect(box(/^F-7/)).toBeChecked();
+    fireEvent.click(box(/^F-7/));
     expect(group('Sale').getByRole('button', { name: 'Mostra un altro lotto di Sale' })).toHaveTextContent('Mostra un altro');
     const more = group('Farina 00').getByRole('button', { name: 'Mostra altri 3 lotti di Farina 00' });
     expect(more).toHaveTextContent('Mostra altri 3');

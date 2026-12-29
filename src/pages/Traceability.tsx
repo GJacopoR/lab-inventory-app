@@ -9,7 +9,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '../components/ui/Button';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { CorrectLots } from '../components/CorrectLots';
-import { FIELD_CLASS, HINT_CLASS, LABEL_CLASS, WARNING_CLASS } from '../components/catalog/shared';
+import { FIELD_CLASS, HINT_CLASS, LABEL_CLASS } from '../components/catalog/shared';
 import { useCapabilities } from '../auth/AuthContext';
 import { readableError } from '../hooks/usePagedList';
 import { getPreparationBackend } from '../repositories/recipeBackendRepository';
@@ -129,21 +129,14 @@ const Traceability: React.FC = () => {
   );
 };
 
-/** Lettura dal server con "Riprova"; la risposta arrivata dopo aver lasciato la vista si scarta. */
+/** Lettura dal server all'apertura di una vista, con "Riprova". */
 function useAnswer<T>(read: () => Promise<T>, errorText: string) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let current = true;
     setError(null);
-    read().then(
-      (found) => current && setData(found),
-      (err) => current && setError(readableError(err, errorText)),
-    );
-    return () => {
-      current = false;
-    };
+    read().then(setData, (err) => setError(readableError(err, errorText)));
   }, [attempt]);
   const waiting = error ? (
     <div className="space-y-2">
@@ -251,14 +244,16 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
           {lot.loadVoided && <p className={`mt-2 ${AMBER_CLASS}`}>Carico annullato: la merce non risulta arrivata.</p>}
         </div>
         {possibleTotal > 0 && (
-          <div role="note" data-testid="possible-warning" className={`${WARNING_CLASS} text-base font-medium [overflow-wrap:anywhere]`}>
-            <p>
-              {possibleTotal === 1
-                ? `${preparationsTotal > 0 ? "Un'altra" : 'Una'} preparazione con ${lot.productName} non ha il lotto indicato: potrebbe averlo usato.`
-                : `${preparationsTotal > 0 ? 'Altre ' : ''}${possibleTotal} preparazioni con ${lot.productName} non hanno il lotto indicato: potrebbero averlo usato.`}{' '}
-              L&apos;elenco è in fondo alla pagina.
-            </p>
-          </div>
+          <p
+            role="note"
+            data-testid="possible-warning"
+            className="rounded-xl border border-amber-400 bg-amber-50 p-4 font-medium text-amber-900 dark:border-amber-600 dark:bg-amber-900/20 dark:text-amber-200 [overflow-wrap:anywhere]"
+          >
+            {possibleTotal === 1
+              ? `${preparationsTotal > 0 ? "Un'altra" : 'Una'} preparazione con ${lot.productName} non ha il lotto indicato: potrebbe averlo usato.`
+              : `${preparationsTotal > 0 ? 'Altre ' : ''}${possibleTotal} preparazioni con ${lot.productName} non hanno il lotto indicato: potrebbero averlo usato.`}{' '}
+            L&apos;elenco è in fondo alla pagina.
+          </p>
         )}
       </section>
 
