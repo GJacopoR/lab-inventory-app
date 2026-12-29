@@ -153,6 +153,7 @@ La **cartella di stato** (default `deploy/lan/state/`, esclusa da git; altriment
 | `secrets/backend` | `DATABASE_URL`, `JWT_SECRET` | 600 |
 | `certs/fullchain.pem`, `certs/privkey.pem` | Certificato e chiave per nginx (se `LAN_CERT_DIR` non è impostata) | 644 / 600 |
 | `backups/` | Backup locali (default di `LAN_BACKUP_DIR`, §8) | 700, file 600 |
+| `logs/` | Log di backend e web delle versioni sostituite da ogni update o tolte dal rollback automatico (§9.2); ultimi 5 file | 700, file 600 |
 | `release.current`, `release.previous`, `releases.log` | Versione in esercizio, versione per il rollback, storico di update e rollback (§9); nessun segreto | 644 |
 
 **Fuso orario del laboratorio** (D43): la chiave facoltativa `LAN_LAB_TIMEZONE` di `lan.conf` (default
@@ -242,6 +243,27 @@ curl -s https://<nome>/ready                       # {"db": true, "ocr": true}, 
 
 `docker compose down -v` (o `docker volume prune`) cancella DB, upload e modelli OCR:
 `lan-compose.sh` lo rifiuta; non va eseguito a mano.
+
+**Leggere i log (D26)**. Una riga per richiesta nel backend e una in nginx, con lo stesso
+identificativo tra parentesi quadre:
+
+```text
+2026-12-27T14:32:05.123+00:00 INFO app.access [4f0c…] GET /api/v1/products 200 12 ms utente=3
+2026-12-27T14:32:05+00:00 200 0.014 s backend=0.013 [4f0c…] "GET /api/v1/products HTTP/2.0" 812
+```
+
+- L'ora ha il fuso scritto accanto (nei container è UTC: +1 ora in inverno, +2 con l'ora legale).
+- Un errore 500 dà al dispositivo l'intestazione `X-Request-ID` e il campo `request_id`: cercando quel
+  codice nei log del backend si trova il traceback.
+- `app.auth` registra accessi riusciti e rifiutati (con il motivo), uscite e sessioni revocate.
+- Nessun dato personale: niente testo cercato, corpo, password, cookie, e-mail o IP; l'utente è solo il
+  suo id. Dei messaggi di errore di database e validazione resta il tipo, perché riportano i valori.
+- I controlli di salute riusciti (`/health`, `/ready`) non si scrivono, quelli falliti sì. `scaduto` vuol
+  dire che chi controllava (Docker aspetta 4 s) ha chiuso prima della risposta: di solito è l'OCR che
+  accetta la connessione e non risponde (`./inventory logs ocr`).
+- Fanno eccezione le poche righe di avvio del processo principale di uvicorn, senza data
+  (`./inventory logs` le mostra comunque; `scripts/lan-compose.sh logs -t` aggiunge l'ora di Docker), e i
+  messaggi di errore propri di nginx, che riportano la richiesta intera e l'IP.
 
 Smoke test attraverso nginx con un utente admin (scrive dati di prova con prefisso
 `LAN-SMOKE`, quindi non va lanciato su un'installazione con dati reali):
@@ -585,13 +607,16 @@ ordine:
 3. **backup** completo (§8): se fallisce, l'update non parte;
 4. **`check-data`** con la nuova immagine sul DB in uso: con violazioni l'update non parte
    (runbook-m1b §7);
-5. **fermo** di backend e web e **migrazione** (`alembic upgrade head`) in un container una
+5. copia dei **log** di backend e web in `<stato>/logs/<versione>-<data UTC>.txt` (i container nuovi
+   partono con i log vuoti): ultime 100.000 righe e al massimo 10 MB per servizio, ultimi 5 file; se
+   non riesce, un avviso e l'update prosegue. Poi **fermo** di backend e web e **migrazione** (`alembic upgrade head`) in un container una
    tantum con la nuova immagine. Le migrazioni girano in un'unica transazione: se una fallisce lo
    schema resta com'era e **riparte la versione precedente**;
 6. **switch**: `LAN_IMAGE_TAG` in `lan.conf`, `git checkout --detach <tag>`, avvio con attesa dei
    controlli di salute, verifica dell'immagine del backend, di `/ready` dal backend e attraverso
    nginx;
-7. se la nuova versione non diventa sana: **rollback automatico** (§9.3), salvo `--no-auto-rollback`.
+7. se la nuova versione non diventa sana: copia dei suoi log in `<stato>/logs/`, come al passo 5, e
+   **rollback automatico** (§9.3), salvo `--no-auto-rollback`.
 
 Il servizio resta fermo solo tra il passo 5 e la fine del 6 (nelle prove: 12-18 s). Il servizio
 OCR e il database (immagine `postgres`) non vengono toccati. Le immagini delle versioni precedenti
@@ -642,6 +667,10 @@ o più vecchio di 36 ore, certificato in scadenza entro 14 giorni; soglie in
 controllo periodico (cron o monitoraggio).
 
 ### 9.5 Se qualcosa va storto
+
+Dopo un rollback automatico la causa si cerca nei log salvati della versione tolta,
+`<stato>/logs/<tag nuovo>-<data UTC>.txt`: `lan-compose.sh logs` mostra ormai solo quella tornata in
+esercizio.
 
 | Situazione | Stato dopo lo script | Cosa fare |
 |---|---|---|

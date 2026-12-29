@@ -51,6 +51,7 @@ case "$args" in
   *"alembic downgrade"*) [ "\${FAKE_FAIL:-}" = downgrade ] && exit 1; echo "$last" > "$S/rev" ;;
   *"run --rm --no-deps -T migrate"*) [ "\${FAKE_FAIL:-}" = migrate ] && exit 1; echo "$FAKE_NEW_REV" > "$S/rev" ;;
   *"exec -T backend python -c"*) if [ -f "$S/ready-fail" ]; then rm -f "$S/ready-fail"; exit 1; fi; echo '{"db":true,"ocr":false}' ;;
+  *" logs "*) [ "\${FAKE_FAIL:-}" = logs ] && exit 1; echo "2026-12-27T10:00:00Z riga di $last" ;;
   *) : ;;
 esac
 exit 0
@@ -165,6 +166,66 @@ test('update v1 -> v2: build, backup, check-data, fermo, migrazione, switch, avv
   assert.ok(!fs.existsSync(path.join(sb.state, '.lock')), 'lock rilasciato');
   assert.match(res.out, /UPDATE COMPLETATO: v1 -> v2/);
   assert.equal(sb.run('lan-update.sh', ['v2']).out.includes('nulla da fare'), true);
+});
+
+test('update: i log della versione vecchia si salvano prima del fermo, 600 in cartella 700, ultimi 5 file (D26)', () => {
+  const sb = sandbox();
+  const dir = path.join(sb.state, 'logs');
+  fs.mkdirSync(dir, { mode: 0o755 });
+  const old = [1, 2, 3, 4, 5, 6].map((n) => `v0-2026120${n}T100000Z.txt`);
+  old.forEach((name, i) => {
+    fs.writeFileSync(path.join(dir, name), 'vecchio');
+    fs.utimesSync(path.join(dir, name), 1000 + i, 1000 + i);
+  });
+  fs.writeFileSync(path.join(dir, 'appunti.txt'), 'non è un log salvato');
+  const res = sb.run('lan-update.sh', ['v2'], { FAKE_WEB: '1' });
+  assert.equal(res.code, 0, res.out);
+  assertOrder(sb.dockerLog(), ['app.cli check-data', 'logs --no-color --timestamps --tail 100000 backend', '--tail 100000 web', 'stop backend web']);
+  const names = fs.readdirSync(dir).sort();
+  const saved = names.filter((n) => /^v1-\d{8}T\d{6}Z\.txt$/.test(n));
+  assert.equal(saved.length, 1, names.join(' '));
+  assert.deepEqual(names, ['appunti.txt', ...old.slice(2), saved[0]]);
+  const text = fs.readFileSync(path.join(dir, saved[0]), 'utf8');
+  assert.match(text, /=== backend \(v1\)\n.*riga di backend\n=== web \(v1\)\n.*riga di web\n/);
+  assert.equal((fs.statSync(path.join(dir, saved[0])).mode & 0o777).toString(8), '600');
+  assert.equal((fs.statSync(dir).mode & 0o777).toString(8), '700');
+});
+
+test('update: log non salvabili → avviso, l’update va avanti e non lascia file a metà (D26)', () => {
+  const failing = sandbox();
+  const res = failing.run('lan-update.sh', ['v2'], { FAKE_FAIL: 'logs' });
+  assert.equal(res.code, 0, res.out);
+  assert.match(res.out, /log della versione v1 non salvati; l'update prosegue/);
+  assert.equal(failing.confTag(), 'v2');
+  assert.deepEqual(fs.readdirSync(path.join(failing.state, 'logs')), []);
+  const blocked = sandbox();
+  fs.writeFileSync(path.join(blocked.state, 'logs'), 'un file al posto della cartella');
+  const other = blocked.run('lan-update.sh', ['v2']);
+  assert.equal(other.code, 0, other.out);
+  assert.match(other.out, /non salvati/);
+  assert.equal(blocked.confTag(), 'v2');
+});
+
+test('update: nuova versione non sana → i suoi log si salvano prima del rollback automatico (D26)', () => {
+  const sb = sandbox();
+  fs.writeFileSync(path.join(sb.fake, 'ready-fail'), '');
+  const res = sb.run('lan-update.sh', ['v2']);
+  assert.match(res.out, /ROLLBACK COMPLETATO: v2 -> v1/);
+  // Il rollback ricrea i container: dopo, i log della v2 non ci sono più.
+  assertOrder(sb.dockerLog(), ['up -d --wait', 'logs --no-color', 'alembic downgrade']);
+  const dir = path.join(sb.state, 'logs');
+  const names = fs.readdirSync(dir).sort();
+  assert.deepEqual(names.map((n) => n.replace(/\d{8}T\d{6}Z/, 'DATA')), ['v1-DATA.txt', 'v2-DATA.txt']);
+  assert.match(fs.readFileSync(path.join(dir, names[1]), 'utf8'), /=== backend \(v2\)\n.*riga di backend\n/);
+  assert.ok(res.out.includes(`Log della versione v2 salvati in ${path.join(dir, names[1])}.`), res.out);
+
+  // Log non salvabili: il rollback si fa lo stesso.
+  const failing = sandbox();
+  fs.writeFileSync(path.join(failing.fake, 'ready-fail'), '');
+  const other = failing.run('lan-update.sh', ['v2'], { FAKE_FAIL: 'logs' });
+  assert.match(other.out, /log della versione v2 non salvati; il rollback prosegue/);
+  assert.match(other.out, /ROLLBACK COMPLETATO: v2 -> v1/);
+  assert.equal(failing.confTag(), 'v1');
 });
 
 test('update con web: build di backend e web, /ready controllato anche attraverso nginx', () => {

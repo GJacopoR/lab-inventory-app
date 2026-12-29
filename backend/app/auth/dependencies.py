@@ -1,4 +1,5 @@
 """FastAPI authentication dependencies."""
+import logging
 from typing import Optional
 
 from fastapi import Cookie, Depends, HTTPException, Request, status
@@ -8,7 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.security import decode_token
 from app.config import settings
 from app.database import get_db
+from app.logging_config import log_user
 from app.models import CapabilityEnum, RefreshSession, User
+
+logger = logging.getLogger("app.auth")
 
 
 async def get_current_user(
@@ -48,6 +52,7 @@ async def get_current_user(
     if not user or not user.is_active:
         raise credentials_exception
 
+    log_user(user.id)
     return user
 
 
@@ -105,6 +110,7 @@ async def validate_refresh_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Sessione non valida",
         )
+    log_user(session.user_id)
 
     # Tolleranza (PR-11, audit D28): un token ruotato da meno di refresh_reuse_grace_seconds
     # (refresh concorrente da un'altra scheda) è accettato senza revocare tutte le sessioni.
@@ -128,6 +134,7 @@ async def validate_refresh_token(
             .values(revoked_at=datetime.now(timezone.utc))
         )
         await db.commit()
+        logger.warning("Rinnovo con una sessione già usata: revocate tutte, utente=%s", session.user_id)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token riutilizzato: tutte le sessioni sono state revocate",

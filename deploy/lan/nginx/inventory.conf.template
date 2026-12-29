@@ -5,6 +5,14 @@
 # worker, rate limit sul login, upload documenti fino a 50 MB, /health e /ready.
 # Certificati montati in /etc/nginx/certs (fullchain.pem, privkey.pem): vedi docs/release/lan-install.md.
 
+# Righe di accesso (D26): data con fuso, durata totale e del backend, e lo stesso identificativo che
+# compare nei log del backend. Niente query string (le ricerche contengono nomi), IP o browser.
+map $request_uri $inventory_log_path {
+    ~^(?<inventory_path>[^?]*) $inventory_path;
+}
+log_format inventory '$time_iso8601 $status $request_time s backend=$upstream_response_time '
+                     '[$request_id] "$request_method $inventory_log_path $server_protocol" $body_bytes_sent';
+
 upstream inventory_backend {
     # Servizio "backend" della rete interna di Compose (nessuna porta pubblicata).
     server backend:8000;
@@ -16,6 +24,7 @@ server {
     listen 80;
     listen [::]:80;
     server_name _;
+    access_log /var/log/nginx/access.log inventory;
 
     location = /nginx-health {
         access_log off;
@@ -33,6 +42,7 @@ server {
     listen [::]:443 ssl;
     http2 on;
     server_name ${LAN_SERVER_NAME};
+    access_log /var/log/nginx/access.log inventory;
 
     # Origine pubblica (nome:porta HTTPS pubblicata) inoltrata al backend come Host: è da lì che
     # il backend costruisce gli URL assoluti dei suoi redirect (es. 307 /products/ → /products).

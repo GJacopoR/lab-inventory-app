@@ -12,8 +12,10 @@ from app.api.v1 import api_router
 from app.api.v1.health import router as health_router
 from app.config import settings
 from app.database import close_db, engine
+from app.logging_config import RequestLogMiddleware, configure_logging
 from app.startup_checks import check_jwt_secret, warn_if_schema_outdated
 
+configure_logging()  # D26: data, id della richiesta, nessun dato personale
 logger = logging.getLogger("app")
 
 
@@ -50,6 +52,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Ultimo aggiunto = più esterno: id della richiesta e riga di accesso per ogni risposta (D26).
+app.add_middleware(RequestLogMiddleware)
 
 
 @app.exception_handler(IntegrityError)
