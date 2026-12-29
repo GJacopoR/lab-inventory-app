@@ -49,12 +49,14 @@ async function cacheSupplier(supplier: SupplierListItem): Promise<void> {
  *   to the full backend list.
  */
 export async function listSuppliersFromBackend(
-  filter?: { fetchAll?: boolean; search?: string; limit?: number }
+  filter?: { fetchAll?: boolean; search?: string; order?: 'name'; skip?: number; limit?: number }
 ): Promise<SupplierListItem[]> {
   if (!filter?.fetchAll) {
     // Ricerca lato server (D31): search e limit solo se indicati, altrimenti come prima.
     const params: Record<string, string | number> = {};
     if (filter?.search) params.search = filter.search;
+    if (filter?.order) params.order = filter.order;
+    if (filter?.skip !== undefined) params.skip = filter.skip;
     if (filter?.limit !== undefined) params.limit = filter.limit;
     const response = await apiClient.get<SupplierListItem[]>(
       API_BASE,
@@ -88,10 +90,10 @@ export async function createSupplierBackend(data: {
   return supplier;
 }
 
-/** Update a supplier via backend, then update the local cache. */
+/** Update a supplier via backend, then update the local cache. Campi assenti = invariati, `null` = tolti. */
 export async function updateSupplierBackend(
   id: number,
-  data: { name?: string; contact?: string }
+  data: { name?: string; contact?: string | null }
 ): Promise<SupplierDto> {
   const response = await apiClient.patch<SupplierDto>(`${API_BASE}/${id}`, data);
   const supplier = mapSupplier(response.data);

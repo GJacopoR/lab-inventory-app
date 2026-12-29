@@ -682,13 +682,15 @@ nuova. Procedura per i telefoni e come sbloccarne uno rimasto sulla versione vec
 
 **Update alla migrazione 014 (allergeni da verificare)**: dopo l'update tutti i prodotti sono "da
 verificare" e le nuove preparazioni restano bloccate finché un operatore o un admin non conferma gli
-allergeni degli ingredienti (dalla ricetta, "Verifica <prodotto>"). Conviene farlo prima dell'inizio del
+allergeni degli ingredienti (da Catalogo, che con il filtro "Allergeni da verificare" li elenca tutti, oppure
+dalla ricetta, "Verifica <prodotto>"). Conviene farlo prima dell'inizio del
 lavoro. Le etichette già create si ristampano, con un avviso. Il rollback toglie solo le conferme:
 allergeni e tracce restano, e un nuovo update riparte con tutto da verificare.
 
 **Update alla migrazione 015 (scadenza dei lotti)**: i carichi da documento chiedono per ogni riga la scadenza
 oppure "Senza scadenza". Un telefono con l'app non aggiornata riceve un rifiuto con un messaggio: va toccato
-"Aggiorna ora". I lotti già caricati senza data risultano "Non indicata" in Inventario. Il rollback toglie
+"Aggiorna ora". I lotti già caricati senza data risultano "Non indicata" in Inventario e si
+correggono da Catalogo, aprendo il prodotto. Il rollback toglie
 solo la scelta "Senza scadenza"; date, fornitori e giacenze restano.
 
 ### 9.3 Rollback

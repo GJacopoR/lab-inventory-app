@@ -102,6 +102,19 @@ describe('productRepository', () => {
   });
 });
 
+describe('Catalogo (D68)', () => {
+  it('ordine per nome e filtro degli allergeni; nome del fornitore e allergeni non finiscono nella cache', async () => {
+    const row = { ...backendProduct(1), default_supplier_name: 'Molino Rossi', allergens: ['milk'], may_contain: ['nuts'], allergens_verified_at: '2026-12-20T10:00:00Z' };
+    mockGet.mockResolvedValue({ data: [row] } as any);
+
+    const [listed] = await listProductsFromBackend({ order: 'name', allergensUnverified: true, skip: 50, limit: 50 });
+
+    expect(mockGet).toHaveBeenCalledWith('/products', { params: { order: 'name', allergens_unverified: 'true', skip: 50, limit: 50 } });
+    expect(listed).toMatchObject({ defaultSupplierName: 'Molino Rossi', allergens: ['milk'], mayContain: ['nuts'], allergensVerifiedAt: '2026-12-20T10:00:00Z' });
+    expect(Object.keys(cache.rows.get(1)!).sort()).toEqual(['defaultSupplierId', 'defaultUnit', 'id', 'name']);
+  });
+});
+
 describe('cache safety for products and suppliers (audit D05)', () => {
   it('le liste complete (fetchAll) non toccano le tabelle legacy products e suppliers', async () => {
     legacy.seed([legacyProduct]);

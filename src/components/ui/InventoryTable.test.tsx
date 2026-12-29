@@ -16,6 +16,8 @@ const detail = {
   ],
 };
 
+const caps = vi.hoisted(() => ({ canEdit: true }));
+vi.mock('../../auth/AuthContext', () => ({ useCapabilities: () => caps }));
 vi.mock('../../hooks/useInventory', () => ({
   useInventory: () => ({
     items: [{ product_id: 5, name: 'Pomodori pelati', unit: 'kg', total_quantity: 25, unlotted_quantity: 0, lot_count: 2, earliest_expiry: '2027-03-31' }],
@@ -57,5 +59,15 @@ describe('InventoryTable (D38)', () => {
     const lotTables = within(desktop).getAllByRole('table');
     expect(lotTables.length).toBe(2); // elenco prodotti + lotti del prodotto aperto
     expect(within(lotTables[1]).getByText('31/03/2027')).toBeInTheDocument();
+  });
+
+  it.each([true, false])('collegamento al prodotto nel Catalogo solo con canEdit (%s) (D68)', async (canEdit) => {
+    caps.canEdit = canEdit;
+    const { container } = render(<MemoryRouter><InventoryTable /></MemoryRouter>);
+    const mobile = within(container.querySelector('.md\\:hidden') as HTMLElement);
+    fireEvent.click(mobile.getByRole('button', { name: 'Dettagli' }));
+    await mobile.findByTestId('inventory-lot-cards');
+    const links = mobile.queryAllByRole('link', { name: /Modifica prodotto e lotti/ }).map((a) => a.getAttribute('href'));
+    expect(links).toEqual(canEdit ? ['/catalog?product=5'] : []);
   });
 });

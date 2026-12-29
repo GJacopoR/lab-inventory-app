@@ -12,6 +12,7 @@ src/
 ├── pages/                # Route-level components
 │   ├── Dashboard.tsx
 │   ├── Inventory.tsx
+│   ├── Catalog.tsx       # Products (with their lots) and suppliers: list, create, correct (D68)
 │   ├── Recipes.tsx
 │   ├── RecipeDetail.tsx  # Preparation workflow + inline label preview
 │   ├── Documents.tsx     # OCR-assisted intake
@@ -329,8 +330,24 @@ Rules:
 - Layout (D38): below `md` products and their "Lotti con giacenza" are stacked cards (lot number, quantity, expiry, supplier) that wrap long values and never exceed the screen; from `md` up both are tables. Dates use the app language (`it-IT`), not the device locale. Covered by `tests/e2e/inventory-mobile.spec.ts` on the `mobile-iphone` and `mobile-android` Playwright projects.
 - `lot_count` and `earliest_expiry` count only lots with positive stock; products whose stock is zero are not listed.
 - `Lot.quantity` is **not** stock: a lot created via `POST /lots` without movements does not appear (column still disconnected, audit D08 → PR-9).
-- The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>`. The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
+- The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>` and, with `canEdit`, to the product in the catalog (`/catalog?product=<id>`). The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
 - Recipes and Labels read products and stock from the backend since PR-12b; the local inventory tables are legacy data, written only by the development seed.
+
+## Catalog: products, suppliers and lots (D68)
+
+`/catalog` (`src/pages/Catalog.tsx`, every role) has two views kept in the URL (`?view=products|suppliers`); `?product=<id>` opens a product. Lists come from the server ordered by name, 50 at a time with "Carica altri" (`src/hooks/usePagedList.ts`: only the answer to the last search counts, and after a change every page already open is read again); cards below `md`, a table from `md` up. Creating needs `canCreate`, correcting `canEdit`; nothing is deleted here.
+
+- **Product window** (`src/components/catalog/`): name, unit, code, usual supplier, allergens (`ProductLabelModal`, D49) and all its lots, newest first. "Nuovo prodotto" is `QuickProductModal`. Only the changed fields are sent, so the last save wins field by field.
+- **Unit lock**: quantities of lots and movements are written in the product unit, so `PATCH /products/{id}` refuses another `default_unit` with 409 `product_unit_locked` once the product has a lot or a movement (`unit_locked` in the product detail; the page disables the field and says why, and only an explicit `false` enables it: after a rollback the previous server neither sends it nor refuses the change). To fix a wrong unit: rename the product, create a new one, replace it in the recipes. A new unit must be one of `backend/app/units.py` (422 `unit_unknown`).
+- **Lots**: number, supplier, expiry date or "Senza scadenza" (`PATCH /lots/{id}`). The initial quantity is only shown, next to the current stock of the lot (`GET /movements/stock`): stock is corrected from the Movements page. Changing the supplier of a lot does not rewrite its movements.
+- **Names**: a name already used (ignoring case and extra spaces) is a warning to confirm; for a new supplier or product the existing one is offered instead. A duplicated code or lot number is refused by the database (409 `integrity_conflict`) and explained in the window.
+- With unsaved data the windows ask before closing, like the recipe form (D53).
+
+| Endpoint | Optional parameters added (defaults unchanged) |
+|----------|------------------------------------------------|
+| `GET /api/v1/products` | `order=name` (ignoring case, then id), `allergens_unverified=true`; each row has `default_supplier_name` |
+| `GET /api/v1/suppliers` | `order=name` |
+| `GET /api/v1/lots` | `order=newest` (id descending); each row has `supplier_name` |
 
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 

@@ -14,9 +14,10 @@
  *  1. Login as E2E admin → dashboard
  *  2. Role-based navigation: Settings visible for admin
  *  3. Main pages accessible (inventory, recipes, documents, labels)
- *  4. Suppliers catalog API: CRUD via direct fetch (no UI exists yet)
+ *  4. Suppliers catalog API: CRUD via direct fetch
  *  5. Products catalog API: CRUD via direct fetch
  *  6. Unauthenticated API calls return 401
+ *  7. Catalog page at 375 px (D68): product to verify, name, lot expiry, new supplier
  */
 
 import { test, expect } from '@playwright/test';
@@ -232,6 +233,111 @@ test.describe('E2E D53 - Modifica, archiviazione e ripristino di una ricetta', (
     await expect(page.getByTestId('recipe-archived')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Modifica ricetta' })).toBeVisible();
     expect((await (await apiFetch(`/api/v1/recipes/${id}`, { token })).json()).archived_at).toBeNull();
+  });
+});
+
+test.describe('E2E D68 - Catalogo', () => {
+  /** Nessuna parte della pagina o della finestra aperta esce di lato. */
+  async function expectNoOverflow(page, where: string) {
+    const wide = await page.evaluate(() =>
+      [document.documentElement, ...document.querySelectorAll('main, .fixed .overflow-y-auto')]
+        .filter((el) => el.scrollWidth > el.clientWidth)
+        .map((el) => `${el.tagName} ${el.scrollWidth} > ${el.clientWidth}`));
+    expect(wide, where).toEqual([]);
+  }
+
+  test('375 px: prodotto da verificare, allergeni, nome, lotto "Senza scadenza", nuovo fornitore', async ({ page }) => {
+    const token = await getAccessToken();
+    const tag = Date.now();
+    const name = `E2E D68 Farina ${tag}`;
+    const post = async (path: string, body: unknown) => {
+      const res = await apiFetch(path, { method: 'POST', token, body });
+      expect(res.status).toBe(201);
+      return res.json();
+    };
+    const product = await post('/api/v1/products', { name, default_unit: 'kg', allergens: ['cereals_containing_gluten'] });
+    // Numero lungo e senza spazi: è il caso che allarga la pagina.
+    const lotNumber = `L${tag}-0123456789-ABCDEFGHIJ-0123456789`;
+    const lot = await post('/api/v1/lots', { product_id: product.id, lot_number: lotNumber, quantity: 2.5 });
+
+    await page.context().clearCookies();
+    await login(page);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await page.locator('nav').getByRole('link', { name: 'Catalogo' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Catalogo' })).toBeVisible();
+
+    // Il prodotto si trova con il filtro, senza passare da una ricetta.
+    await page.getByLabel('Allergeni da verificare').check();
+    await page.getByLabel('Cerca prodotto').fill(name);
+    const card = page.getByTestId('catalog-product');
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText('Da verificare');
+    await expectNoOverflow(page, 'elenco dei prodotti');
+
+    await card.getByRole('button').click();
+    const form = page.getByTestId('product-form');
+    await expect(form.getByLabel('Nome', { exact: true })).toHaveValue(name);
+    await expect(form.getByTestId('unit-locked')).toContainText('scritte in kg');
+    await expect(page.getByTestId('catalog-lot')).toContainText('Non indicata');
+    await expectNoOverflow(page, 'finestra del prodotto');
+
+    await page.getByRole('button', { name: 'Allergeni', exact: true }).click();
+    await page.getByRole('button', { name: 'Confermo gli allergeni' }).click();
+    await expect(page.getByTestId('product-allergens')).toContainText('Cereali contenenti glutine');
+
+    // Esc con una modifica: domanda, e quanto scritto resta.
+    const renamed = `${name} integrale`;
+    await form.getByLabel('Nome', { exact: true }).fill(renamed);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('catalog-unsaved')).toBeVisible();
+    await page.getByRole('button', { name: 'Continua a modificare' }).click();
+    const save = form.getByRole('button', { name: 'Salva prodotto' });
+    expect((await save.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await save.click();
+    await expect(form.getByRole('status')).toHaveText('Modifiche salvate.');
+
+    await page.getByRole('button', { name: `Modifica lotto ${lotNumber}` }).click();
+    const lotForm = page.getByTestId('lot-form');
+    await expectNoOverflow(page, 'finestra del lotto');
+    await lotForm.getByLabel('Senza scadenza').check();
+    await expect(lotForm.getByLabel('Scadenza', { exact: true })).toBeDisabled();
+    await lotForm.getByRole('button', { name: 'Salva lotto' }).click();
+    await expect(lotForm).toHaveCount(0);
+    await expect(page.getByTestId('catalog-lot')).toContainText('Senza scadenza');
+
+    const savedProduct = await (await apiFetch(`/api/v1/products/${product.id}`, { token })).json();
+    expect([savedProduct.name, savedProduct.default_unit]).toEqual([renamed, 'kg']);
+    expect(savedProduct.allergens_verified_at).not.toBeNull();
+    const savedLot = await (await apiFetch(`/api/v1/lots/${lot.id}`, { token })).json();
+    expect([savedLot.no_expiry, savedLot.expiry_date, savedLot.quantity]).toEqual([true, null, 2.5]);
+
+    // Verificato: non è più nell'elenco filtrato.
+    await page.getByTestId('product-window').getByRole('button', { name: 'Chiudi' }).click();
+    await expect(page.getByText('Nessun prodotto trovato.')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Fornitori', exact: true }).click();
+    await expect(page).toHaveURL(/\/catalog\?view=suppliers$/);
+    const supplier = `E2E D68 Molino ${tag}`;
+    await page.getByRole('button', { name: 'Nuovo fornitore' }).click();
+    const supplierForm = page.getByTestId('supplier-form');
+    await supplierForm.getByLabel('Nome', { exact: true }).fill(supplier);
+    await supplierForm.getByLabel('Contatto (facoltativo)').fill('Telefono del magazzino');
+    await expectNoOverflow(page, 'finestra del fornitore');
+    await supplierForm.getByRole('button', { name: 'Aggiungi fornitore' }).click();
+    await expect(page.getByText(`Fornitore «${supplier}» aggiunto.`)).toBeVisible();
+    await page.getByLabel('Cerca fornitore').fill(supplier);
+    await expect(page.getByTestId('catalog-supplier')).toHaveCount(1);
+    await expect(page.getByTestId('catalog-supplier')).toContainText('Telefono del magazzino');
+    await expectNoOverflow(page, 'elenco dei fornitori');
+
+    // Lo stesso nome non si aggiunge due volte.
+    await page.getByRole('button', { name: 'Nuovo fornitore' }).click();
+    await supplierForm.getByLabel('Nome', { exact: true }).fill(supplier.toUpperCase());
+    await supplierForm.getByRole('button', { name: 'Aggiungi fornitore' }).click();
+    await expect(page.getByTestId('supplier-twins')).toContainText('già in elenco');
+    const listed = await (await apiFetch(`/api/v1/suppliers?search=${encodeURIComponent(supplier)}`, { token })).json();
+    expect(listed).toHaveLength(1);
   });
 });
 

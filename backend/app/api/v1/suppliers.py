@@ -1,5 +1,5 @@
 """Supplier CRUD API endpoints."""
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, func
@@ -26,11 +26,14 @@ async def list_suppliers(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
     search: Optional[str] = Query(None),
+    order: Literal["id", "name"] = Query("id", description="name: per nome, senza badare alle maiuscole"),
 ) -> List[SupplierListItem]:
     """List suppliers with optional search and pagination."""
     stmt = select(Supplier)
     if search:
         stmt = stmt.where(Supplier.name.ilike(f"%{search}%"))
+    if order == "name":
+        stmt = stmt.order_by(func.lower(Supplier.name))
     stmt = stmt.order_by(Supplier.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     suppliers = result.scalars().all()

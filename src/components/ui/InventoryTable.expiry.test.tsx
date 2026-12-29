@@ -5,6 +5,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const lot = (lot_id: number, extra: object) => ({ lot_id, lot_number: `L${lot_id}`, quantity: 1, ...extra });
+vi.mock('../../auth/AuthContext', () => ({ useCapabilities: () => ({ canEdit: false }) }));
 vi.mock('../../hooks/useInventory', () => ({
   useInventory: () => ({
     items: [{ product_id: 1, name: 'Farina', unit: 'kg', total_quantity: 3, unlotted_quantity: 0, lot_count: 3 }],

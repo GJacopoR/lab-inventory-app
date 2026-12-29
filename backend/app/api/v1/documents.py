@@ -782,8 +782,11 @@ async def create_lots(
                 CreatedProduct(lineIndex=item["lineIndex"], productId=product_id, name=np.name)
             )
 
-        # Valida che il prodotto esista.
-        result = await db.execute(select(Product).where(Product.id == product_id))
+        # Valida che il prodotto esista. FOR KEY SHARE: l'unità letta qui non cambia fino al commit (D68);
+        # senza, 5 kg convertiti mentre il Catalogo passa il prodotto a g diventerebbero 5 g.
+        result = await db.execute(
+            select(Product).where(Product.id == product_id).with_for_update(read=True, key_share=True)
+        )
         product_row = result.scalar_one_or_none()
         if product_row is None:
             raise HTTPException(

@@ -22,6 +22,10 @@ function mapProduct(data: any): ProductDto {
     defaultSupplierId: data.default_supplier_id ?? undefined,
     createdAt: data.createdAt,
     updatedAt: data.updatedAt,
+    allergens: data.allergens ?? undefined,
+    mayContain: data.may_contain ?? undefined,
+    allergensVerifiedAt: data.allergens_verified_at ?? undefined,
+    unitLocked: data.unit_locked ?? undefined,
   };
 }
 
@@ -33,6 +37,10 @@ export function mapProductListItem(data: any): ProductListItem {
     sku: data.sku ?? undefined,
     defaultUnit: data.default_unit,
     defaultSupplierId: data.default_supplier_id ?? undefined,
+    defaultSupplierName: data.default_supplier_name ?? undefined,
+    allergens: data.allergens ?? undefined,
+    mayContain: data.may_contain ?? undefined,
+    allergensVerifiedAt: data.allergens_verified_at ?? undefined,
   };
 }
 
@@ -64,6 +72,8 @@ export async function listProductsFromBackend(
   const params: Record<string, string | number> = {};
   if (filter?.search) params.search = filter.search;
   if (filter?.supplierId !== undefined) params.supplier_id = filter.supplierId;
+  if (filter?.order) params.order = filter.order;
+  if (filter?.allergensUnverified) params.allergens_unverified = 'true';
 
   if (!filter?.fetchAll) {
     if (filter?.skip !== undefined) params.skip = filter.skip;
@@ -109,10 +119,10 @@ export async function createProductBackend(data: {
   return product;
 }
 
-/** Update a product via backend, then update the local cache. */
+/** Update a product via backend, then update the local cache. Campi assenti = invariati, `null` = tolti. */
 export async function updateProductBackend(
   id: number,
-  data: { name?: string; sku?: string; defaultUnit?: string; defaultSupplierId?: number }
+  data: { name?: string; sku?: string | null; defaultUnit?: string; defaultSupplierId?: number | null }
 ): Promise<ProductDto> {
   const response = await apiClient.patch<ProductDto>(`${API_BASE}/${id}`, {
     name: data.name,

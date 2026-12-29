@@ -1,9 +1,9 @@
 """Product CRUD API endpoints."""
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_capability
@@ -17,13 +17,24 @@ from app.schemas.product import (
     ProductResponse,
     ProductUpdate,
 )
+from app.units import canonical_unit, is_known_unit
 
 router = APIRouter(prefix="/products", tags=["products"])
 
 
+async def _unit_locked(db: AsyncSession, product_id: int) -> bool:
+    """Con lotti o movimenti l'unità non si cambia: le loro quantità sono scritte in quell'unità (D68)."""
+    return (
+        await db.execute(
+            select(or_(exists().where(Lot.product_id == product_id), exists().where(Movement.product_id == product_id)))
+        )
+    ).scalar_one()
+
+
 async def _product_response(db: AsyncSession, product: Product) -> ProductResponse:
-    """Prodotto con il nome di chi ha confermato gli allergeni."""
+    """Prodotto con il nome di chi ha confermato gli allergeni e l'unità bloccata o no."""
     response = ProductResponse.model_validate(product)
+    response.unit_locked = await _unit_locked(db, product.id)
     if product.allergens_verified_by is not None:
         response.allergens_verified_by_name = (
             await db.execute(select(User.username).where(User.id == product.allergens_verified_by))
@@ -39,17 +50,25 @@ async def list_products(
     limit: int = Query(50, ge=1, le=100),
     search: Optional[str] = Query(None),
     supplier_id: Optional[int] = Query(None),
+    allergens_unverified: bool = Query(False, description="Solo i prodotti con gli allergeni da verificare (D49)"),
+    order: Literal["id", "name"] = Query("id", description="name: per nome, senza badare alle maiuscole"),
 ) -> List[ProductListItem]:
     """List products with optional search, pagination, and supplier filter."""
-    stmt = select(Product)
+    stmt = select(Product, Supplier.name).outerjoin(Supplier, Supplier.id == Product.default_supplier_id)
     if search:
         stmt = stmt.where(Product.name.ilike(f"%{search}%"))
     if supplier_id is not None:
         stmt = stmt.where(Product.default_supplier_id == supplier_id)
+    if allergens_unverified:
+        stmt = stmt.where(Product.allergens_verified_at.is_(None))
+    if order == "name":
+        stmt = stmt.order_by(func.lower(Product.name))
     stmt = stmt.order_by(Product.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
-    products = result.scalars().all()
-    return [ProductListItem.model_validate(p) for p in products]
+    return [
+        ProductListItem.model_validate(p).model_copy(update={"default_supplier_name": supplier_name})
+        for p, supplier_name in result.all()
+    ]
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
@@ -108,6 +127,7 @@ async def update_product(
 
     Con `seen_allergens`/`seen_may_contain` (gli elenchi visti da chi salva) la modifica è rifiutata
     con 409 se nel frattempo un altro dispositivo li ha cambiati: nessun campo viene scritto (D58).
+    Un'altra unità è rifiutata con 409 se il prodotto ha lotti o movimenti (D68).
     """
     # FOR UPDATE: una conferma contemporanea aspetta e poi vede l'elenco nuovo.
     result = await db.execute(select(Product).where(Product.id == product_id).with_for_update())
@@ -135,6 +155,24 @@ async def update_product(
                 "message": "Gli allergeni del prodotto sono cambiati nel frattempo: le modifiche non sono state salvate.",
             },
         )
+    # Il lock sul prodotto ferma anche i lotti e i movimenti in arrivo (chiave esterna).
+    new_unit = update_data.get("default_unit")
+    if new_unit is not None and new_unit != product.default_unit:
+        if not is_known_unit(new_unit):
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "unit_unknown", "message": "Unità non valida: usa kg, g, l, ml o pz."},
+            )
+        # "Kg." → "kg" è la stessa unità scritta meglio: le quantità non cambiano significato.
+        update_data["default_unit"] = canonical_unit(new_unit)
+        if canonical_unit(new_unit) != canonical_unit(product.default_unit) and await _unit_locked(db, product_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "product_unit_locked",
+                    "message": f"L'unità non si può cambiare: il prodotto ha lotti o movimenti con quantità in {product.default_unit}.",
+                },
+            )
     for field, value in update_data.items():
         if field in ("allergens", "may_contain") and value is None:
             value = []  # null esplicito = nessun allergene (colonne NOT NULL, PR-12a)

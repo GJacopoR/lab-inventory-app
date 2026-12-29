@@ -63,6 +63,8 @@ class ProductResponse(ProductBase):
     allergens_verified_by: Optional[int] = None
     # Nome utente di chi ha confermato: solo nel dettaglio e dopo una modifica o una conferma.
     allergens_verified_by_name: Optional[str] = None
+    # Ha lotti o movimenti: l'unità non si cambia più (D68). Calcolato negli stessi casi del nome qui sopra.
+    unit_locked: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -75,6 +77,7 @@ class ProductListItem(BaseModel):
     sku: Optional[str] = None
     default_unit: str
     default_supplier_id: Optional[int] = None
+    default_supplier_name: Optional[str] = None
     label_name: Optional[str] = None
     allergens: List[str] = Field(default_factory=list)
     may_contain: List[str] = Field(default_factory=list)

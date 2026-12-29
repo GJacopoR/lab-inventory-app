@@ -119,6 +119,7 @@ npm run deploy     # Deploy to GitHub Pages (gh-pages branch) — DISABLED, see 
 ## Features
 
 - **Inventory tracking** with lot management and expiry dates
+- **Catalog** of products, suppliers and lots: find what is missing and correct it
 - **Recipe management** with ingredient lists and preparations
 - **Label printing** with preparation-based workflow
 - **Offline support** via service worker

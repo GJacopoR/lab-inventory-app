@@ -52,6 +52,7 @@ class LotListItem(BaseModel):
     id: int
     product_id: int
     supplier_id: Optional[int] = None
+    supplier_name: Optional[str] = None
     quantity: float
     expiry_date: Optional[datetime] = None
     no_expiry: bool = False
