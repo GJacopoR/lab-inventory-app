@@ -67,7 +67,7 @@ beforeEach(() => {
   preparations = [];
   lotsDown = false;
   http.get.mockReset().mockImplementation(serverGet);
-  http.post.mockReset().mockResolvedValue({ data: preparation } as never);
+  http.post.mockReset().mockResolvedValue({ data: { ...preparation, ingredient_lots: [] } } as never);
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -272,6 +272,29 @@ describe('Lotti usati nella preparazione (D69)', () => {
     submit();
     click('Prepara lo stesso');
     await waitFor(() => expect(sent().at(-1)).toEqual([{ product_id: 11, lot_ids: [2] }]));
+  });
+
+  it('server tornato alla versione precedente, che ignora i lotti: si dice quali, poi si va all\'etichetta', async () => {
+    http.post.mockResolvedValue({ data: preparation } as never);
+    await openForm();
+    fireEvent.click(box(/^F1/));
+    submit();
+    click('Prepara lo stesso');
+    const notice = await screen.findByTestId('lots-ignored');
+    expect(notice).toHaveTextContent('Etichetta creata, ma i lotti non sono stati registrati');
+    expect(notice).toHaveTextContent('Segnali a parte: F1 (Farina 00).');
+    expect(screen.queryByTestId('lots-confirm')).toBeNull();
+    click('Vai all\'etichetta');
+    expect(screen.getByTestId('url')).toHaveTextContent('/labels?prep=42');
+    expect(http.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('server precedente e nessun lotto scelto: niente da dire, subito l\'etichetta', async () => {
+    http.post.mockResolvedValue({ data: preparation } as never);
+    await openForm();
+    submit();
+    click('Prepara lo stesso');
+    expect(await screen.findByText('Pagina etichette')).toBeInTheDocument();
   });
 
   it('ricetta cambiata da un altro telefono: riletta, i lotti dell\'ingrediente tolto non si inviano più', async () => {

@@ -49,9 +49,11 @@ const RecipeDetail: React.FC = () => {
   const [lotsVersion, setLotsVersion] = useState(0);
   /**
    * Al posto del modulo: 'lots' = domanda prima di preparare con lotti mancanti o scaduti, un avviso, mai un
-   * blocco; 'close' = domanda prima di chiudere con dei lotti scelti.
+   * blocco; 'close' = domanda prima di chiudere con dei lotti scelti; 'ignored' = etichetta creata da un
+   * server tornato alla versione precedente, che non conosce i lotti e li ha ignorati.
    */
-  const [asking, setAsking] = useState<'lots' | 'close' | null>(null);
+  const [asking, setAsking] = useState<'lots' | 'close' | 'ignored' | null>(null);
+  const createdId = useRef(0);
   const quantityRef = useRef<HTMLDivElement>(null);
   const lotsRef = useRef<HTMLDivElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
@@ -114,10 +116,17 @@ const RecipeDetail: React.FC = () => {
     lotsRef.current?.scrollIntoView?.({ block: 'start' });
   };
 
+  const lotNames = (lots: LotOption[]) =>
+    lots.map((l) => `${l.number} (${detail?.ingredients.find((i) => i.productId === l.productId)?.productName})`).join(', ');
+
+  /** Navigate to Labels page with preparation ID for preview */
+  const showLabel = () => navigate(`/labels?prep=${createdId.current}`);
+
   /** Esc, ✕, tocco fuori e «Annulla». Durante l'invio la finestra resta: l'esito deve vedersi. */
   const requestClose = () => {
     if (submitting) return;
-    if (asking) backToLots();
+    if (asking === 'ignored') showLabel();
+    else if (asking) backToLots();
     else if (usedLots.length > 0) setAsking('close');
     else closePrepModal();
   };
@@ -155,8 +164,9 @@ const RecipeDetail: React.FC = () => {
         producedAt,
         ingredientLots: usedLots,
       });
-      // Navigate to Labels page with preparation ID for preview
-      navigate(`/labels?prep=${prep.id}`);
+      createdId.current = prep.id;
+      if (usedLots.length > 0 && prep.ingredientLots === null) setAsking('ignored');
+      else showLabel();
     } catch (err: any) {
       const products = unverifiedProductsOf(err);
       if (products) {
@@ -409,6 +419,17 @@ const RecipeDetail: React.FC = () => {
 
         {/* Create Preparation Modal */}
         <Modal isOpen={showPrepModal} onClose={requestClose} title="Prepara etichetta" size="md" view={asking}>
+          {asking === 'ignored' && (
+            <div role="alert" data-testid="lots-ignored" className="space-y-4 text-gray-900 dark:text-white [overflow-wrap:anywhere]">
+              <p>
+                Etichetta creata, ma i lotti non sono stati registrati: il server usa una versione precedente dell&apos;app.
+                Segnali a parte: {lotNames(usedLots)}. Dopo il prossimo aggiornamento si potranno indicare da «Lotti usati».
+              </p>
+              <Button type="button" variant="primary" className="min-h-[44px]" autoFocus onClick={showLabel}>
+                Vai all&apos;etichetta
+              </Button>
+            </div>
+          )}
           {asking === 'close' && (
             <div role="alertdialog" aria-label="Lotti scelti" data-testid="lots-unsaved" className="space-y-4">
               <p className="text-gray-900 dark:text-white">Hai scelto dei lotti. Se chiudi adesso vanno persi.</p>
@@ -428,7 +449,7 @@ const RecipeDetail: React.FC = () => {
                 {withoutLot.length > 0 && <p>Senza lotto: {withoutLot.map((i) => i.productName).join(', ')}</p>}
                 {expiredLots.length > 0 && (
                   <p className="text-amber-700 dark:text-amber-300">
-                    Scaduti: {expiredLots.map((l) => `${l.number} (${ingredients.find((i) => i.productId === l.productId)?.productName})`).join(', ')}
+                    Scaduti: {lotNames(expiredLots)}
                   </p>
                 )}
               </div>
