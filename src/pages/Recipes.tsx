@@ -126,7 +126,7 @@ export function validateRecipeForm(
         row,
         field: 'product',
         message: typed
-          ? `Riga ${row}: «${typed}» non è un prodotto dell'elenco. Sceglilo tra i risultati della ricerca o rimuovi la riga (un prodotto nuovo va prima aggiunto al catalogo).`
+          ? `Riga ${row}: «${typed}» non è un prodotto dell'elenco. Sceglilo tra i risultati della ricerca, crealo con l'ultima voce dei risultati o rimuovi la riga.`
           : `Riga ${row}: scegli un prodotto dall'elenco o rimuovi la riga.`,
       });
     }
@@ -255,6 +255,7 @@ function CreateRecipeModal({
                 <div key={idx} className="flex gap-2 flex-wrap justify-between items-center">
                   <div className="flex-1 min-w-[12rem]">
                     <ProductSearchSelect
+                      allowCreate
                       label={`Prodotto ingrediente ${idx + 1}`}
                       testId={`ingredient-product-${idx + 1}`}
                       value={ing.productId ? Number(ing.productId) : null}
@@ -264,6 +265,12 @@ function CreateRecipeModal({
                       onChange={(p) => {
                         updateIngredient(idx, 'productId', p ? String(p.id) : '');
                         updateIngredient(idx, 'productName', p ? p.name : '');
+                        // Quantità e unità erano del prodotto tolto: con la sola unità nuova 500 g
+                        // diventavano 500 kg. La quantità a 0 ferma il salvataggio finché non si riscrive.
+                        if (!p) {
+                          updateIngredient(idx, 'unit', '');
+                          updateIngredient(idx, 'quantity', 0);
+                        }
                         if (p && !ing.unit && ['kg', 'g', 'l', 'ml', 'pz'].includes(p.defaultUnit)) {
                           updateIngredient(idx, 'unit', p.defaultUnit);
                         }

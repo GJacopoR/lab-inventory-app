@@ -60,6 +60,16 @@ Since PR-12b the Recipes, RecipeDetail and Labels pages read and write only thro
 warehouse products, label name and allergens are edited on the product (`ProductLabelModal`, `canEdit`).
 If the product cannot be loaded the form is not shown, so a network error can never overwrite the allergens (D45).
 
+**Missing ingredient created from the recipe (D53)**: `ProductSearchSelect` with `allowCreate` (recipe form
+only, `canCreate`) ends the results with "Crea «…» come nuovo prodotto" when 2 or more characters are typed
+and no result has that name. `QuickProductModal` asks name and unit, searches the backend for the same name
+(ignoring case) and offers that product instead of a double, then creates it (`POST /products`), selects it
+in the line and opens `ProductLabelModal` on it (`canEdit`). Closing without confirming is allowed: the
+recipe can be saved, preparations stay blocked (D49). The backend has no unique product name: two devices
+creating the same name at the same moment still make a double. Stacked `Modal`s: Escape and outside click
+close only the top one. A product fills the unit of its line only when the line has none; "Cambia" clears
+quantity and unit together with the product: with quantity 0 the recipe is not saved until it is typed again.
+
 **Allergen verification (migration 014, D49)**: `products.allergens_verified_at` NULL means "to verify".
 The window works in two steps: "Salva" (`PATCH`), then "Confermo gli allergeni"
 (`POST /products/{id}/allergens/confirm`, `canEdit`), which records who and when. The confirmation carries

@@ -355,4 +355,61 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await page.getByRole('link', { name: recipeName }).click();
     await expect(page.locator('table').getByText(productName)).toBeVisible({ timeout: 15000 });
   });
+
+  test('(D53) ingrediente che manca: creato dalla ricetta, allergeni confermati, ricetta pronta da preparare', async ({ page }) => {
+    const stamp = Date.now().toString();
+    const t = await token();
+    const productName = `E2E-NEW Sale fino ${stamp}`;
+    const recipeName = `E2E Ricetta prodotto nuovo ${stamp}`;
+
+    await goTo(page, '/recipes');
+    await page.getByRole('button', { name: 'Nuova ricetta' }).click();
+    const modal = page.locator('form').filter({ hasText: 'Ingredienti' });
+    // Campi delle quantità, con il tipo numerico o con la tastiera decimale (D50).
+    const quantities = modal.locator('input[type="number"], input[inputmode="decimal"]');
+    await modal.locator('input').first().fill(recipeName);
+    await quantities.first().fill('5');
+    await modal.locator('select').first().selectOption('kg');
+    await modal.getByRole('button', { name: 'Aggiungi' }).click();
+    const search = modal.getByLabel('Prodotto ingrediente 1');
+    await search.fill(productName);
+    const create = modal.getByRole('button', { name: `Crea «${productName}» come nuovo prodotto` });
+    const dialog = page.getByTestId('quick-product-form');
+
+    // Esc chiude solo la finestra del prodotto: la ricetta resta com'era.
+    await create.click();
+    await expect(dialog.getByLabel('Nome del prodotto')).toHaveValue(productName);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(modal.locator('input').first()).toHaveValue(recipeName);
+    await expect(search).toHaveValue(productName);
+
+    // Rete assente: errore nella finestra, il nome e l'unità restano.
+    await search.click();
+    await create.click();
+    await dialog.getByLabel('Unità di misura').selectOption('g');
+    const productsUrl = /\/api\/v1\/products$/;
+    await page.route(productsUrl, (r) => (r.request().method() === 'POST' ? r.abort() : r.continue()));
+    await dialog.getByRole('button', { name: 'Crea prodotto' }).click();
+    await expect(page.getByTestId('quick-product-error')).toBeVisible();
+    await expect(dialog.getByLabel('Nome del prodotto')).toHaveValue(productName);
+    await page.unroute(productsUrl);
+    await dialog.getByRole('button', { name: 'Crea prodotto' }).click();
+
+    // Prodotto scelto nella riga e finestra degli allergeni aperta su di lui.
+    await expect(modal.getByTestId('ingredient-product-1-selected')).toHaveText(productName);
+    await page.getByLabel('Non contiene nessuno dei 14 allergeni').check();
+    await page.getByRole('button', { name: 'Confermo gli allergeni' }).click();
+    await expect(page.getByTestId('allergens-state')).toHaveCount(0);
+    await expect(modal.locator('select').nth(1)).toHaveValue('g');
+    await quantities.nth(1).fill('20');
+    await modal.getByRole('button', { name: 'Crea', exact: true }).click();
+
+    const list = await (await api(`/api/v1/products?search=${encodeURIComponent(productName)}`, { token: t })).json();
+    expect(list.map((x: any) => [x.name, x.default_unit])).toEqual([[productName, 'g']]);
+    await page.getByRole('link', { name: recipeName }).click();
+    await expect(page.locator('table').getByText(productName)).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('allergens-to-verify')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeEnabled();
+  });
 });
