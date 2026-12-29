@@ -38,6 +38,7 @@ import { useCapabilities } from '../auth/AuthContext';
 import * as repo from '../repositories/recipeBackendRepository';
 import Recipes, { validateRecipeForm } from './Recipes';
 import RecipeDetail from './RecipeDetail';
+import { settled } from '../test/settled';
 import Labels from './Labels';
 
 const httpError = (status: number, detail?: unknown) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data: { detail } } });
@@ -229,7 +230,8 @@ describe('Dettaglio ricetta', () => {
     renderDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara e stampa etichetta' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara etichetta' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Prepara lo stesso' }));
+    await settled();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepara lo stesso' }));
     const panel = await screen.findByTestId('allergens-to-verify');
     expect(panel).toHaveTextContent('Preparazione non creata.');
     expect(screen.getByRole('button', { name: 'Verifica Farina 00' })).toBeEnabled();
@@ -245,7 +247,8 @@ describe('Dettaglio ricetta', () => {
     renderDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara e stampa etichetta' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara etichetta' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Prepara lo stesso' }));
+    await settled();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepara lo stesso' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Verifica Farina 00' }));
     expect(await screen.findByTestId('allergens-state')).toHaveTextContent('Allergeni confermati il');
     fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);

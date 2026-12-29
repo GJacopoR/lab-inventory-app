@@ -64,9 +64,12 @@ export const IngredientLots: React.FC<IngredientLotsProps> = ({
   const [reading, setReading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  /** Aumenta quando sotto il dito compaiono altri lotti: un secondo tocco ne sceglierebbe uno a caso. */
+  /**
+   * Aumenta quando sotto il dito compaiono altri lotti, anche appena letti: un secondo tocco ne
+   * sceglierebbe o toglierebbe uno a caso. Lo stesso appena si apre la finestra.
+   */
   const [moved, setMoved] = useState(0);
-  const settling = useSettling(moved);
+  const settling = useSettling(moved, true);
   const productIds = ingredients.map((i) => i.productId);
 
   useEffect(() => {
@@ -78,6 +81,7 @@ export const IngredientLots: React.FC<IngredientLotsProps> = ({
           if (!current) return;
           setUsable(found);
           setFailed(false);
+          setMoved((n) => n + 1);
         },
         () => current && setFailed(true),
       )

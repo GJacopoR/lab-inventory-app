@@ -14,6 +14,7 @@ vi.mock('../repositories/db', async () => {
 });
 
 import apiClient from '../api/client';
+import { settled } from '../test/settled';
 import Catalog from './Catalog';
 
 const http = { get: vi.mocked(apiClient.get), post: vi.mocked(apiClient.post), patch: vi.mocked(apiClient.patch) };
@@ -377,9 +378,12 @@ describe('Catalogo: un prodotto', () => {
     type(form.getByLabelText('Nome'), 'Farina 1');
     escape();
     expect(screen.getByTestId('catalog-unsaved')).toBeInTheDocument();
+    await settled();
     click('Continua a modificare');
     expect(form.getByLabelText('Nome')).toHaveValue('Farina 1');
+    await settled();
     fireEvent.click(document.querySelector('.fixed')!.firstElementChild!);
+    await settled();
     click('Chiudi senza salvare');
     expect(screen.queryByTestId('product-form')).toBeNull();
     expect(http.patch).not.toHaveBeenCalled();
@@ -506,6 +510,7 @@ describe('Catalogo: lotti di un prodotto', () => {
     expect(form.getByLabelText('Numero di lotto')).toHaveValue('L-DATA');
     await waitFor(() => expect(form.getByRole('button', { name: 'Salva lotto' })).toBeEnabled());
     escape();
+    await settled();
     click('Chiudi senza salvare');
     expect(screen.queryByTestId('lot-form')).toBeNull();
     expect(screen.getByTestId('product-form')).toBeInTheDocument();

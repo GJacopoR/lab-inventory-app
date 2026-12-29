@@ -19,6 +19,7 @@ vi.mock('../components/ProductLabelModal', () => ({
 
 import apiClient from '../api/client';
 import preparation from '../test/fixtures/backendPreparation.json';
+import { settled } from '../test/settled';
 import RecipeDetail from './RecipeDetail';
 
 const http = { get: vi.mocked(apiClient.get), post: vi.mocked(apiClient.post) };
@@ -104,8 +105,11 @@ const secondTap = (element: Element) => {
 };
 /** Tocco fuori dalla finestra. */
 const backdrop = () => document.querySelector('.backdrop-blur-sm')!;
-/** La finestra ha appena cambiato contenuto: aspetta che i tocchi contino di nuovo. */
-const settled = () => waitFor(() => expect(document.querySelector('.pointer-events-none')).toBeNull());
+/** Risponde alla domanda appena comparsa. */
+const answer = async (name: string) => {
+  await settled();
+  click(name);
+};
 const lotsOf = (name: string) => group(name).queryAllByTestId('ingredient-lot').map((l) => l.textContent!);
 const box = (name: RegExp) => screen.getByRole('checkbox', { name });
 const submit = () => fireEvent.submit(screen.getByTestId('ingredient-lots').closest('form')!);
@@ -159,11 +163,11 @@ describe('Lotti usati nella preparazione (D69)', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('lots-confirm')).toBeNull();
     submit();
-    click('Torna ai lotti');
+    await answer('Torna ai lotti');
     expect(box(/^F4/)).toBeChecked();
     expect(screen.getByLabelText('Quantità preparata')).toHaveValue('2,5');
     submit();
-    click('Prepara lo stesso');
+    await answer('Prepara lo stesso');
     expect(await screen.findByText('Pagina etichette')).toBeInTheDocument();
     expect(sent()).toEqual([[{ product_id: 11, lot_ids: [4] }]]);
   });
@@ -175,7 +179,7 @@ describe('Lotti usati nella preparazione (D69)', () => {
     fireEvent.click(box(/^S1/));
     submit();
     expect(screen.getByTestId('lots-confirm')).toHaveTextContent('Scaduti: F4');
-    click('Torna ai lotti');
+    await answer('Torna ai lotti');
     fireEvent.change(screen.getByLabelText('Data di produzione'), { target: { value: '2026-12-28' } });
     submit();
     expect(await screen.findByText('Pagina etichette')).toBeInTheDocument();
@@ -229,7 +233,7 @@ describe('Lotti usati nella preparazione (D69)', () => {
     fireEvent.click(box(/^S-FINITO/));
     fireEvent.click(box(/^F1/));
     submit();
-    click('Prepara lo stesso');
+    await answer('Prepara lo stesso');
     await waitFor(() => expect(sent()).toEqual([[{ product_id: 12, lot_ids: [9] }, { product_id: 11, lot_ids: [1] }]]));
   });
 
@@ -239,13 +243,20 @@ describe('Lotti usati nella preparazione (D69)', () => {
     expect(await screen.findByTestId('lots-unreadable')).toHaveTextContent("preparare l'etichetta adesso e indicare i lotti dopo");
     submit();
     expect(screen.getByTestId('lots-confirm')).toHaveTextContent('Senza lotto: Farina 00, Sale');
-    click('Torna ai lotti');
+    await answer('Torna ai lotti');
+    await settled();
     lotsDown = false;
     click('Riprova');
-    expect(await screen.findByRole('checkbox', { name: /^F1/ })).not.toBeChecked();
+    // Secondo tocco di un doppio tocco: al posto di «Riprova» adesso c'è un lotto.
+    secondTap(await screen.findByRole('checkbox', { name: /^F1/ }));
+    expect(box(/^F1/)).not.toBeChecked();
     expect(screen.queryByTestId('lots-unreadable')).toBeNull();
+    await settled();
+    secondTap(box(/^F1/));
+    expect(box(/^F1/)).toBeChecked();
+    fireEvent.click(box(/^F1/));
     submit();
-    click('Prepara lo stesso');
+    await answer('Prepara lo stesso');
     expect(await screen.findByText('Pagina etichette')).toBeInTheDocument();
     expect(sent()).toEqual([[]]);
   });
@@ -257,7 +268,7 @@ describe('Lotti usati nella preparazione (D69)', () => {
     fireEvent.change(screen.getByLabelText('Quantità preparata'), { target: { value: '2,5' } });
     usable[11] = [lot(2, 'F2')]; // intanto il carico di F1 è stato annullato
     submit();
-    click('Prepara lo stesso');
+    await answer('Prepara lo stesso');
     expect(await screen.findByRole('alert')).toHaveTextContent('Carico annullato: lotto F1.');
     expect(screen.queryByTestId('lots-confirm')).toBeNull();
     expect(screen.getByLabelText('Quantità preparata')).toHaveValue('2,5');
@@ -266,11 +277,12 @@ describe('Lotti usati nella preparazione (D69)', () => {
     expect(box(/^F1/)).toBeChecked();
     expect(lotsOf('Farina 00').at(-1)).toContain('Questo lotto non si può usare: togli la spunta.');
 
+    await settled();
     fireEvent.click(box(/^F1/));
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(box(/^F2/));
     submit();
-    click('Prepara lo stesso');
+    await answer('Prepara lo stesso');
     await waitFor(() => expect(sent().at(-1)).toEqual([{ product_id: 11, lot_ids: [2] }]));
   });
 
@@ -279,12 +291,15 @@ describe('Lotti usati nella preparazione (D69)', () => {
     await openForm();
     fireEvent.click(box(/^F1/));
     submit();
-    click('Prepara lo stesso');
+    await answer('Prepara lo stesso');
     const notice = await screen.findByTestId('lots-ignored');
+    // Invio tenuto premuto su «Prepara lo stesso»: l'avviso, che è l'unico a dire quali lotti, resta.
+    click('Vai all\'etichetta');
+    expect(notice).toBeInTheDocument();
     expect(notice).toHaveTextContent('Etichetta creata, ma i lotti non sono stati registrati');
     expect(notice).toHaveTextContent('Segnali a parte: F1 (Farina 00).');
     expect(screen.queryByTestId('lots-confirm')).toBeNull();
-    click('Vai all\'etichetta');
+    await answer('Vai all\'etichetta');
     expect(screen.getByTestId('url')).toHaveTextContent('/labels?prep=42');
     expect(http.post).toHaveBeenCalledTimes(1);
   });
@@ -293,7 +308,7 @@ describe('Lotti usati nella preparazione (D69)', () => {
     http.post.mockResolvedValue({ data: preparation } as never);
     await openForm();
     submit();
-    click('Prepara lo stesso');
+    await answer('Prepara lo stesso');
     expect(await screen.findByText('Pagina etichette')).toBeInTheDocument();
   });
 
@@ -323,20 +338,22 @@ describe('Lotti usati nella preparazione (D69)', () => {
     expect(await screen.findByRole('checkbox', { name: /^F1/ })).toBeChecked();
     expect(box(/^S1/)).toBeChecked();
     click('Annulla');
-    click('Chiudi senza preparare');
+    await answer('Chiudi senza preparare');
     reopen();
     expect(await screen.findByRole('checkbox', { name: /^F1/ })).not.toBeChecked();
     expect(box(/^S1/)).not.toBeChecked();
   });
 
-  it('chiudere con dei lotti scelti: prima chiede, da ✕, da fuori e da «Annulla»; senza lotti chiude subito', async () => {
+  /** Tocco fuori dalla finestra, ✕ e «Annulla». */
+  const waysToClose = [() => fireEvent.click(backdrop()), () => click('Chiudi'), () => click('Annulla')];
+
+  it('chiudere con dei lotti scelti: prima chiede, da ✕, da fuori e da «Annulla»', async () => {
     await openForm();
     fireEvent.click(box(/^F1/));
-    const ways = [() => fireEvent.click(backdrop()), () => click('Chiudi'), () => click('Annulla')];
-    for (const close of ways) {
+    for (const close of waysToClose) {
       close();
       expect(screen.getByTestId('lots-unsaved')).toHaveTextContent('Hai scelto dei lotti. Se chiudi adesso vanno persi.');
-      click('Torna ai lotti');
+      await answer('Torna ai lotti');
       expect(box(/^F1/)).toBeChecked();
       await settled();
     }
@@ -344,15 +361,20 @@ describe('Lotti usati nella preparazione (D69)', () => {
     fireEvent.click(backdrop());
     fireEvent.click(backdrop());
     expect(screen.getByTestId('lots-unsaved')).toBeInTheDocument();
-    click('Chiudi senza preparare');
+    await answer('Chiudi senza preparare');
     expect(screen.queryByTestId('ingredient-lots')).toBeNull();
-    for (const close of ways) {
-      reopen();
-      expect(await screen.findByRole('checkbox', { name: /^F1/ })).not.toBeChecked();
+    reopen();
+    expect(await screen.findByRole('checkbox', { name: /^F1/ })).not.toBeChecked();
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
+  it('chiudere senza lotti scelti: subito, senza domande', async () => {
+    await openForm();
+    for (const close of waysToClose) {
       close();
       expect(screen.queryByTestId('ingredient-lots')).toBeNull();
+      reopen();
     }
-    expect(http.post).not.toHaveBeenCalled();
   });
 
   it('durante l\'invio la finestra non si chiude: l\'esito deve vedersi', async () => {
@@ -376,6 +398,9 @@ describe('Lotti usati nella preparazione (D69)', () => {
     fireEvent.click(backdrop());
     secondTap(screen.getByRole('button', { name: 'Prepara lo stesso' }));
     expect(screen.getByTestId('lots-confirm')).toBeInTheDocument();
+    // Neanche Invio premuto due volte: il pulsante già scelto riceve un clic senza che nessuno tocchi.
+    click('Torna ai lotti');
+    expect(screen.getByTestId('lots-confirm')).toBeInTheDocument();
     expect(http.post).not.toHaveBeenCalled();
     await settled();
     secondTap(screen.getByRole('button', { name: 'Prepara lo stesso' }));
@@ -388,7 +413,7 @@ describe('Lotti usati nella preparazione (D69)', () => {
     await openForm();
     submit();
     await settled();
-    click('Torna ai lotti');
+    await answer('Torna ai lotti');
     secondTap(box(/^F-1/));
     expect(box(/^F-1/)).not.toBeChecked();
     await settled();

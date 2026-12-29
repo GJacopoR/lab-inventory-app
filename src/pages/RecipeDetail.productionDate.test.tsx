@@ -34,6 +34,7 @@ vi.mock('../components/ProductLabelModal', () => ({
 import * as repo from '../repositories/recipeBackendRepository';
 import fixture from '../test/fixtures/backendPreparation.json';
 import RecipeDetail from './RecipeDetail';
+import { settled } from '../test/settled';
 
 const DATE_FIELD = 'Data di produzione';
 const create = vi.mocked(repo.createPreparationBackend);
@@ -75,10 +76,12 @@ const setDate = (value: string) => fireEvent.change(screen.getByLabelText(DATE_F
 const setShelfLife = (value: string) => fireEvent.change(screen.getByDisplayValue('7 giorni'), { target: { value } });
 const form = () => screen.getByRole('button', { name: 'Prepara etichetta' }).closest('form')!;
 /** Invia il modulo; se la domanda sui lotti mancanti compare (D69), prepara lo stesso. */
-const submit = () => {
+const submit = async () => {
   fireEvent.submit(form());
   const anyway = screen.queryByRole('button', { name: 'Prepara lo stesso' });
-  if (anyway) fireEvent.click(anyway);
+  if (!anyway) return;
+  await settled();
+  fireEvent.click(anyway);
 };
 const expiry = () => screen.getByTestId('prep-expiry');
 
@@ -89,7 +92,7 @@ describe('Data di produzione nel modulo di preparazione (D43)', () => {
     expect(field).toHaveValue('2026-12-27');
     expect(field).toHaveAttribute('max', '2026-12-27');
     expect(expiry()).toHaveTextContent('Scadenza: 03/01/2027');
-    submit();
+    await submit();
     expect(await screen.findByText('Pagina etichette')).toBeInTheDocument();
     expect(create).toHaveBeenCalledWith(7, expect.objectContaining({ producedAt: '2026-12-27', shelfLifePreset: '7_days' }));
   });
@@ -101,7 +104,7 @@ describe('Data di produzione nel modulo di preparazione (D43)', () => {
     expect(expiry()).toHaveTextContent('Scadenza: 02/01/2027');
     setShelfLife('3_days');
     expect(expiry()).toHaveTextContent('Scadenza: 29/12/2026');
-    submit();
+    await submit();
     await waitFor(() => expect(create).toHaveBeenCalledWith(7, expect.objectContaining({ producedAt: '2026-12-26' })));
   });
 
@@ -129,13 +132,13 @@ describe('Data di produzione nel modulo di preparazione (D43)', () => {
     setDate(value);
     expect(field).toHaveAccessibleDescription(message);
     expect(screen.queryByTestId('prep-expiry')).toBeNull();
-    submit();
+    await submit();
     expect(create).not.toHaveBeenCalled();
     // Il messaggio compare anche sopra i pulsanti e sparisce quando la data è corretta.
     expect(within(form()).getAllByText(message)).toHaveLength(2);
     setDate('2026-12-27');
     expect(screen.queryByText(message)).toBeNull();
-    submit();
+    await submit();
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   });
 
@@ -144,12 +147,12 @@ describe('Data di produzione nel modulo di preparazione (D43)', () => {
     await openForm();
     setDate('2026-12-19');
     expect(expiry()).toHaveTextContent('Scadenza: 26/12/2026 (già passata)');
-    submit();
+    await submit();
     expect(within(form()).getByText(/L'etichetta sarebbe già scaduta/)).toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
     setDate('2026-12-20');
     expect(expiry()).toHaveTextContent(/^Scadenza: 27\/12\/2026$/);
-    submit();
+    await submit();
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   });
 
@@ -159,7 +162,7 @@ describe('Data di produzione nel modulo di preparazione (D43)', () => {
     } } } });
     renderPage();
     await openForm();
-    submit();
+    await submit();
     await screen.findByRole('button', { name: 'Prepara etichetta' }); // finito "Creazione…"
     expect(within(form()).getByText('Dati non validi: La data di produzione (27/12/2026) è nel futuro: oggi è il 26/12/2026.')).toBeInTheDocument();
     expect(screen.getByLabelText(DATE_FIELD)).toHaveValue('2026-12-27');
@@ -167,7 +170,7 @@ describe('Data di produzione nel modulo di preparazione (D43)', () => {
 
   describe('rifiuto per allergeni da verificare: il modulo si chiude e si riapre dopo la conferma', () => {
     const refusedThenVerified = async () => {
-      submit();
+      await submit();
       fireEvent.click(await screen.findByRole('button', { name: 'Verifica Farina 00' }));
       fireEvent.click(screen.getByRole('button', { name: 'Conferma allergeni' }));
       await waitFor(() => expect(screen.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeEnabled());
@@ -188,6 +191,7 @@ describe('Data di produzione nel modulo di preparazione (D43)', () => {
 
       expect(await openForm()).toHaveValue('2026-12-26');
       expect(expiry()).toHaveTextContent('Scadenza: 29/12/2026');
+      await settled();
       fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
       expect(await openForm()).toHaveValue('2026-12-27');
     });

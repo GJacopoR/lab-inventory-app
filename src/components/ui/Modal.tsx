@@ -10,7 +10,7 @@ interface ModalProps {
   title: string;
   children: React.ReactNode;
   size?: 'sm' | 'md' | 'lg' | 'xl';
-  /** What the modal shows now (form, question…): just after a change taps and closing are ignored (D69). */
+  /** What the modal shows now (form, question…): just after a change taps, Enter and closing are ignored (D69). */
   view?: unknown;
 }
 
@@ -82,7 +82,17 @@ export const Modal: React.FC<ModalProps> = ({
             ✕
           </button>
         </div>
-        <div className={`p-4 md:p-6 ${settling ? 'pointer-events-none' : ''}`}>{children}</div>
+        <div
+          className={`p-4 md:p-6 ${settling ? 'pointer-events-none' : ''}`}
+          // Enter and Space press the focused button with a click that no pointer rule stops.
+          onClickCapture={(e) => {
+            if (!settling) return;
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
+          {children}
+        </div>
       </div>
     </div>
   );

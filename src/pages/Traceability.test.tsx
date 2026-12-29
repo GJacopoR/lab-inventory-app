@@ -15,6 +15,7 @@ vi.mock('../repositories/db', async () => {
 
 import apiClient from '../api/client';
 import fixture from '../test/fixtures/backendPreparation.json';
+import { settled } from '../test/settled';
 import Traceability from './Traceability';
 
 const http = { get: vi.mocked(apiClient.get), put: vi.mocked(apiClient.put) };
@@ -339,8 +340,6 @@ describe('Correzione dei lotti', () => {
   });
   const box = (name: RegExp) => screen.getByRole('checkbox', { name });
   const save = () => fireEvent.submit(screen.getByTestId('correct-lots'));
-  /** La finestra ha appena cambiato contenuto: aspetta che i tocchi contino di nuovo. */
-  const settled = () => waitFor(() => expect(document.querySelector('.pointer-events-none')).toBeNull());
 
   /** Farina con F1 (senza più giacenza) registrato; il sale non è più nella ricetta di oggi. */
   const start = async () => {
@@ -349,7 +348,10 @@ describe('Correzione dei lotti', () => {
     answers['/lots'] = [{ id: 10, product_id: 13, supplier_id: null, quantity: 5, expiry_date: null, no_expiry: true, lot_number: 'S1' }];
     open('?preparation=42');
     fireEvent.click(await screen.findByRole('button', { name: 'Correggi lotti' }));
+    // Secondo tocco di un doppio tocco: il lotto registrato, già sotto il dito, non perde la spunta.
+    expect(box(/^F1/).closest('.pointer-events-none')).not.toBeNull();
     await screen.findByRole('checkbox', { name: /^S1/ });
+    await settled();
   };
 
   it('parte dai lotti registrati, anche senza giacenza; ingrediente tolto dalla ricetta: i suoi lotti recenti', async () => {
@@ -391,6 +393,7 @@ describe('Correzione dei lotti', () => {
     expect(box(/^F2/)).toBeChecked();
     await settled();
     click('Annulla');
+    await settled();
     click('Chiudi senza salvare');
     expect(screen.queryByTestId('correct-lots')).toBeNull();
     expect(http.put).not.toHaveBeenCalled();
