@@ -161,7 +161,7 @@ class IngredientLotOut(BaseModel):
     expiry_date: Optional[datetime] = None
     no_expiry: bool
     expired_when_used: bool
-    # Carico annullato (D67) e nessuno valido fino al giorno di produzione: non risulta che ci fosse.
+    # Carico annullato (D67) e non rifatto: quel giorno di produzione non risulta che il lotto ci fosse.
     load_voided: bool
     added_by_name: Optional[str] = None
     added_at: datetime

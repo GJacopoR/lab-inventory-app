@@ -106,9 +106,9 @@ class LotTrace(BaseModel):
     removed_from_total: int
     # Preparazioni con il prodotto che non indicano questo lotto ma potrebbero averlo usato: senza alcun
     # lotto del prodotto e prodotte da `possible_since` in poi; oppure, di qualunque giorno, con almeno un
-    # lotto del prodotto che quel giorno non risulta arrivato (carico annullato e nessuno valido fino ad
-    # allora), anche se gli altri c'erano. Senza questo elenco, `preparations` vuoto non dice che il lotto
-    # non è stato usato.
+    # lotto del prodotto che quel giorno non risulta arrivato (vedi app.preparation_lots.lot_not_there_on),
+    # anche se gli altri c'erano. Senza questo elenco, `preparations` vuoto non dice che il lotto non è
+    # stato usato.
     possible_since: date
     possible_preparations: List[TracedPreparation]
     possible_preparations_total: int

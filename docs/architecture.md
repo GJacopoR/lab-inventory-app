@@ -273,10 +273,17 @@ stock changes, and the label snapshot and the printed label do not contain the l
   - `preparations`: those that record it, voided ones included (their labels may have been printed);
   - `possible_preparations`: valid preparations with that product, not recording this lot, that (a) record no lot
     of the product and were produced from the day of the first load on, or (b), of any day, record at least one lot
-    of the product not proven to have been there: it has a voided load and no valid load of a laboratory day up to
-    the production day. The number was usually misread and the goods loaded again with the right one, maybe this.
-    Other lots that did arrive do not matter, nor does a later load on the misread number: it is other goods. A
-    load voided and done again the same day counts as arrived;
+    of the product not proven to have been there (`lot_not_there_on`): no valid load of a laboratory day up to the
+    production day, and a load voided after the lot was recorded. The number was usually misread and the goods
+    loaded again with the right one, maybe this. Other lots that did arrive do not matter, nor does a later load on
+    the misread number: it is other goods. The number was right, and the preparation is not listed, when
+    - the load was done again on the same lot on the laboratory day of the voiding (a quantity corrected, even
+      after the production), unless the same quantity of the product came in that day under another number: those
+      are the goods of the voided load, and the lot holds others;
+    - someone recorded the lot again after the voiding: taking it off and putting it back confirms it.
+
+    Not seen: a misread number whose real goods arrive on the very day of the voiding, while the voided ones are
+    loaded again on another day or with another quantity;
   - `removed_from`: preparations from which it was taken off with a correction and that do not record it now;
   - `unloads`: its valid OUT movements with the note. Preparations consume nothing, so goods sold or given away are
     written only there.
