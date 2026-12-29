@@ -454,9 +454,21 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     await expect(page.getByTestId('stock-total')).toHaveText(qty(6));
 
     // Sul computer la tabella sta nello schermo: "Annulla movimento", ultima colonna, si vede senza scorrere di lato.
+    // Con lotto e fornitore dal nome lungo, come nei dati veri: sono le colonne che la allargano.
+    const post = async (path: string, body: object) => {
+      const res = await apiFetch(path, { method: 'POST', token, body });
+      expect(res.status).toBe(201);
+      return res.json();
+    };
+    const supplierId = (await post('/api/v1/suppliers', { name: `Fornitore ${Date.now()}` })).id;
+    const lotNumber = `LOTTO-${Date.now()}`;
+    const lotId = (await post('/api/v1/lots', { product_id: productId, supplier_id: supplierId, lot_number: lotNumber, quantity: 5 })).id;
+    await post('/api/v1/movements', { product_id: productId, supplier_id: supplierId, lot_id: lotId, type: 'IN', quantity: 5 });
     await page.setViewportSize({ width: 1280, height: 800 });
-    await expect(page.locator('table')).toBeVisible();
-    await expect(rows.nth(1).getByTestId('movement-voided')).toContainText('Quantità sbagliata');
+    await page.reload();
+    await expect(rows).toHaveCount(4);
+    await expect(page.locator('table')).toContainText(lotNumber);
+    await expect(rows.nth(2).getByTestId('movement-voided')).toContainText('Quantità sbagliata');
     const beyond = await page.locator('table').evaluate((t) => t.parentElement!.scrollWidth - t.parentElement!.clientWidth);
     expect(beyond).toBe(0);
   });
