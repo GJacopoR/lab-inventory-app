@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { useSettling } from '../../hooks/useSettling';
 
 /** Open modals, bottom to top: Escape closes only the last one (D53). */
 const openModals: object[] = [];
@@ -9,6 +10,8 @@ interface ModalProps {
   title: string;
   children: React.ReactNode;
   size?: 'sm' | 'md' | 'lg' | 'xl';
+  /** What the modal shows now (form, question…): just after a change taps, Enter and closing are ignored (D69). */
+  view?: unknown;
 }
 
 /**
@@ -24,10 +27,15 @@ export const Modal: React.FC<ModalProps> = ({
   title,
   children,
   size = 'md',
+  view,
 }) => {
-  // Latest onClose without re-running the effect: a re-render must not change the stack order.
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  const settling = useSettling(view);
+  const requestClose = () => {
+    if (!settling) onClose();
+  };
+  // Latest requestClose without re-running the effect: a re-render must not change the stack order.
+  const closeRef = useRef(requestClose);
+  closeRef.current = requestClose;
 
   // Close on escape key
   useEffect(() => {
@@ -60,21 +68,31 @@ export const Modal: React.FC<ModalProps> = ({
       {/* Backdrop */}
       <div
         className="absolute inset-0 bg-black/50 backdrop-blur-sm animate-fade-fast"
-        onClick={onClose}
+        onClick={requestClose}
       />
       {/* Modal content */}
       <div className={`relative bg-white dark:bg-brand-800 rounded-xl shadow-xl w-full ${sizeClasses[size]} max-h-[95vh] md:max-h-[90vh] overflow-y-auto animate-scale-in`}>
         <div className="flex items-center justify-between p-4 md:p-6 border-b border-gray-200 dark:border-brand-700">
           <h2 className="text-lg md:text-xl font-semibold text-gray-900 dark:text-white">{title}</h2>
           <button
-            onClick={onClose}
+            onClick={requestClose}
             className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-brand-700 text-gray-500 dark:text-gray-400 transition-colors"
             aria-label="Chiudi"
           >
             ✕
           </button>
         </div>
-        <div className="p-4 md:p-6">{children}</div>
+        <div
+          className={`p-4 md:p-6 ${settling ? 'pointer-events-none' : ''}`}
+          // Enter and Space press the focused button with a click that no pointer rule stops.
+          onClickCapture={(e) => {
+            if (!settling) return;
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
+          {children}
+        </div>
       </div>
     </div>
   );

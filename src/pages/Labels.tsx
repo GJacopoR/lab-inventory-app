@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { formatDecimal } from '../util/decimal';
 import { voidedText } from '../util/voidedText';
 import { useLabelPreview } from '../hooks/useLabelPreview';
@@ -15,10 +15,24 @@ import { LabelPreviewModal } from '../components/ui/LabelPreviewModal';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { Button } from '../components/ui/Button';
 import { VoidDialog } from '../components/VoidDialog';
+import { TraceLink } from '../components/TraceLink';
 import { printIfCurrent } from '../util/appUpdate';
+import { lotSearchLink, plainNumber } from '../util/lotNumber';
+
+/** Lotti degli ingredienti con il numero cercato, quello di oggi o quello di quando è stato indicato (D69). */
+function lotsWithNumber(view: PreparationView, number: string): string[] {
+  if (!number) return [];
+  return (view.ingredientLots ?? [])
+    .filter((lot) => [lot.number, lot.recordedNumber].some((n) => plainNumber(n).includes(number)))
+    .map((lot) => {
+      const ingredient = view.label.ingredientSnapshot.find((i) => i.itemId === String(lot.productId));
+      return `Contiene il lotto ${lot.number}${lot.recordedNumber === lot.number ? '' : ` (registrato come ${lot.recordedNumber})`} di ${ingredient?.itemName}`;
+    });
+}
 
 /**
  * Labels page – archive and reprint preparation labels. An admin can void a preparation (D67).
+ * The search also finds the lots of the ingredients, and sends to Traceability for a recall (D69).
  */
 const Labels: React.FC = () => {
   const location = useLocation();
@@ -102,9 +116,24 @@ const Labels: React.FC = () => {
     }
   }, [prepId, selectedPreparation, check.reading, check.error]);
 
-  const filteredPreparations = preparations.filter(p =>
-    p.label.foodNameSnapshot.toLowerCase().includes(search.toLowerCase()) ||
-    p.lotCode.toLowerCase().includes(search.toLowerCase())
+  const term = search.trim();
+  const number = plainNumber(term);
+  const filteredPreparations = preparations
+    .map((view) => ({ view, lots: lotsWithNumber(view, number) }))
+    .filter(({ view, lots }) =>
+      view.label.foodNameSnapshot.toLowerCase().includes(term.toLowerCase()) ||
+      (number !== '' && plainNumber(view.lotCode).includes(number)) ||
+      lots.length > 0
+    );
+  // Qui c'è solo chi indica il lotto: chi potrebbe averlo usato è in Tracciabilità.
+  const traceUrl = lotSearchLink(term);
+  const traceLink = traceUrl && (
+    <Link
+      to={traceUrl}
+      className="inline-flex min-h-[44px] items-center text-sm font-medium text-primary-600 hover:underline dark:text-primary-400"
+    >
+      Cerca questo numero in Tracciabilità
+    </Link>
   );
 
   const handleVoid = async (reason: string) => {
@@ -138,6 +167,13 @@ const Labels: React.FC = () => {
           />
         </div>
 
+        {traceLink && filteredPreparations.some(({ lots }) => lots.length > 0) && (
+          <div data-testid="labels-trace" className="text-sm text-gray-600 dark:text-gray-400">
+            <p>Qui trovi solo le etichette che indicano quel lotto. Per un richiamo controlla anche quelle che potrebbero averlo usato.</p>
+            {traceLink}
+          </div>
+        )}
+
         {/* Preparations list */}
         {loading ? (
           <p className="text-gray-600 dark:text-gray-400">Caricamento…</p>
@@ -154,10 +190,11 @@ const Labels: React.FC = () => {
             {!search && (
               <p className="text-sm text-gray-500 dark:text-gray-500 mt-2">Vai su una ricetta per crearne una nuova.</p>
             )}
+            {traceLink}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredPreparations.map((view) => {
+            {filteredPreparations.map(({ view, lots }) => {
               const prep = view.label;
               return (
               <div
@@ -176,6 +213,9 @@ const Labels: React.FC = () => {
                   <div className="text-sm text-gray-600 dark:text-gray-400">
                     {formatDecimal(prep.producedQuantity)} {prep.producedUnit} • {formatDate(prep.producedAt)}
                   </div>
+                  {lots.map((text) => (
+                    <div key={text} data-testid="card-lot" className="text-sm font-medium text-gray-900 dark:text-white [overflow-wrap:anywhere]">{text}</div>
+                  ))}
                   {view.voidedAt && (
                     <div className="break-words text-sm text-red-600 dark:text-red-400">
                       <span className="font-semibold">Annullata</span>{' '}
@@ -183,6 +223,7 @@ const Labels: React.FC = () => {
                     </div>
                   )}
                 </div>
+                <div><TraceLink preparation={view.id} number={prep.lotCode} /></div>
                 {canDelete && !view.voidedAt && (
                   <Button
                     variant="ghost"

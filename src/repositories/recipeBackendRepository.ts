@@ -66,6 +66,38 @@ export interface NewPreparationInput {
   storageCondition: StorageCondition;
   /** Data di produzione mostrata nel modulo, AAAA-MM-GG (D43). */
   producedAt: string;
+  /** Lotti usati (D69): un ingrediente assente resta senza lotto indicato. */
+  ingredientLots?: UsedLot[];
+}
+
+/** Lotto di magazzino indicato per un ingrediente. */
+export interface UsedLot {
+  id: number;
+  productId: number;
+}
+
+/** Lotto registrato in una preparazione (D69). */
+export interface IngredientLotView extends UsedLot {
+  /** Numero di oggi e numero che aveva quando è stato indicato: dal Catalogo si può correggere. */
+  number: string;
+  recordedNumber: string;
+  /** Più di uno se la merce con questo numero è arrivata da fornitori diversi. */
+  supplierNames: string[];
+  expiryDate: string | null;
+  noExpiry: boolean;
+  expiredWhenUsed: boolean;
+  /** Carico annullato (D67): il giorno della produzione il lotto non risultava arrivato. */
+  loadVoided: boolean;
+  addedByName: string | null;
+  addedAt: string;
+}
+
+/** Lotto tolto da una preparazione con una correzione, e non più indicato (D69). */
+export interface RemovedLotView extends UsedLot {
+  number: string;
+  recordedNumber: string;
+  removedByName: string | null;
+  removedAt: string;
 }
 
 export interface PreparationView {
@@ -75,6 +107,12 @@ export interface PreparationView {
   voidedAt: string | null;
   voidedByName: string | null;
   voidReason: string | null;
+  /** Lotti degli ingredienti (D69); null = il server non li manda, cioè non si sa. */
+  ingredientLots: IngredientLotView[] | null;
+  removedLots: RemovedLotView[];
+  lotsEditable: boolean;
+  /** Importata dal vecchio archivio, senza lotti. */
+  imported: boolean;
   /** Dati dell'etichetta, immutabili, nella forma attesa da LabelPreviewModal. */
   label: RecipePreparation;
 }
@@ -143,6 +181,29 @@ export function toLocalDisplayDate(value: string): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00` : value;
 }
 
+const mapIngredientLot = (d: any): IngredientLotView => ({
+  id: d.lot_id,
+  productId: d.product_id,
+  number: d.lot_number,
+  recordedNumber: d.recorded_lot_number,
+  supplierNames: d.supplier_names,
+  expiryDate: d.expiry_date ?? null,
+  noExpiry: d.no_expiry === true,
+  expiredWhenUsed: d.expired_when_used === true,
+  loadVoided: d.load_voided === true,
+  addedByName: d.added_by_name ?? null,
+  addedAt: d.added_at,
+});
+
+const mapRemovedLot = (d: any): RemovedLotView => ({
+  id: d.lot_id,
+  productId: d.product_id,
+  number: d.lot_number,
+  recordedNumber: d.recorded_lot_number,
+  removedByName: d.removed_by_name ?? null,
+  removedAt: d.removed_at,
+});
+
 export function mapPreparation(d: any): PreparationView {
   const label: RecipePreparation = {
     ...d.label,
@@ -156,6 +217,10 @@ export function mapPreparation(d: any): PreparationView {
     voidedAt: d.voided_at ?? null,
     voidedByName: d.voided_by_name ?? null,
     voidReason: d.void_reason ?? null,
+    ingredientLots: d.ingredient_lots?.map(mapIngredientLot) ?? null,
+    removedLots: d.removed_lots?.map(mapRemovedLot) ?? [],
+    lotsEditable: d.lots_editable === true,
+    imported: d.imported === true,
     label,
   };
 }
@@ -201,6 +266,14 @@ export async function setRecipeArchivedBackend(id: number, archived: boolean): P
   return mapDetail((await apiClient.post(`/recipes/${id}/${archived ? 'archive' : 'restore'}`)).data);
 }
 
+/** Lotti raggruppati per ingrediente, come li vuole il server; un ingrediente senza lotti non c'è. */
+export function ingredientLotsBody(lots: UsedLot[]) {
+  return [...new Set(lots.map((l) => l.productId))].map((productId) => ({
+    product_id: productId,
+    lot_ids: lots.filter((l) => l.productId === productId).map((l) => l.id),
+  }));
+}
+
 /** Preparazione: scadenza, codice lotto, operatore, stabilimento e snapshot li calcola il server. */
 export async function createPreparationBackend(recipeId: number, input: NewPreparationInput): Promise<PreparationView> {
   const response = await apiClient.post(`/recipes/${recipeId}/preparations`, {
@@ -210,6 +283,7 @@ export async function createPreparationBackend(recipeId: number, input: NewPrepa
     date_type: input.dateType,
     storage_condition: input.storageCondition,
     produced_at: input.producedAt,
+    ingredient_lots: input.ingredientLots && ingredientLotsBody(input.ingredientLots),
   });
   return mapPreparation(response.data);
 }

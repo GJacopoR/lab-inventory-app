@@ -122,6 +122,7 @@ npm run deploy     # Deploy to GitHub Pages (gh-pages branch) — DISABLED, see 
 - **Catalog** of products, suppliers and lots: find what is missing and correct it
 - **Recipe management** with ingredient lists and preparations
 - **Label printing** with preparation-based workflow
+- **Traceability** by lot: the lots used in each preparation, and from a supplier's lot to the labels
 - **Offline support** via service worker
 - **Data backup/restore** for safety
 - **Data migration** Dexie (IndexedDB) → PostgreSQL backend (suppliers and products, admin-only)

@@ -59,6 +59,12 @@ describe('InventoryTable (D38)', () => {
     const lotTables = within(desktop).getAllByRole('table');
     expect(lotTables.length).toBe(2); // elenco prodotti + lotti del prodotto aperto
     expect(within(lotTables[1]).getByText('31/03/2027')).toBeInTheDocument();
+
+    // Da ogni lotto alla tracciabilità, in tutte e due le viste (D69).
+    for (const view of [cards, lotTables[1]]) {
+      const links = within(view).getAllByRole('link', { name: /^Dove è stato usato: / });
+      expect(links.map((a) => a.getAttribute('href'))).toEqual(['/traceability?lot=1', '/traceability?lot=2']);
+    }
   });
 
   it.each([true, false])('collegamento al prodotto nel Catalogo solo con canEdit (%s) (D68)', async (canEdit) => {

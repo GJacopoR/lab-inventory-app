@@ -70,7 +70,7 @@ export function FormWindow({
     else onClose();
   };
   return (
-    <Modal isOpen onClose={requestClose} title={title} size="lg">
+    <Modal isOpen onClose={requestClose} title={title} size="lg" view={asking}>
       {asking && (
         <div role="alertdialog" aria-label="Dati non salvati" data-testid="catalog-unsaved" className="space-y-4">
           <p className="text-gray-900 dark:text-white">Hai scritto dati non ancora salvati. Se chiudi adesso vanno persi.</p>

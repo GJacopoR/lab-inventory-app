@@ -17,7 +17,7 @@ See `README.md` for key commands and `docs/runbook.md` for the full command chec
 - **Repositories**: `src/repositories/` - productRepository, supplierRepository, lotRepository (backend-first write-through), backupRepository (export/import, validation)
 - **PWA config**: `vite.config.mts` - base path via GITHUB_PAGES env var
 - **Backup**: `src/repositories/backupRepository.ts` (export/import, validation)
-- **Pages**: `src/pages/` - Dashboard, Inventory, Movements, Catalog, Recipes, Labels, Settings, Documents, Migration
+- **Pages**: `src/pages/` - Dashboard, Inventory, Movements, Catalog, Recipes, Labels, Traceability, Settings, Documents, Migration
 
 **Key flows**: See `docs/architecture.md` for diagram of label preview flow.
 
@@ -120,6 +120,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 - Documents "Carica documento" (upload → OCR → review → crea lotti, `DocumentReviewPanel`): `canCreate` required (invisible for lettura)
 - Recipes create button: `canCreate` required
 - Recipe preparation form: `canCreate` required
+- Traceability (`/traceability`, D69): read for every role; "Correggi lotti" of a preparation `canEdit`, never on voided or imported ones
 - Allergens window (`ProductLabelModal`): save and confirm need `canEdit` (operatore, admin); lettura gets 403
 - Documents: delete a document in `ocr_error` (panel "Elimina documento" and history "Elimina"): `canCreate`; any other document only `canDelete` (backend `DELETE /documents/{id}`, D42), and nobody deletes one from which goods were loaded (409, D67)
 - Movements "Annulla movimento" and Labels "Annulla preparazione" (`VoidDialog`, reason required): `canDelete`. Lots and suppliers with movements are never deleted (409, D67)
@@ -137,6 +138,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 8. **Vincoli DB (PR-9, migrazione 012)**: lotti univoci per `(product_id, lot_number)`, SKU univoco se valorizzato, quantità `numeric(14,3)` esposte come numeri JSON, `Lot.quantity` bloccata dopo il primo movimento non annullato. Un lotto creato da un documento ha una scadenza o la scelta esplicita `lots.no_expiry` (migrazione 015, D66): mai dedurla per i lotti esistenti, in migrazioni, import o seed. Lotti e movimenti sono sempre nell'unità del prodotto (`products.default_unit`): una quantità scritta in un'altra unità passa da `backend/app/units.py` (stesse regole in `src/util/units.ts`), che converte solo kg/g e l/ml e altrimenti rifiuta (D47). Chi registra un movimento invia l'unità vista a schermo (`unit`, D70): se è cambiata si rifiuta (409 `product_unit_changed`), mai convertire in silenzio. I modelli ORM devono coincidere con lo schema Alembic (`alembic check` nel job CI `migrations`): ogni modifica allo schema passa da una nuova revisione Alembic con i modelli allineati.
 9. **Dipendenze del backend (PR-11)**: Python 3.12 in immagine e CI; ogni versione è fissata in `backend/requirements.lock` (`scripts/backend-lock.sh`) e controllata da `scripts/backend-audit.sh` (job CI `deps-audit`, eccezioni motivate in `backend/audit-ignore.txt`). Nessuna dipendenza nuova senza approvazione dell'utente. Il codice del backend resta compatibile anche con Python 3.9 e le vecchie versioni di `backend/.venv` finché la demo non viene aggiornata.
 10. **Movimenti (D67)**: un movimento non si elimina né si riscrive (cambia solo la nota), si annulla con autore e motivo (`POST /movements/{id}/void`); ogni query di giacenza esclude gli annullati (`Movement.voided_at.is_(None)`).
+11. **Lotti delle preparazioni (D69)**: i lotti degli ingredienti si registrano in `preparation_lots` (migrazione 017) e non si consumano: nessun movimento, nessuna giacenza cambia. Mai dedotti né preselezionati, nemmeno in migrazioni o import: senza riga il lotto è "non indicato". Si correggono solo segnando la riga come tolta e aggiungendone un'altra. Non fanno parte dello snapshot né dell'etichetta stampata.
 
 **Cache note**: After broken deployments, users may need hard refresh or clear site data to remove stale service workers.
 

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from './Button';
+import { TraceLink } from '../TraceLink';
 import { useCapabilities } from '../../auth/AuthContext';
 import { useInventory } from '../../hooks/useInventory';
 import type { InventoryDetailDto } from '../../repositories/inventoryBackendRepository';
@@ -86,6 +87,7 @@ export const InventoryTable: React.FC = () => {
                     <dt>Fornitore</dt>
                     <dd className="break-words">{lot.supplier_name ?? '-'}</dd>
                   </dl>
+                  <TraceLink lot={lot.lot_id} number={lot.lot_number} />
                 </li>
               ))}
             </ul>
@@ -102,7 +104,10 @@ export const InventoryTable: React.FC = () => {
               <tbody className="bg-white dark:bg-brand-800 divide-y divide-gray-200 dark:divide-brand-700">
                 {detail.lots.map((lot) => (
                   <tr key={lot.lot_id} data-testid="inventory-lot-row">
-                    <td className="p-2 text-gray-900 dark:text-white">{lot.lot_number}</td>
+                    <td className="p-2 text-gray-900 dark:text-white">
+                      <div>{lot.lot_number}</div>
+                      <TraceLink lot={lot.lot_id} number={lot.lot_number} />
+                    </td>
                     <td className="p-2 text-right text-gray-600 dark:text-gray-300">
                       {fmtQty(lot.quantity)} {detail.unit}
                     </td>

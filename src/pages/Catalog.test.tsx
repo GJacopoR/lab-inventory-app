@@ -14,6 +14,7 @@ vi.mock('../repositories/db', async () => {
 });
 
 import apiClient from '../api/client';
+import { settled } from '../test/settled';
 import Catalog from './Catalog';
 
 const http = { get: vi.mocked(apiClient.get), post: vi.mocked(apiClient.post), patch: vi.mocked(apiClient.patch) };
@@ -310,7 +311,7 @@ describe('Catalogo: un prodotto', () => {
   it('unità sbagliata: seguendo l\'avviso si arriva al prodotto giusto', async () => {
     const form = await openProduct();
     expect(form.getByTestId('unit-locked')).toHaveTextContent(
-      /cambia prima il nome di questo prodotto.*poi creane uno nuovo.*usalo nelle ricette al posto di questo/,
+      /cambia prima il nome di questo prodotto.*poi creane uno nuovo.*usalo nelle ricette al posto di questo.*I lotti già caricati restano qui e non si possono scegliere per quello nuovo/,
     );
     type(form.getByLabelText('Nome'), 'Farina 00 vecchio');
     click('Salva prodotto', form);
@@ -377,9 +378,12 @@ describe('Catalogo: un prodotto', () => {
     type(form.getByLabelText('Nome'), 'Farina 1');
     escape();
     expect(screen.getByTestId('catalog-unsaved')).toBeInTheDocument();
+    await settled();
     click('Continua a modificare');
     expect(form.getByLabelText('Nome')).toHaveValue('Farina 1');
+    await settled();
     fireEvent.click(document.querySelector('.fixed')!.firstElementChild!);
+    await settled();
     click('Chiudi senza salvare');
     expect(screen.queryByTestId('product-form')).toBeNull();
     expect(http.patch).not.toHaveBeenCalled();
@@ -448,6 +452,23 @@ describe('Catalogo: lotti di un prodotto', () => {
     await waitFor(() => expect(texts()).toEqual(['non disponibile', 'non disponibile', 'non disponibile']));
   });
 
+  it('"Dove è stato usato" apre la tracciabilità del lotto; con dati non salvati chiede prima (D69)', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const form = await openProduct();
+    const link = await screen.findByRole('link', { name: 'Dove è stato usato: L-NIENTE' });
+    type(form.getByLabelText('Nome'), 'Farina integrale');
+    fireEvent.click(link);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('url')).toHaveTextContent('product=1');
+    expect(form.getByLabelText('Nome')).toHaveValue('Farina integrale');
+
+    type(form.getByLabelText('Nome'), 'Farina 00');
+    fireEvent.click(link);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('url')).toHaveTextContent('?lot=12');
+    confirm.mockRestore();
+  });
+
   it('"Senza scadenza" e data si escludono; la quantità non si cambia da qui', async () => {
     let form = await openLot('L-NIENTE');
     expect(screen.getByText(/Quantità iniziale: 2,125 kg/)).toHaveTextContent('la giacenza si corregge nella pagina Movimenti');
@@ -489,6 +510,7 @@ describe('Catalogo: lotti di un prodotto', () => {
     expect(form.getByLabelText('Numero di lotto')).toHaveValue('L-DATA');
     await waitFor(() => expect(form.getByRole('button', { name: 'Salva lotto' })).toBeEnabled());
     escape();
+    await settled();
     click('Chiudi senza salvare');
     expect(screen.queryByTestId('lot-form')).toBeNull();
     expect(screen.getByTestId('product-form')).toBeInTheDocument();

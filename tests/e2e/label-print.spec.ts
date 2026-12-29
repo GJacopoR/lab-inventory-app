@@ -214,6 +214,7 @@ test.describe('E2E D39/D40 - Anteprima e stampa dell\'etichetta', () => {
     const expires = await day(6);
     await expect(expiry).toHaveText(`Scadenza: ${expires.shown}`);
     await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+    await page.getByRole('button', { name: 'Prepara lo stesso' }).click(); // prodotti senza lotti (D69)
     await expect(page).toHaveURL(/\/labels\?prep=\d+$/, { timeout: 15000 });
     await expect(page.getByRole('heading', { name: 'Anteprima etichetta' })).toBeVisible({ timeout: 15000 });
     await expect(page.locator('.print-label')).toContainText(`entro il ${expires.printed}`);

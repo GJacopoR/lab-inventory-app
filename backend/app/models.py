@@ -509,6 +509,44 @@ class RecipePreparation(Base):
     )
 
 
+class PreparationLot(Base):
+    """Lotto di un ingrediente usato in una preparazione (migrazione 017, D69).
+
+    Solo tracciabilità: nessuna quantità, nessun movimento, le giacenze non cambiano. Una riga non si
+    cancella né si riscrive: una correzione la segna come tolta (removed_at) e ne aggiunge un'altra.
+    """
+    __tablename__ = "preparation_lots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    preparation_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("recipe_preparations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    product_id: Mapped[int] = mapped_column(Integer, ForeignKey("products.id", ondelete="RESTRICT"), nullable=False)
+    lot_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("lots.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    # Numero del lotto quando è stato indicato: dal Catalogo si può correggere dopo.
+    lot_number: Mapped[str] = mapped_column(String(100), nullable=False)
+    added_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    removed_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_preparation_lots_active", "preparation_id", "lot_id", unique=True,
+            postgresql_where=text("removed_at IS NULL"),
+        ),
+        CheckConstraint(
+            "removed_by IS NULL OR removed_at IS NOT NULL", name="ck_preparation_lots_removed_by_with_date"
+        ),
+    )
+
+
 class LotCodeCounter(Base):
     """Numerazione giornaliera dei codici lotto delle preparazioni (PR-12a, Q-R4)."""
     __tablename__ = "lot_code_counters"

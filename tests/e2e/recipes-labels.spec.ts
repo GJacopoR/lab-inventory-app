@@ -9,7 +9,8 @@
  *  (b) modifica nome in etichetta e allergeni del prodotto dal dettaglio ricetta → la nuova
  *      preparazione li riporta in etichetta;
  *  (c) ingrediente digitato e non scelto; (d) finestra Allergeni con la rete interrotta;
- *  (e) allergeni da verificare: preparazione bloccata, collegamento alla finestra, conferma (D49).
+ *  (e) allergeni da verificare: preparazione bloccata, collegamento alla finestra, conferma (D49);
+ *  D69: lotti usati, scelti a mano, e dal lotto del fornitore alle etichette (pagina Tracciabilità).
  */
 import { test, expect } from '@playwright/test';
 const path = require('path');
@@ -85,6 +86,8 @@ async function confirmAllergens(t: string, name: string, allergens: string[], ma
 async function prepareFromDetail(page) {
   await page.getByRole('button', { name: 'Prepara e stampa etichetta' }).click();
   await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+  // Nessun prodotto di questi test ha lotti: l'app avvisa e non blocca (D69).
+  await page.getByRole('button', { name: 'Prepara lo stesso' }).click();
   await expect(page).toHaveURL(/\/labels\?prep=\d+$/, { timeout: 15000 });
   const preview = page.locator('.print-none.border-2');
   await expect(preview).toBeVisible({ timeout: 15000 });
@@ -135,7 +138,8 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(prepared).toHaveValue('1,5');
     await prepared.fill('');
     await page.getByRole('button', { name: 'Prepara etichetta' }).click();
-    await expect(page.getByTestId('prep-quantity-error')).toBeVisible();
+    await expect(page.getByTestId('prep-quantity-error')).toBeInViewport();
+    await expect(prepared).toBeFocused();
     await expect(prepared).toHaveValue('');
     await prepared.fill('0,75');
     await page.getByRole('button', { name: 'Annulla' }).click();
@@ -345,6 +349,7 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await prepare.click();
     await api(`/api/v1/products/${salt}`, { method: 'PATCH', token: t, body: { may_contain: ['celery'] } });
     await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+    await page.getByRole('button', { name: 'Prepara lo stesso' }).click();
     await expect(panel).toContainText('Preparazione non creata.');
     await expect(page).toHaveURL(new RegExp(`/recipes/${recipeId}$`));
     await panel.getByRole('button', { name: `Verifica E2E-VER Sale ${stamp}` }).click();
@@ -354,6 +359,173 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     const preview = await prepareFromDetail(page);
     await expect(preview.locator('.print-may-contain')).toHaveText('Può contenere: Sedano');
     await expect(page.getByTestId('label-unverified')).toHaveCount(0);
+  });
+
+  test('D69: lotti usati nella preparazione, poi dal lotto del fornitore alle etichette (375 px)', async ({ page }) => {
+    /** Nessuna parte della pagina o della finestra aperta esce di lato. */
+    const expectNoOverflow = async (where: string) => {
+      const wide = await page.evaluate(() =>
+        [document.documentElement, ...document.querySelectorAll('main, .fixed .overflow-y-auto')]
+          .filter((el) => el.scrollWidth > el.clientWidth)
+          .map((el) => `${el.tagName} ${el.scrollWidth} > ${el.clientWidth}`));
+      expect(wide, where).toEqual([]);
+    };
+    const stamp = Date.now().toString();
+    const t = await token();
+    const post = async (p: string, body: unknown) => {
+      const res = await api(p, { method: 'POST', token: t, body });
+      expect(res.status, await res.clone().text()).toBe(201);
+      return res.json();
+    };
+    const [flourName, saltName] = [`E2E-LOT Farina di grano tenero ${stamp}`, `E2E-LOT Sale ${stamp}`];
+    const flour = await createProduct(t, flourName, { allergens: ['cereals_containing_gluten'] });
+    const salt = await createProduct(t, saltName);
+    await confirmAllergens(t, flourName, ['cereals_containing_gluten'], []);
+    await confirmAllergens(t, saltName, [], []);
+    // Numero lungo e senza spazi: è il caso che allarga la pagina.
+    const lotNumber = `F${stamp}-0123456789-ABCDEFGHIJ-0123456789`;
+    const lot = await post('/api/v1/lots', { product_id: flour, lot_number: lotNumber, quantity: 5, expiry_date: '2030-06-30T00:00:00Z' });
+    await post('/api/v1/movements', { product_id: flour, lot_id: lot.id, type: 'IN', quantity: 5 });
+    const recipe = await post('/api/v1/recipes', {
+      name: `E2E Ricetta lotti ${stamp}`, expected_yield: 1, yield_unit: 'kg',
+      ingredients: [{ product_id: flour, quantity: 1, unit: 'kg' }, { product_id: salt, quantity: 20, unit: 'g' }],
+    });
+
+    await page.setViewportSize({ width: 375, height: 667 });
+    await goTo(page, `/recipes/${recipe.id}`);
+    await page.getByRole('button', { name: 'Prepara e stampa etichetta' }).click({ timeout: 15000 });
+    const row = page.getByTestId('ingredient-lot');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(lotNumber);
+    await expect(row).toContainText('Scade il 30/06/2030 · Giacenza 5 kg');
+    await expect(row.getByRole('checkbox')).not.toBeChecked();
+    expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await page.getByRole('button', { name: `Altri lotti di ${flourName}` }).click();
+    const search = page.getByRole('searchbox', { name: `Cerca un lotto di ${flourName}` });
+    await search.fill(stamp);
+    await expect(page.getByTestId('ingredient-lots').getByRole('option')).toContainText(lotNumber);
+    await expectNoOverflow('modulo con i lotti');
+    await search.press('Escape');
+    await row.click();
+    await expect(row.getByRole('checkbox')).toBeChecked();
+    // Un tocco sul bordo, fuori dalla finestra: chiede prima di perdere i lotti scelti.
+    await page.mouse.click(4, 330);
+    await expect(page.getByTestId('lots-unsaved')).toBeVisible();
+    await page.getByRole('button', { name: 'Torna ai lotti' }).click();
+
+    // Doppio tocco sul pulsante e poi su «Torna ai lotti»: il secondo tocco non risponde e non toglie il lotto.
+    await page.getByRole('button', { name: 'Prepara etichetta' }).dblclick();
+    const question = page.getByTestId('lots-confirm');
+    await expect(question).toBeVisible();
+    await question.getByRole('button', { name: 'Torna ai lotti' }).dblclick();
+    await expect(question).toHaveCount(0);
+    await expect(row.getByRole('checkbox')).toBeChecked();
+    await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+    await expect(question).toContainText(`Senza lotto: ${saltName}`);
+    await expect(question).not.toContainText('Scaduti');
+    await expectNoOverflow('domanda sui lotti');
+    await question.getByRole('button', { name: 'Prepara lo stesso' }).click();
+    await expect(page).toHaveURL(/\/labels\?prep=\d+$/, { timeout: 15000 });
+    await expect(page.locator('.print-none.border-2')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.print-label')).not.toContainText(lotNumber);
+    const preparationsUrl = `/api/v1/recipes/${recipe.id}/preparations`;
+    const first = await (await api(`/api/v1/preparations/${new URL(page.url()).searchParams.get('prep')}`, { token: t })).json();
+    expect(first.ingredient_lots.map((l: any) => l.lot_id)).toEqual([lot.id]);
+    await page.locator('button:has-text("Chiudi")').last().click();
+    // La seconda da un telefono con l'app di prima, che non manda i lotti.
+    const second = await post(preparationsUrl, {
+      produced_quantity: 1, shelf_life_preset: '3_days', date_type: 'use_by', storage_condition: 'refrigerated',
+    });
+    // Una parte esce senza etichetta: dov'è andata è scritto solo nella nota.
+    const note = `ceduti al ristorante Da Gino ${stamp}`;
+    await post('/api/v1/movements', { product_id: flour, lot_id: lot.id, type: 'OUT', quantity: 1.5, note });
+
+    // Menu su uno schermo basso: scorre fino in fondo.
+    await page.setViewportSize({ width: 375, height: 480 });
+    await page.getByRole('button', { name: 'Menu' }).click();
+    const exit = page.locator('nav.fixed').getByRole('button', { name: 'Esci' });
+    await exit.scrollIntoViewIfNeeded();
+    await expect(exit).toBeInViewport({ ratio: 1 });
+    await page.locator('nav.fixed').getByRole('link', { name: 'Tracciabilità' }).click();
+    await page.setViewportSize({ width: 375, height: 667 });
+
+    // Come viene scritto al telefono: spazi al posto dei trattini.
+    await page.getByLabel('Numero di lotto').fill(`f${stamp} 0123456789 abc`);
+    await expect(page.getByTestId('found-lot')).toHaveCount(1);
+    await expectNoOverflow('risultati');
+    await page.getByTestId('found-lot').click();
+    const warning = page.getByTestId('possible-warning');
+    await expect(warning).toContainText(`Un'altra preparazione con ${flourName} potrebbe averlo usato`);
+    await expect(warning).toBeInViewport();
+    const used = page.getByRole('region', { name: 'Usato in' }).getByTestId('traced-preparation');
+    const possible = page.getByRole('region', { name: 'Potrebbero averlo usato' }).getByTestId('traced-preparation');
+    await expect(used).toHaveCount(1);
+    await expect(used).toContainText(first.lot_code);
+    await expect(possible).toHaveCount(1);
+    await expect(possible).toContainText(second.lot_code);
+    const unloads = page.getByRole('region', { name: 'Uscite registrate a mano' }).getByTestId('lot-unload');
+    await expect(unloads).toHaveCount(1);
+    await expect(unloads).toContainText(note);
+    await expect(unloads).toContainText('1,5 kg');
+    await expectNoOverflow('pagina del lotto');
+
+    // Il lotto dimenticato si aggiunge dopo: l'avviso sparisce.
+    await possible.click();
+    const ingredients = page.getByTestId('traced-ingredient');
+    await expect(ingredients).toHaveCount(2);
+    await expect(ingredients.nth(0)).toContainText('Lotto non indicato');
+    await page.getByRole('button', { name: 'Correggi lotti' }).click();
+    await expect(row).toHaveCount(1);
+    await expectNoOverflow('finestra di correzione');
+    await row.click();
+    await page.getByRole('button', { name: 'Salva lotti' }).click();
+    await expect(page.getByTestId('correct-lots')).toHaveCount(0);
+    await expect(ingredients.nth(0)).toContainText(lotNumber);
+    await expect(ingredients.nth(1)).toContainText('Lotto non indicato');
+    await expectNoOverflow('lotti della preparazione');
+    await page.getByRole('button', { name: 'Indietro' }).click();
+    await expect(used).toHaveCount(2);
+    await expect(warning).toHaveCount(0);
+
+    // Tolto con una correzione: esce da «Usato in», ma la pagina del lotto lo dice.
+    await used.filter({ hasText: second.lot_code }).click();
+    await page.getByRole('button', { name: 'Correggi lotti' }).click();
+    await expect(row.getByRole('checkbox')).toBeChecked();
+    await row.click();
+    await expect(row.getByRole('checkbox')).not.toBeChecked();
+    await page.getByRole('button', { name: 'Salva lotti' }).click();
+    await expect(page.getByTestId('correct-lots')).toHaveCount(0);
+    await expect(ingredients.nth(0)).toContainText('Lotto non indicato');
+    await expect(ingredients.nth(0).getByTestId('removed-lot')).toContainText(`Tolto: ${lotNumber}, da `);
+    await expectNoOverflow('preparazione con un lotto tolto');
+    await page.getByRole('button', { name: 'Indietro' }).click();
+    await expect(used).toHaveCount(1);
+    await expect(page.getByTestId('removed-warning')).toBeVisible();
+    const removed = page.getByRole('region', { name: 'Tolto con una correzione' }).getByTestId('traced-preparation');
+    await expect(removed).toHaveCount(1);
+    await expect(removed).toContainText(second.lot_code);
+    await expect(removed).toContainText('Tolto da ');
+    await expect(possible).toContainText(second.lot_code);
+    await expectNoOverflow('lotto tolto con una correzione');
+
+    // Dall'archivio delle etichette: si trova anche con il lotto del fornitore e apre i lotti, non l'anteprima.
+    await goTo(page, '/labels');
+    await page.getByPlaceholder('Nome prodotto o numero lotto...').fill(`f${stamp} 0123456789`);
+    await expect(page.getByTestId('preparation-card')).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByTestId('card-lot')).toHaveText(`Contiene il lotto ${lotNumber} di ${flourName}`);
+    await expect(page.getByRole('link', { name: 'Cerca questo numero in Tracciabilità' })).toBeVisible();
+    await expectNoOverflow('etichette con quel lotto');
+    await page.getByPlaceholder('Nome prodotto o numero lotto...').fill(recipe.name);
+    const link = page.getByRole('link', { name: `Lotti usati: ${first.lot_code}` });
+    await expect(link).toBeVisible({ timeout: 15000 });
+    expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expectNoOverflow('archivio etichette');
+    await link.click();
+    await expect(page).toHaveURL(new RegExp(`/traceability\\?preparation=${first.id}$`));
+    await expect(page.getByTestId('preparation-lots')).toContainText(lotNumber);
+    // Nelle giacenze manca solo la merce uscita a mano: le preparazioni non scaricano.
+    const stock = await (await api(`/api/v1/movements/stock?product_id=${flour}`, { token: t })).json();
+    expect(stock.map((s: any) => s.quantity)).toEqual([3.5]);
   });
 
   test('(c) ingrediente digitato e non scelto: errore bloccante, nessuna ricetta salvata', async ({ page }) => {

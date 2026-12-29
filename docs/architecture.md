@@ -17,6 +17,7 @@ src/
 │   ├── RecipeDetail.tsx  # Preparation workflow + inline label preview
 │   ├── Documents.tsx     # OCR-assisted intake
 │   ├── Labels.tsx        # Label archive + shared preview modal
+│   ├── Traceability.tsx  # From a lot number to the labels and back, correction of the lots (D69)
 │   ├── Settings.tsx      # Backup/restore UI
 │   ├── MigrationPage.tsx # Admin-only migration Dexie → PostgreSQL
 │   └── Login.tsx         # Auth entry
@@ -32,6 +33,7 @@ src/
 │   ├── productRepository.ts      # Product: backend-first (PostgreSQL source, IndexedDB cache)
 │   ├── recipeRepository.ts
 │   ├── supplierRepository.ts     # Supplier: backend-first (PostgreSQL source, IndexedDB cache)
+│   ├── traceabilityRepository.ts # Lots of a preparation and search by lot (D69): backend only, no cache
 │   └── lotRepository.ts          # Lot: backend-first write-through (PostgreSQL source, IndexedDB cache)
 └── domain/               # Domain types (recipeTypes.ts, inventoryTypes.ts, documentTypes.ts)
 ```
@@ -46,7 +48,7 @@ src/
 ## Label/Recipe/Flow
 
 1. **RecipeDetail**: View recipe (from `GET /api/v1/recipes/{id}`), click "Prepara e stampa etichetta"
-2. **Modal**: Enter quantity, production date (today each time the modal opens, editable; a date already changed is kept when the server refused for unverified allergens), shelf life, storage; the resulting expiry is shown before confirming (D43, `src/util/labelDates.ts`)
+2. **Modal**: Enter quantity, production date (today each time the modal opens, editable; a date already changed is kept when the server refused for unverified allergens), shelf life, storage; the resulting expiry is shown before confirming (D43, `src/util/labelDates.ts`). "Lotti usati" asks which lots went in; missing or expired ones are listed in a confirmation, never a block (D69)
 3. **Create**: `POST /api/v1/recipes/{id}/preparations` (`recipeBackendRepository.createPreparationBackend`); the server computes lot code, expiry, operator, plant code and the label snapshot (PR-12b; before PR-12b the preparation was saved in IndexedDB)
 4. **Redirect**: Navigate to `/labels?prep=<id>` (backend preparation id)
 5. **Labels page**: Auto-opens preview modal once per `?prep=` id and, once the server has confirmed that the preparation is not voided (`useLabelPreview`, D67), triggers `window.print()` after 500ms, once. "Chiudi" removes `?prep=` with `navigate('/labels', { replace: true })`, so the modal does not reopen and Back does not return to it (D39)
@@ -68,8 +70,10 @@ and no result has that name. `QuickProductModal` asks name and unit, searches th
 in the line and opens `ProductLabelModal` on it (`canEdit`). Closing without confirming is allowed: the
 recipe can be saved, preparations stay blocked (D49). The backend has no unique product name: two devices
 creating the same name at the same moment still make a double. Stacked `Modal`s: Escape and outside click
-close only the top one. A product fills the unit of its line only when the line has none; "Cambia" clears
-quantity and unit together with the product: with quantity 0 the recipe is not saved until it is typed again.
+close only the top one. A `Modal` that replaces its content (a question instead of the form, and back) passes
+`view`: for half a second after the change taps, clicks made by Enter or Space and closing are ignored
+(`src/hooks/useSettling.ts`), or the second tap of a double tap would press what has just appeared under the
+finger. A product fills the unit of its line only when the line has none; "Cambia" clears quantity and unit together with the product: with quantity 0 the recipe is not saved until it is typed again.
 
 **Allergen verification (migration 014, D49)**: `products.allergens_verified_at` NULL means "to verify".
 The window works in two steps: "Salva" (`PATCH`), then "Confermo gli allergeni"
@@ -202,7 +206,8 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
   transaction (row lock on the day counter, existing codes skipped); at least two digits, three
   after 99. `scripts/lan-restore.sh` never lets the counter go back (D61, `docs/release/lan-install.md`
   §8.6). Operator = authenticated
-  user; plant code = `LABEL_PLANT_CODE` of the installation. Preparations do not consume stock (Q-R1).
+  user; plant code = `LABEL_PLANT_CODE` of the installation. Preparations do not consume stock (Q-R1);
+  they may record which lots were used ("Lots used in preparations" below).
 - Business day (D43): "today" is the calendar day of the laboratory, `LAB_TIMEZONE` (default
   `Europe/Rome`, checked at start-up), through `lab_today()` in `backend/app/lab_time.py`, never the UTC
   day; timestamps stay in UTC. `produced_at` defaults to it and gives the day of the lot code. 422 with a
@@ -225,11 +230,94 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
 | `POST /api/v1/recipes` | `canCreate` |
 | `PUT /api/v1/recipes/{id}` (fields and lines replaced; archived → 409; optional `expected_updated_at`: 409 `recipe_changed` if the recipe was saved after that date) | `canEdit` |
 | `POST /api/v1/recipes/{id}/archive`, `POST /api/v1/recipes/{id}/restore`, `DELETE /api/v1/recipes/{id}` (only without preparations, else 409) | `canDelete` |
-| `POST /api/v1/recipes/{id}/preparations` (expiry, lot code, operator, plant code and label snapshot computed by the server) | `canCreate` |
-| `GET /api/v1/preparations` (newest first, `recipe_id`, `include_voided`), `GET /api/v1/preparations/{id}` | `canRead` |
+| `GET /api/v1/recipes/{id}/usable-lots` (lots with stock of each ingredient, in the order to propose them) | `canCreate` |
+| `POST /api/v1/recipes/{id}/preparations` (expiry, lot code, operator, plant code and label snapshot computed by the server; optional `ingredient_lots`) | `canCreate` |
+| `GET /api/v1/preparations` (newest first, `recipe_id`, `include_voided`), `GET /api/v1/preparations/{id}`; each with `ingredient_lots`, `lots_editable`, `imported` | `canRead` |
+| `PUT /api/v1/preparations/{id}/lots` (corrects the lots; `seen_lot_ids`: 409 `lots_changed` if someone else did it first) | `canEdit` |
+| `GET /api/v1/traceability/search?q=`, `GET /api/v1/traceability/lots/{id}` | `canRead` |
 | `POST /api/v1/preparations/{id}/void` (reason required; stays readable with `voided_at`, `voided_by_name`, `void_reason`) | `canDelete` |
 | `PATCH /api/v1/products/{id}` with `label_name`, `allergens`, `may_contain` (optional `seen_allergens`, `seen_may_contain`: 409 if the lists changed) | `canEdit` |
 | `POST /api/v1/products/{id}/allergens/confirm` (records date and user; 409 if the list changed, 422 without the explicit "no allergens" choice) | `canEdit` |
+
+### Lots used in preparations and search by lot (D69, migration 017)
+
+`preparation_lots` (`backend/app/preparation_lots.py`) records which warehouse lots went into a preparation, so
+that a supplier's recall can be followed to the labels. It is **not** consumption: no quantity, no movement, no
+stock changes, and the label snapshot and the printed label do not contain the lots.
+
+- **Rows** keep the number the lot had when it was recorded (`lot_number`; the Catalog can correct the lot
+  later), who added it and when. They are never deleted nor rewritten: a correction marks a row as removed
+  (`removed_by`, `removed_at`) and adds another. A lot is active once per preparation (partial unique index).
+- **Nothing is guessed**: an ingredient without lots means "not recorded". Preparations older than the
+  migration, imported ones and those sent by an app not yet updated have none, and are accepted.
+- **Checks**, before a label lot number is taken: 422 `lot_not_of_ingredient`, 422 `lot_not_found`, 409
+  `lot_load_voided` (every movement of the lot is voided: the goods never arrived). An expired lot is accepted
+  and reported by `expired_when_used` (compared with the production day in the laboratory). Products, then lots
+  are locked `FOR KEY SHARE`, the same order as voiding a load: a concurrent deletion or voiding is seen.
+  `PATCH /lots/{id}` with a `product_id` locks that product before the lot, for the same reason.
+- **Corrections** use the ingredients of the label snapshot, not of today's recipe. A lot already recorded may
+  stay after its load is voided. Voided (409 `preparation_voided`) and imported preparations (409
+  `preparation_imported`: their snapshot has no real product ids) are not corrected. A preparation returns also
+  `removed_lots`: the lots taken off and not recorded now, with who and when (the last time only).
+- **Lots in use**: a lot recorded in a preparation, even if removed later, is never deleted, and the product of
+  a lot with movements or preparations never changes (409 `lot_in_use`). Its load can still be voided.
+- **Search** (`backend/app/api/v1/traceability.py`): part of a number, at most 20 lots and 20 preparations, those
+  with exactly that number first. Case, spaces, dashes, slashes, dots and underscores do not count, on both sides
+  (`backend/app/lot_numbers.py`, same list in `src/util/lotNumber.ts`; also `GET /lots` with `order=newest` and
+  `search`): what is left must be at least 2 characters. A lot is found also by the number it had when it was
+  recorded in a preparation, even if it was then taken off.
+- **Trace of a lot**: a recall must not get an incomplete answer that looks complete. It returns
+  - its loads, voided ones included, each with its supplier. The same number on the same product is one lot even
+    if the goods come from two suppliers: `supplier_names` has the one of the lot, then those of its valid loads
+    (correcting the supplier of the lot does not rewrite the loads, so the old one stays);
+  - `preparations`: those that record it, voided ones included (their labels may have been printed);
+  - `possible_preparations`: valid preparations with that product, not recording this lot, that (a) record no lot
+    of the product and were produced from the day of the first load on, or (b), of any day, record at least one lot
+    of the product not proven to have been there (`lot_not_there_on`): no valid load of a laboratory day up to the
+    production day, and a load voided after the lot was recorded. The number was usually misread and the goods
+    loaded again with the right one, maybe this. Other lots that did arrive do not matter, nor does a later load on
+    the misread number: it is other goods. The number was right, and the preparation is not listed, when
+    - the load was done again on the same lot on the laboratory day of the voiding (a quantity corrected, even
+      after the production), unless the same quantity of the product came in that day under another number: those
+      are the goods of the voided load, and the lot holds others;
+    - someone recorded the lot again after the voiding: taking it off and putting it back confirms it.
+
+    Not seen: a misread number whose real goods arrive on the very day of the voiding, while the voided ones are
+    loaded again on another day or with another quantity;
+  - `removed_from`: preparations from which it was taken off with a correction and that do not record it now;
+  - `unloads`: its valid OUT movements with the note. Preparations consume nothing, so goods sold or given away are
+    written only there.
+
+  Each list but the loads stops at 200 rows and has its total. What is not checked is written on the page:
+  preparations without a lot older than the first load, voided or imported, and those made with another product
+  (the same goods registered twice, or a product replaced because of a wrong unit, D68).
+- **Downgrade** keeps the rows in the snapshot of each preparation (key `ingredientLots`, ignored by the
+  previous version); the next upgrade moves them back, except those of lots deleted meanwhile.
+
+In the app:
+
+- **Choice** (`src/components/IngredientLots.tsx`, preparation form and "Correggi lotti"): one group per
+  ingredient with the lots in stock, **none preselected**, not even a single one. The first 5 are shown, then
+  "Mostra altri N"; "Altri lotti" searches every lot of the product (`usable=true`), because stock is not
+  consumed by preparations and a lot really used may have none on paper. If the lots cannot be read the
+  preparation can still be made. After a refusal about a lot the window keeps what was typed, reads the lots
+  again and marks the refused ones; the choice also survives a refusal for the allergens, and is emptied when
+  the form is closed, which asks first if lots are chosen. If the server ignored them (rolled back to a version
+  without lots, `ingredient_lots` missing from the answer) the window names them before opening the label. A lot
+  that expired after the production day is not a warning. The lots ignore taps for half a second when they appear
+  (window opened, lots read, list grown): the second tap of a double tap would tick or untick one by chance.
+- **`/traceability`** (`src/pages/Traceability.tsx`, every role): the state is in the URL (`?q=`, `?lot=<id>`,
+  `?preparation=<id>`), so Back works. Typing replaces the history entry, opening a result adds one. An empty search
+  says that the goods may have arrived anyway, and where else to look. The view of a lot warns under its number when
+  there are `possible_preparations` or `removed_from`, links to the same number on every product and always says what
+  was not checked: it never states that a lot was not used. Empty lists are not shown, except "Usato in". Lots in
+  Inventory and Catalog ("Dove è stato usato") and preparations in Labels and RecipeDetail ("Lotti usati") link here,
+  never through `/labels?prep=`, which prints.
+- **`/labels`**: the search also matches the lots recorded in each preparation, and the card says which one. It shows
+  only the labels that record the lot, so it links to `/traceability?q=` for the rest.
+- **Correction** (`src/components/CorrectLots.tsx`, `canEdit`): sends the lots read when the window was opened. On
+  409 `lots_changed` the preparation is read again and the window shows what is recorded now, keeps the user's
+  choice and saves it only on a second tap.
 
 ## Backend-First: Suppliers and Products (M1B-B-SYNC-1)
 
@@ -292,7 +380,7 @@ Client UI  →  Repository (lotRepository)
 
 | Entity | Endpoints | Auth |
 |--------|-----------|------|
-| Lots | `GET /api/v1/lots`, `GET /api/v1/lots/{id}`, `POST /api/v1/lots`, `PATCH /api/v1/lots/{id}`, `DELETE /api/v1/lots/{id}` (409 `lot_in_use` with movements, voided included) | `canRead` / `canCreate` / `canEdit` / `canDelete` |
+| Lots | `GET /api/v1/lots`, `GET /api/v1/lots/{id}`, `POST /api/v1/lots`, `PATCH /api/v1/lots/{id}`, `DELETE /api/v1/lots/{id}` (409 `lot_in_use` with movements, voided included, or preparations) | `canRead` / `canCreate` / `canEdit` / `canDelete` |
 
 Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic migration: `004_lots`.
 
@@ -332,7 +420,7 @@ Rules:
 - Layout (D38): below `md` products and their "Lotti con giacenza" are stacked cards (lot number, quantity, expiry, supplier) that wrap long values and never exceed the screen; from `md` up both are tables. Dates use the app language (`it-IT`), not the device locale. Covered by `tests/e2e/inventory-mobile.spec.ts` on the `mobile-iphone` and `mobile-android` Playwright projects.
 - `lot_count` and `earliest_expiry` count only lots with positive stock; products whose stock is zero are not listed.
 - `Lot.quantity` is **not** stock: a lot created via `POST /lots` without movements does not appear (column still disconnected, audit D08 → PR-9).
-- The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>` and, with `canEdit`, to the product in the catalog (`/catalog?product=<id>`). The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
+- The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>` and, with `canEdit`, to the product in the catalog (`/catalog?product=<id>`); each lot links to `/traceability?lot=<id>` (D69). The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
 - Recipes and Labels read products and stock from the backend since PR-12b; the local inventory tables are legacy data, written only by the development seed.
 
 ## Catalog: products, suppliers and lots (D68)
@@ -340,7 +428,7 @@ Rules:
 `/catalog` (`src/pages/Catalog.tsx`, every role) has two views kept in the URL (`?view=products|suppliers`); `?product=<id>` opens a product. Lists come from the server ordered by name, 50 at a time with "Carica altri" (`src/hooks/usePagedList.ts`: only the answer to the last search counts, and after a change every page already open is read again); cards below `md`, a table from `md` up. Creating needs `canCreate`, correcting `canEdit`; nothing is deleted here.
 
 - **Product window** (`src/components/catalog/`): name, unit, code, usual supplier, allergens (`ProductLabelModal`, D49) and all its lots, newest first. "Nuovo prodotto" is `QuickProductModal`. Only the changed fields are sent, so the last save wins field by field.
-- **Unit lock**: quantities of lots and movements are written in the product unit, so `PATCH /products/{id}` refuses another `default_unit` with 409 `product_unit_locked` once the product has a lot or a movement (`unit_locked` in the product detail; the page disables the field and says why, and only an explicit `false` enables it: after a rollback the previous server neither sends it nor refuses the change). To fix a wrong unit: rename the product, create a new one, replace it in the recipes. A new unit must be one of `backend/app/units.py` (422 `unit_unknown`).
+- **Unit lock**: quantities of lots and movements are written in the product unit, so `PATCH /products/{id}` refuses another `default_unit` with 409 `product_unit_locked` once the product has a lot or a movement (`unit_locked` in the product detail; the page disables the field and says why, and only an explicit `false` enables it: after a rollback the previous server neither sends it nor refuses the change). To fix a wrong unit: rename the product, create a new one, replace it in the recipes; the lots stay on the old product and cannot be recorded for the new one, so a recall must be searched on both (the page says so). A new unit must be one of `backend/app/units.py` (422 `unit_unknown`).
 - **Lots**: number, supplier, expiry date or "Senza scadenza" (`PATCH /lots/{id}`). The initial quantity is only shown, next to the current stock of the lot (`GET /movements/stock`): stock is corrected from the Movements page. Changing the supplier of a lot does not rewrite its movements.
 - **Names**: a name already used (ignoring case and extra spaces) is a warning to confirm; for a new supplier or product the existing one is offered instead. A duplicated code or lot number is refused by the database (409 `integrity_conflict`) and explained in the window.
 - With unsaved data the windows ask before closing, like the recipe form (D53).
@@ -349,7 +437,7 @@ Rules:
 |----------|------------------------------------------------|
 | `GET /api/v1/products` | `order=name` (ignoring case, then id), `allergens_unverified=true`; each row has `default_supplier_name` |
 | `GET /api/v1/suppliers` | `order=name` |
-| `GET /api/v1/lots` | `order=newest` (id descending); each row has `supplier_name` |
+| `GET /api/v1/lots` | `order=newest` (id descending; with `search`, the lot with exactly that number first, and separators do not count, D69), `usable=true` (without the lots whose movements are all voided, D69); each row has `supplier_name` |
 
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 

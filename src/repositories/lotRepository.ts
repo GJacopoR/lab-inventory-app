@@ -64,13 +64,14 @@ async function cacheLot(lot: LotListItem): Promise<void> {
  *   cache is aligned to the full backend list, with filters it is upserted only.
  */
 export async function listLotsFromBackend(
-  filter?: { search?: string; product_id?: number; supplier_id?: number; order?: 'newest'; skip?: number; limit?: number; fetchAll?: boolean }
+  filter?: { search?: string; product_id?: number; supplier_id?: number; order?: 'newest'; usable?: boolean; skip?: number; limit?: number; fetchAll?: boolean }
 ): Promise<LotListItem[]> {
   const params: Record<string, string | number> = {};
   if (filter?.search) params.search = filter.search;
   if (filter?.product_id !== undefined) params.product_id = filter.product_id;
   if (filter?.supplier_id !== undefined) params.supplier_id = filter.supplier_id;
   if (filter?.order) params.order = filter.order;
+  if (filter?.usable) params.usable = 'true'; // senza i lotti mai arrivati (D69)
 
   if (!filter?.fetchAll) {
     if (filter?.skip !== undefined) params.skip = filter.skip;
