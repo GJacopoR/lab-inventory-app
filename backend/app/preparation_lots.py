@@ -30,18 +30,40 @@ def lot_load_voided():
 def lot_not_there_on(produced_at):
     """Condizione su PreparationLot: niente prova che quel giorno di produzione il lotto ci fosse.
 
-    Ha un carico annullato e nessuno valido fino a quel giorno, nel fuso del laboratorio: di solito il
-    numero era sbagliato e la merce è stata ricaricata con quello giusto. Un carico annullato e rifatto
-    lo stesso giorno vale; uno più recente no, è altra merce arrivata con lo stesso numero.
+    Nessun carico valido fino a quel giorno, e uno annullato dopo che il lotto è stato indicato: di solito
+    il numero era sbagliato e la merce è stata ricaricata con quello giusto. Un carico valido più recente
+    non basta: può essere altra merce, arrivata dopo proprio con quel numero.
+
+    Il numero invece era giusto, ed è stata corretta per esempio la quantità, se il carico è stato rifatto
+    sullo stesso lotto il giorno dell'annullamento. A meno che quel giorno la stessa quantità sia entrata
+    con un altro numero: è la merce di allora, e sul lotto c'è altra merce.
+
+    Un annullamento precedente alla scelta non conta: togliere il lotto e indicarlo di nuovo lo conferma.
+    I giorni sono quelli del laboratorio.
     """
-    load = select(Movement.id).where(
-        Movement.lot_id == PreparationLot.lot_id, Movement.type == "IN"
-    ).correlate_except(Movement)
-    lab_day = cast(func.timezone(settings.lab_timezone, Movement.created_at), Date)
-    return and_(
-        load.where(Movement.voided_at.isnot(None)).exists(),
-        ~load.where(Movement.voided_at.is_(None), lab_day <= produced_at).exists(),
+    def day(moment):
+        return cast(func.timezone(settings.lab_timezone, moment), Date)
+
+    valid, voided, again, other = [aliased(Movement) for _ in range(4)]
+    there = select(valid.id).where(
+        valid.lot_id == PreparationLot.lot_id, valid.type == "IN", valid.voided_at.is_(None),
+        day(valid.created_at) <= produced_at,
     )
+    # Anche se annullato a sua volta: decide l'ultimo della serie.
+    done_again = select(again.id).where(
+        again.lot_id == voided.lot_id, again.type == "IN", again.id > voided.id,
+        day(again.created_at) == day(voided.voided_at),
+    )
+    other_number = select(other.id).where(
+        other.product_id == voided.product_id, other.lot_id != voided.lot_id, other.type == "IN",
+        other.quantity == voided.quantity, other.created_at > PreparationLot.added_at,
+        day(other.created_at) == day(voided.voided_at),
+    )
+    doubtful = select(voided.id).where(
+        voided.lot_id == PreparationLot.lot_id, voided.type == "IN", voided.voided_at > PreparationLot.added_at,
+        or_(~done_again.exists(), other_number.exists()),
+    )
+    return and_(doubtful.exists(), ~there.exists())
 
 
 def lot_supplier_names():

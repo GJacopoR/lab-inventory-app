@@ -1,5 +1,5 @@
 """D69: dal lotto del fornitore alle etichette, comprese le preparazioni che potrebbero averlo usato."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
@@ -331,29 +331,52 @@ class TestPossiblePreparations:
         assert {x["id"] for x in body["preparations"]} == {wrong["id"], right["id"]}
         assert body["possible_preparations"] == [], "chi indica proprio questo lotto è già in «Usato in»"
 
-    @pytest.mark.parametrize("voided,valid,listed", [
-        # Giorno del laboratorio dei carichi di F1; la preparazione è del 20 dicembre.
-        ("2026-12-19T12:00", None, True),
-        ("2026-12-19T12:00", "2026-12-21T12:00", True),  # altra merce, arrivata dopo con lo stesso numero
-        ("2026-12-19T12:00", "2026-12-20T23:00", True),  # le 23 UTC del 20 sono già il 21
-        ("2026-12-20T09:00", "2026-12-20T09:05", False),  # quantità corretta: annullato e rifatto subito
-        ("2026-12-20T09:00", "2026-12-18T12:00", False),  # annullato solo il secondo carico
-        (None, "2026-12-21T12:00", False),  # caricato dopo averlo usato: nessun dubbio sul numero
+    @pytest.mark.parametrize("loads,other,listed", [
+        # Carichi di F1: (caricato, annullato o None), a dicembre in UTC. La preparazione è del 20, con F1
+        # scelto alle 10. `other`: stesso giorno e quantità di un altro lotto di farina.
+        ([("19T12", "22T09")], None, True),
+        ([("19T12", "22T09"), ("23T12", None)], None, True),  # altra merce, arrivata dopo con lo stesso numero
+        ([("19T12", "22T09"), ("20T23", None)], None, True),  # le 23 UTC del 20 sono già il 21
+        ([("19T12", "22T09"), ("20T22", None)], None, False),
+        ([("20T09", "20T11"), ("20T12", None)], None, False),  # quantità corretta: annullato e rifatto subito
+        ([("18T12", None), ("20T09", "22T09")], None, False),  # annullato solo il secondo carico
+        ([("21T12", None)], None, False),  # caricato dopo averlo usato: nessun dubbio sul numero
+        # Rifatto sullo stesso lotto il giorno dell'annullamento, dopo la produzione.
+        ([("19T12", "22T09"), ("22T10", None)], None, False),
+        ([("19T12", "22T09"), ("22T08", None)], None, False),  # prima caricato di nuovo, poi annullato
+        ([("19T12", "22T09"), ("22T23", None)], None, True),  # nel laboratorio è già il giorno dopo
+        ([("19T12", "22T09"), ("22T10", "24T09"), ("24T10", None)], None, False),  # corretto due volte
+        ([("19T12", "22T09"), ("22T10", "22T11")], None, True),  # rifatto e annullato anche quello
+        # Il numero sbagliato si scopre quando arriva la merce che ha davvero quel numero.
+        ([("19T12", "22T09"), ("21T12", None)], None, True),
+        ([("19T12", "22T09"), ("22T10", None)], ("22T11", 5), True),
+        ([("19T12", "22T09"), ("22T10", None)], ("22T11", 7), False),  # un altro arrivo dello stesso giorno
+        ([("19T12", "22T09"), ("22T10", None)], ("23T11", 5), False),
+        ([("20T08", "20T11"), ("21T12", "21T13"), ("21T14", None)], None, True),  # il primo non è mai stato rifatto
+        ([("20T07", "20T11"), ("20T12", None)], ("20T08", 5), False),
+        # Annullato prima della scelta: chi ha indicato F1 aveva davanti il carico rifatto.
+        ([("19T12", "19T13"), ("21T12", None)], None, False),
     ])
     async def test_a_recorded_lot_not_proven_to_be_there(  # noqa: F811
-        self, client, admin_user, db_session, pane, voided, valid, listed
+        self, client, admin_user, db_session, pane, loads, other, listed
     ):
         await _login(client)
-        farina = pane["farina"]
-        f1 = await new_lot(db_session, farina, "F1 confuso", stock=0)
-        at = [datetime.fromisoformat(x).replace(tzinfo=timezone.utc) if x else None for x in (voided, valid)]
-        db_session.add_all([
-            Movement(product_id=farina.id, lot_id=f1.id, type="IN", quantity=5, created_at=when,
-                     voided_at=at[0] if n == 0 else None, void_reason="numero sbagliato" if n == 0 else None)
-            for n, when in enumerate(at) if when])
+        farina, f2 = pane["farina"], pane["f2"]
+
+        def at(moment):
+            return datetime.fromisoformat(f"2026-12-{moment}:00").replace(tzinfo=timezone.utc)
+
+        f1, f3 = [await new_lot(db_session, farina, number, stock=0) for number in ("F1 confuso", "F3")]
+        for created, voided in loads:
+            void = {"voided_at": at(voided), "void_reason": "sbagliato"} if voided else {}
+            db_session.add(Movement(product_id=farina.id, lot_id=f1.id, type="IN", quantity=5, created_at=at(created), **void))
+            await db_session.flush()
+        if other:
+            db_session.add(Movement(product_id=farina.id, lot_id=f3.id, type="IN", quantity=other[1], created_at=at(other[0])))
         prep_id = await add_preparation(db_session, pane["recipe"], farina, "P20", date(2026, 12, 20))
-        for lot in (f1, pane["f2"]):
-            db_session.add(PreparationLot(preparation_id=prep_id, product_id=farina.id, lot_id=lot.id, lot_number="x"))
+        for lot in (f1, f2):
+            db_session.add(PreparationLot(
+                preparation_id=prep_id, product_id=farina.id, lot_id=lot.id, lot_number="x", added_at=at("20T10")))
         await db_session.commit()
 
         f123 = await new_lot(db_session, farina, "F123")
@@ -361,6 +384,40 @@ class TestPossiblePreparations:
         assert [x["id"] for x in body["possible_preparations"]] == ([prep_id] if listed else [])
         lots = (await client.get(f"/api/v1/preparations/{prep_id}")).json()["ingredient_lots"]
         assert [x["load_voided"] for x in lots] == [listed, False], "la preparazione dice quale"
+
+    async def test_a_load_done_again_only_to_fix_the_quantity(self, client, admin_user, db_session, pane):  # noqa: F811
+        """Etichetta con la data di ieri, 100 kg scritti al posto di 10: il numero era giusto, nessun allarme."""
+        await _login(client)
+        farina = pane["farina"]
+        lot = await new_lot(db_session, farina, "GIUSTO", stock=0)
+        yesterday = (lab_today() - timedelta(days=1)).isoformat()
+        wrong = (await _move(client, farina.id, "IN", 100, lot.id)).json()
+        prep = await prepared(client, pane["recipe"].id, used((farina, lot)), produced_at=yesterday)
+        assert (await _void(client, wrong["id"])).status_code == 200
+        body = await trace(client, pane["f2"])
+        assert [x["id"] for x in body["possible_preparations"]] == [prep["id"]], "annullato e non ancora rifatto"
+        assert (await _move(client, farina.id, "IN", 10, lot.id)).status_code == 201
+        assert (await trace(client, pane["f2"]))["possible_preparations"] == []
+
+    async def test_taking_the_lot_off_and_putting_it_back_confirms_it(self, client, admin_user, db_session, pane):  # noqa: F811
+        """Carico rifatto un altro giorno: l'app non può sapere se il numero era giusto, una persona sì."""
+        await _login(client)
+        farina, f1 = pane["farina"], pane["f1"]
+        prep = await prepared(client, pane["recipe"].id, used((farina, f1)))
+        load = await db_session.scalar(select(Movement.id).where(Movement.lot_id == f1.id))
+        assert (await _void(client, load)).status_code == 200
+        db_session.add(Movement(product_id=farina.id, lot_id=f1.id, type="IN", quantity=3,
+                                created_at=datetime.now(timezone.utc) + timedelta(days=1)))
+        await db_session.commit()
+
+        async def listed() -> list:
+            return [x["id"] for x in (await trace(client, pane["f2"]))["possible_preparations"]]
+
+        assert await listed() == [prep["id"]]
+        assert (await correct(client, prep["id"], [], [f1.id])).status_code == 200
+        assert await listed() == [prep["id"]], "adesso non indica nessun lotto"
+        assert (await correct(client, prep["id"], used((farina, f1)), [])).status_code == 200
+        assert await listed() == []
 
     async def test_from_the_day_of_the_first_load_in_the_laboratory(self, client, admin_user, db_session, pane):  # noqa: F811
         """Caricato alle 23:30 UTC del 26: nel laboratorio è il 27, e il 26 il lotto non c'era."""
