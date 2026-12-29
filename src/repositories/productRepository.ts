@@ -39,6 +39,7 @@ export function mapProductListItem(data: any): ProductListItem {
     defaultSupplierId: data.default_supplier_id ?? undefined,
     defaultSupplierName: data.default_supplier_name ?? undefined,
     allergens: data.allergens ?? undefined,
+    mayContain: data.may_contain ?? undefined,
     allergensVerifiedAt: data.allergens_verified_at ?? undefined,
   };
 }

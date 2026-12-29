@@ -34,13 +34,17 @@ export async function findSameName<T extends { id: number; name: string }>(
   return (await search(word)).filter((item) => item.id !== exceptId && sameName(item.name, name));
 }
 
-/** Allergeni confermati, o "Da verificare" finché qualcuno non li conferma (D49). */
-export const AllergensText: React.FC<{ product: { allergens?: AllergenTag[]; allergensVerifiedAt?: string } }> = ({ product }) =>
-  product.allergensVerifiedAt ? (
-    <>{allergenNames(product.allergens ?? []) || 'Nessun allergene'}</>
+/** Allergeni e tracce confermati, o "Da verificare" finché qualcuno non li conferma (D49). */
+export const AllergensText: React.FC<{
+  product: { allergens?: AllergenTag[]; mayContain?: AllergenTag[]; allergensVerifiedAt?: string };
+}> = ({ product }) => {
+  const traces = allergenNames(product.mayContain ?? []);
+  return product.allergensVerifiedAt ? (
+    <>{allergenNames(product.allergens ?? []) || 'Nessun allergene'}{traces && `. Può contenere: ${traces}`}</>
   ) : (
     <span className="font-medium text-amber-700 dark:text-amber-300">Da verificare</span>
   );
+};
 
 /**
  * Finestra con un modulo. Con dati non salvati Esc, il tocco fuori, ✕ e "Chiudi" chiedono prima di

@@ -157,6 +157,20 @@ describe('Catalogo: elenco dei prodotti', () => {
     expect(screen.queryByRole('button', { name: /elimina/i })).toBeNull();
   });
 
+  it.each([['scheda', false], ['tabella', true]])('%s: le tracce confermate si leggono già nell\'elenco, come nella finestra', async (_, wide) => {
+    setWidth(wide);
+    products = [
+      product(1, 'Riso', { may_contain: ['nuts', 'milk'] }),
+      product(2, 'Sale', { may_contain: ['nuts'], allergens_verified_at: null }),
+    ];
+    const text = 'Nessun allergene. Può contenere: Frutta a guscio, Latte';
+    await openProduct(/Riso/);
+    expect(rows()[0]).toContain(text);
+    expect(rows()[1]).toContain('Da verificare');
+    expect(rows()[1]).not.toContain('Può contenere');
+    expect(screen.getByTestId('product-allergens').textContent).toBe(`Allergeni: ${text}`);
+  });
+
   it('"Carica altri" chiede la pagina dopo; dopo una modifica si rileggono tutte le pagine aperte', async () => {
     products = Array.from({ length: 60 }, (_, i) => product(i + 1, `Prodotto ${String(i + 1).padStart(2, '0')}`));
     renderPage();

@@ -110,6 +110,7 @@ export interface ProductListItem {
   /** Solo nelle risposte del server, mai nella cache (D68). */
   defaultSupplierName?: string;
   allergens?: AllergenTag[];
+  mayContain?: AllergenTag[];
   /** Assente = allergeni da verificare (D49). */
   allergensVerifiedAt?: string;
 }

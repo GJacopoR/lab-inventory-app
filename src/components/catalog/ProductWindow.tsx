@@ -4,7 +4,6 @@ import { SupplierSearchSelect } from '../ui/ProductSearchSelect';
 import { sameName } from '../ui/RemoteSearchSelect';
 import { ProductLabelModal } from '../ProductLabelModal';
 import { useCapabilities } from '../../auth/AuthContext';
-import { allergenNames } from '../../domain/allergens';
 import { readableError } from '../../hooks/usePagedList';
 import { getProductFromBackend, listProductsFromBackend, updateProductBackend } from '../../repositories/productRepository';
 import type { ProductDto } from '../../models';
@@ -171,7 +170,6 @@ export function ProductWindow({
     }
   };
 
-  const traces = allergenNames(product.mayContain ?? []);
   // Solo un «no» esplicito la sblocca: dopo un ritorno alla versione precedente il server non manda il dato
   // e non rifiuta il cambio, e 5 kg diventerebbero 5 g.
   const unitLocked = product.unitLocked !== false;
@@ -183,7 +181,6 @@ export function ProductWindow({
             <section aria-label="Allergeni" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 dark:border-brand-700 p-3 text-sm text-gray-900 dark:text-white">
               <p className="min-w-0 flex-1 basis-40 break-words" data-testid="product-allergens">
                 Allergeni: <AllergensText product={product} />
-                {product.allergensVerifiedAt && traces && <>. Può contenere: {traces}</>}
               </p>
               {canEdit && (
                 <Button type="button" variant="secondary" className="min-h-[44px]" onClick={() => setLabelOpen(true)} disabled={busy}>
