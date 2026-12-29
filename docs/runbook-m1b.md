@@ -551,7 +551,9 @@ npm run test:e2e:auth
 ## 13. Creazione utente amministratore (CLI)
 
 Il backend espone un comando CLI per creare un utente nel database configurato,
-con password inserita manualmente e mai stampata a video.
+con password inserita manualmente e mai stampata a video. Gli altri comandi (`list-users`,
+`set-password`, `set-role`, `disable-user`, `enable-user`, D54) sono descritti in
+[`release/lan-install.md`](release/lan-install.md) §6, Utenti.
 
 ### Comando
 
@@ -562,14 +564,16 @@ cd backend
 
 ### Comportamento
 
-1. Chiede `email` (usata anche come username).
-2. Chiede `role` tra: `admin`, `operator`, `viewer`.
-3. Chiede `password` due volte con `getpass` (input nascosto, mai stampato).
+1. Chiede `email` (usata anche come username). Se l'utente esiste già lo dice ed esce con 1:
+   password e ruolo restano quelli di prima.
+2. Chiede il ruolo tra: `admin`, `operatore`, `lettura` (valgono anche `operator` e `viewer`).
+3. Chiede `password` due volte con `getpass` (input nascosto, mai stampato). Senza un terminale
+   (pipe, `ssh` senza `-t`) si rifiuta ed esce con 1: la password digitata si vedrebbe.
 4. Verifica che le due password coincidano.
 5. Valida la lunghezza minima della password (8 caratteri).
 6. Hasha la password con bcrypt prima del salvataggio.
 7. Crea l'utente nel database configurato (`settings.database_url`).
-8. Restituisce exit code 0 se successo, 1 se errore.
+8. Restituisce exit code 0 se successo, 1 se errore, 2 se il database non risponde.
 
 ### Vincoli di sicurezza
 
@@ -582,10 +586,10 @@ cd backend
 
 ```
 Email: admin@azienda.it
-Role (admin, operator, viewer): admin
-Password: ••••••••••••••••
-Conferma password: ••••••••••••••••
-Utente creato con successo.
+Ruolo (admin, operatore, lettura): admin
+Password:
+Conferma password:
+Utente admin@azienda.it creato con ruolo admin.
 ```
 
 ### Test

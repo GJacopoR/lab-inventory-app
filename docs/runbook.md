@@ -19,6 +19,7 @@ On the LAN server everything goes through `./inventory` (details and checks:
 - `./inventory logs [service] [-n N] [-f]`, `./inventory backup`, `./inventory restore <backup|latest> <mode>`
 - `./inventory backup-schedule [plan|install|status|remove]` - macOS only: hourly check that runs the missing daily backup and warns after `LAN_BACKUP_ALERT_HOURS` (default 36) without one; `plan` (default) changes nothing (`docs/release/lan-install.md` §8.4)
 - `./inventory update <tag>` - then `./inventory restore latest --check` (the update backup replaces the same-day one, audit D35)
+- `./inventory users [list|add|password|role|disable|enable] [user]` - accounts: who leaves the lab is excluded with `disable`, passwords are typed at the prompt (`docs/release/lan-install.md` §6, Utenti)
 - `./inventory stop`
 
 Smoke after an update on an installation with real data: `./inventory smoke --skip-upload`

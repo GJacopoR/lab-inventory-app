@@ -20,7 +20,9 @@ ${name === 'lan-compose.sh' ? `shift 2
 case "$*" in
   "ps -q web") [ "\${FAKE_WEB_UP:-0}" = 1 ] && echo id-web ;;
   "ps -a -q "*) [ "\${FAKE_CONTAINERS:-0}" = 1 ] && echo "id-\${*: -1}" ;;
+  "ps --status running -q db") [ "\${FAKE_DB_DOWN:-0}" = 1 ] || echo id-db ;;
   "up -d --wait"*) [ "\${FAKE_UP_FAIL:-0}" = 1 ] && exit 1 ;;
+  "run --rm --no-deps backend python -m app.cli"*) exit "\${FAKE_CLI_EXIT:-0}" ;;
 esac` : ''}
 exit "\${FAKE_EXIT_${name.replace(/[^a-z]/g, '_')}:-0}"
 `;
@@ -285,6 +287,47 @@ test('update: tag obbligatorio; con umask 077 della shell lo script gira comunqu
   assert.match(r.out, /URL: https:\/\/127\.0\.0\.1/);
   const failed = sb.run(['update', 'v1.3.0'], { FAKE_EXIT_lan_update_sh: '1' });
   assert.equal(failed.code, 1, 'update propaga il fallimento di lan-update.sh');
+});
+
+test('users: ogni azione richiama il comando di app.cli nel container backend; di default elenca', async () => {
+  const sb = await sandbox();
+  const runs = [
+    [[], 'list-users'],
+    [['list'], 'list-users'],
+    [['add'], 'create-user'],
+    [['password', 'mario@test.com'], 'set-password mario@test.com'],
+    [['role', 'mario@test.com', 'operatore'], 'set-role mario@test.com operatore'],
+    [['disable', 'mario@test.com'], 'disable-user mario@test.com'],
+    [['enable', 'mario@test.com'], 'enable-user mario@test.com'],
+  ];
+  for (const [args] of runs) assert.equal(sb.run(['users', ...args]).code, 0, args.join(' '));
+  assert.deepEqual(sb.calls().filter((c) => c.includes(' run ')).map((c) => c.split(' | ')[0]), runs.map(([, cli]) =>
+    `lan-compose.sh --state-dir ${sb.state} run --rm --no-deps backend python -m app.cli ${cli}`));
+});
+
+test('users: azione sconosciuta, password sulla riga di comando o database fermo → nessun comando eseguito', async () => {
+  const sb = await sandbox();
+  const bad = sb.run(['users', 'elimina', 'mario@test.com']);
+  assert.equal(bad.code, 2);
+  assert.match(bad.out, /users: list, add, password, role, disable o enable/);
+  const typed = sb.run(['users', 'password', 'mario@test.com', 'NuovaPass456!']);
+  assert.equal(typed.code, 2);
+  assert.match(typed.out, /le password non si scrivono nel comando/);
+  assert.doesNotMatch(typed.out, /NuovaPass456/);
+  const down = sb.run(['users', 'list'], { FAKE_DB_DOWN: '1' });
+  assert.equal(down.code, 1);
+  assert.match(down.out, /il database è fermo: avvia prima con \.\/inventory start/);
+  assert.ok(!sb.calls().some((c) => c.includes(' run ')));
+  // L'esito del comando (utente sconosciuto, ultimo admin) arriva a chi lo ha lanciato.
+  assert.equal(sb.run(['users', 'disable', 'capo@test.com'], { FAKE_CLI_EXIT: '1' }).code, 1);
+});
+
+test('help stampa l\'intestazione intera: users compreso e l\'ultima riga non tagliata', async () => {
+  const sb = await sandbox();
+  const { out } = sb.run(['help']);
+  assert.match(out, /^ {2}users \[list\|add\|password\|role\|disable\|enable\] \[utente\]$/m);
+  assert.match(out, /permessi privati \(700\/600\)\.\n$/);
+  assert.doesNotMatch(out, /set -euo/);
 });
 
 test('cartella di stato: --state-dir, LAN_STATE_DIR, poi il file .inventory-state', async () => {
