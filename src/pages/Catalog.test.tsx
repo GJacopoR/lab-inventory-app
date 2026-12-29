@@ -448,6 +448,23 @@ describe('Catalogo: lotti di un prodotto', () => {
     await waitFor(() => expect(texts()).toEqual(['non disponibile', 'non disponibile', 'non disponibile']));
   });
 
+  it('"Dove è stato usato" apre la tracciabilità del lotto; con dati non salvati chiede prima (D69)', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const form = await openProduct();
+    const link = await screen.findByRole('link', { name: 'Dove è stato usato: L-NIENTE' });
+    type(form.getByLabelText('Nome'), 'Farina integrale');
+    fireEvent.click(link);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('url')).toHaveTextContent('product=1');
+    expect(form.getByLabelText('Nome')).toHaveValue('Farina integrale');
+
+    type(form.getByLabelText('Nome'), 'Farina 00');
+    fireEvent.click(link);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('url')).toHaveTextContent('?lot=12');
+    confirm.mockRestore();
+  });
+
   it('"Senza scadenza" e data si escludono; la quantità non si cambia da qui', async () => {
     let form = await openLot('L-NIENTE');
     expect(screen.getByText(/Quantità iniziale: 2,125 kg/)).toHaveTextContent('la giacenza si corregge nella pagina Movimenti');

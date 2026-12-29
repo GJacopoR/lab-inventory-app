@@ -284,6 +284,12 @@ describe('Etichette', () => {
     expect(await screen.findByText('Lotto L20260310-01')).toBeInTheDocument();
     expect(screen.getByText('Annullata')).toBeInTheDocument();
     await waitFor(() => expect(repo.listPreparationsBackend).toHaveBeenCalledTimes(1));
+
+    // "Lotti usati" (D69): mai da /labels?prep=, che stampa, e il tocco non apre l'anteprima.
+    const link = screen.getByRole('link', { name: 'Lotti usati: L20260310-01' });
+    expect(link).toHaveAttribute('href', '/traceability?preparation=42');
+    fireEvent.click(link);
+    expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' })).toBeNull();
   });
 
   it('D39: da ?prep= la modale si apre e stampa una volta; Chiudi toglie ?prep= e non la riapre', async () => {
