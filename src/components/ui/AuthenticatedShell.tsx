@@ -108,6 +108,7 @@ export const AuthenticatedShell: React.FC = () => {
     // { to: '/dashboard', label: 'Dashboard', icon: '📊' },
     { to: '/inventory', label: 'Inventario', icon: '📦' },
     { to: '/movements', label: 'Movimenti', icon: '↔️' },
+    { to: '/catalog', label: 'Catalogo', icon: '🗂️' },
     { to: '/recipes', label: 'Ricette', icon: '🍰' },
     { to: '/documents', label: 'Documenti', icon: '📄' },
     { to: '/labels', label: 'Etichette', icon: '🏷️' },

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from './Button';
+import { useCapabilities } from '../../auth/AuthContext';
 import { useInventory } from '../../hooks/useInventory';
 import type { InventoryDetailDto } from '../../repositories/inventoryBackendRepository';
 import { apiErrorMessage } from '../../util/online';
@@ -22,6 +23,7 @@ const lotExpiry = (lot: { expiry_date?: string | null; no_expiry?: boolean }) =>
  * - Desktop: tabella; mobile: schede.
  */
 export const InventoryTable: React.FC = () => {
+  const { canEdit } = useCapabilities();
   const {
     items,
     loading,
@@ -124,6 +126,11 @@ export const InventoryTable: React.FC = () => {
       >
         Vedi movimenti del prodotto →
       </Link>
+      {canEdit && (
+        <Link to={`/catalog?product=${productId}`} className="block w-fit py-3 text-sm text-primary-600 dark:text-primary-400 hover:underline">
+          Modifica prodotto e lotti →
+        </Link>
+      )}
     </div>
   );
 

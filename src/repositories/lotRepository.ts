@@ -35,6 +35,8 @@ function mapLotListItem(data: any): LotListItem {
     quantity: data.quantity,
     expiry_date: data.expiry_date ?? undefined,
     lot_number: data.lot_number,
+    no_expiry: data.no_expiry ?? undefined,
+    supplier_name: data.supplier_name ?? undefined,
   };
 }
 
@@ -62,12 +64,13 @@ async function cacheLot(lot: LotListItem): Promise<void> {
  *   cache is aligned to the full backend list, with filters it is upserted only.
  */
 export async function listLotsFromBackend(
-  filter?: { search?: string; product_id?: number; supplier_id?: number; skip?: number; limit?: number; fetchAll?: boolean }
+  filter?: { search?: string; product_id?: number; supplier_id?: number; order?: 'newest'; skip?: number; limit?: number; fetchAll?: boolean }
 ): Promise<LotListItem[]> {
   const params: Record<string, string | number> = {};
   if (filter?.search) params.search = filter.search;
   if (filter?.product_id !== undefined) params.product_id = filter.product_id;
   if (filter?.supplier_id !== undefined) params.supplier_id = filter.supplier_id;
+  if (filter?.order) params.order = filter.order;
 
   if (!filter?.fetchAll) {
     if (filter?.skip !== undefined) params.skip = filter.skip;
@@ -123,14 +126,18 @@ export async function createLotBackend(data: LotCreateInput): Promise<LotDto> {
   return lot;
 }
 
-/** Update a lot via backend, then update the local cache. */
+/**
+ * Update a lot via backend, then update the local cache. Campi assenti = invariati, `null` = tolto.
+ * La data toglie "senza scadenza" e viceversa (D66): si invia solo la scelta nuova.
+ */
 export async function updateLotBackend(
   id: number,
   data: {
     product_id?: number;
-    supplier_id?: number;
+    supplier_id?: number | null;
     quantity?: number;
     expiry_date?: string;
+    no_expiry?: boolean;
     lot_number?: string;
   }
 ): Promise<LotDto> {
@@ -139,6 +146,7 @@ export async function updateLotBackend(
     supplier_id: data.supplier_id,
     quantity: data.quantity,
     expiry_date: data.expiry_date,
+    no_expiry: data.no_expiry,
     lot_number: data.lot_number,
   });
   const lot = mapLot(response.data);

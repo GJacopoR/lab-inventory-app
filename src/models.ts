@@ -4,6 +4,8 @@
  * The app is Italian‑first, so sample data will be in Italian.
  */
 
+import type { AllergenTag } from './domain/inventoryTypes';
+
 export type Role = 'admin' | 'operatore' | 'lettura';
 
 export interface User {
@@ -82,6 +84,13 @@ export interface ProductDto {
   defaultSupplierId?: number;
   createdAt?: string;
   updatedAt?: string;
+  /** Solo nelle risposte del server, mai nella cache (D68). */
+  allergens?: AllergenTag[];
+  mayContain?: AllergenTag[];
+  /** Assente = allergeni da verificare (D49). */
+  allergensVerifiedAt?: string;
+  /** Ha lotti o movimenti: il server rifiuta un'altra unità. */
+  unitLocked?: boolean;
 }
 
 /** Paginated/supplier list item used by UI list views. */
@@ -98,6 +107,11 @@ export interface ProductListItem {
   sku?: string;
   defaultUnit: string;
   defaultSupplierId?: number;
+  /** Solo nelle risposte del server, mai nella cache (D68). */
+  defaultSupplierName?: string;
+  allergens?: AllergenTag[];
+  /** Assente = allergeni da verificare (D49). */
+  allergensVerifiedAt?: string;
 }
 
 /** Lot — mirrors backend /api/v1/lots entity. Source of truth: PostgreSQL. */
@@ -120,6 +134,9 @@ export interface LotListItem {
   quantity: number;
   expiry_date?: string;
   lot_number: string;
+  /** Solo nelle risposte del server, mai nella cache (D68). */
+  no_expiry?: boolean;
+  supplier_name?: string;
 }
 
 /** Input for creating a lot. */
@@ -231,6 +248,10 @@ export interface DocumentFilter {
 export interface ProductFilter {
   search?: string;
   supplierId?: number;
+  /** Ordine per nome; assente = per id. */
+  order?: 'name';
+  /** Solo i prodotti con gli allergeni da verificare. */
+  allergensUnverified?: boolean;
   skip?: number;
   limit?: number;
 }
