@@ -47,6 +47,12 @@ class MovementListItem(BaseModel):
     type: str
     quantity: float
     note: Optional[str] = None
+    created_at: datetime
+    # Nomi letti con una join (D52): l'elenco si legge senza altre richieste.
+    product_name: str
+    product_unit: str
+    lot_number: Optional[str] = None
+    supplier_name: Optional[str] = None
 
     model_config = {"from_attributes": True}
 

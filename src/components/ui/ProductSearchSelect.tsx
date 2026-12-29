@@ -139,6 +139,7 @@ export interface LotOption {
   id: number;
   lotNumber: string;
   productId: number;
+  expiryDate?: string;
 }
 
 async function lotNumber(id: number): Promise<string> {
@@ -172,7 +173,7 @@ export const LotSearchSelect: React.FC<CommonProps & { productId?: number; onCha
         id: l.id,
         label: l.lot_number,
         hint: l.expiry_date ? `scad. ${new Date(l.expiry_date).toLocaleDateString('it-IT')}` : undefined,
-        data: { id: l.id, lotNumber: l.lot_number, productId: l.product_id },
+        data: { id: l.id, lotNumber: l.lot_number, productId: l.product_id, expiryDate: l.expiry_date },
       }));
     }}
     resolveLabel={lotNumber}

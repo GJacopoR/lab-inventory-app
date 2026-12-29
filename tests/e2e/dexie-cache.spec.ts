@@ -194,8 +194,13 @@ test.describe('E2E PR-5 - Cache Dexie sicura e migrazione idempotente', () => {
     const lot = await apiPost(token, 'lots', { product_id: product.id, supplier_id: supplier.id, lot_number: `CACHE-${run}`, quantity: 1 });
     await apiPost(token, 'movements', { product_id: product.id, lot_id: lot.id, supplier_id: supplier.id, type: 'IN', quantity: 1 });
 
-    // Movimenti: una richiesta per lista (default); la cache riceve solo righe del backend (upsert).
+    // Movimenti: una richiesta per l'elenco, e una per ogni menu dei filtri quando si apre (D52);
+    // la cache riceve solo righe del backend (upsert).
     await navigate(page, '/movements', 'Movimenti di magazzino');
+    for (const label of ['Filtra per prodotto', 'Filtra per fornitore', 'Filtra per lotto']) {
+      await page.getByRole('searchbox', { name: label }).click();
+      await expect(page.getByRole('listbox', { name: label })).toBeVisible({ timeout: 15000 });
+    }
     for (const entity of ['products', 'suppliers', 'lots', 'movements']) {
       const store = `cache_${entity}`;
       const backendIds = new Set((await apiListAll(token, entity)).map((r) => r.id));

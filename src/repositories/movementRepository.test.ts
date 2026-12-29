@@ -100,6 +100,7 @@ describe('movementRepository backend', () => {
 
     expect(mockGet).toHaveBeenCalledWith('/movements/1');
     expect(movement.id).toBe(1);
+    expect(movement.created_at).toBe('2026-01-01T00:00:00Z');
     expect(cache.bulkPut).toHaveBeenCalled();
   });
 
@@ -162,6 +163,22 @@ describe('movementRepository backend', () => {
 
     expect(mockDelete).toHaveBeenCalledWith('/movements/1');
     expect(cache.delete).toHaveBeenCalledWith(1);
+  });
+
+  it('list items keep the date and the names joined by the backend; the cache keeps only the movement (D52)', async () => {
+    mockGet.mockResolvedValue({
+      data: [{ ...movement1, product_name: 'Farina 00', product_unit: 'kg', lot_number: 'L-1', supplier_name: null }],
+    } as any);
+
+    const [item] = await listMovementsFromBackend({ limit: 50, before_id: 51 });
+
+    expect(mockGet).toHaveBeenCalledWith('/movements', { params: { limit: 50, before_id: 51 } });
+    expect(item).toMatchObject({
+      created_at: '2026-01-01T00:00:00Z', product_name: 'Farina 00', product_unit: 'kg', lot_number: 'L-1',
+    });
+    expect(item.supplier_name).toBeUndefined();
+    expect(cache.rows.get(1)).toMatchObject({ created_at: '2026-01-01T00:00:00Z' });
+    expect(cache.rows.get(1)).not.toHaveProperty('product_name');
   });
 
   it('listMovementsFromBackend forwards search and filters', async () => {

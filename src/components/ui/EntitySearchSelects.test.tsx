@@ -70,7 +70,7 @@ describe('LotSearchSelect', () => {
     await flush();
     expect(listLotsFromBackend).toHaveBeenLastCalledWith({ search: '77', product_id: 8, limit: 20 });
     fireEvent.click(screen.getByRole('button', { name: /L-2026-77/ }));
-    expect(onChange).toHaveBeenCalledWith({ id: 9, lotNumber: 'L-2026-77', productId: 7 });
+    expect(onChange).toHaveBeenCalledWith({ id: 9, lotNumber: 'L-2026-77', productId: 7, expiryDate: '2026-12-31T00:00:00Z' });
   });
 
   it('valore scelto: numero di lotto chiesto al backend se non noto', async () => {
