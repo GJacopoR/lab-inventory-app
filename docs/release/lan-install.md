@@ -28,7 +28,7 @@ duplica la logica: richiama gli script descritti nelle sezioni seguenti.
 
 | Comando | Script richiamato | Note |
 |---|---|---|
-| `start [--timeout S]` | `lan-compose.sh up -d --wait` | Controlla Docker attivo, `lan.conf`, segreti e certificati presenti, porte libere (o già del container `web`), umask e permessi (solo avviso); avvia `db`, `migrate`, `backend`, `web`, poi `ocr`; aspetta `/ready` attraverso nginx (default 180 s). Idempotente: con lo stack già avviato non ricrea nulla |
+| `start [--timeout S]` | `lan-compose.sh up -d --wait` | Controlla Docker attivo, `lan.conf`, segreti e certificati presenti, porte libere (o già del container `web`), umask e permessi (solo avviso); avvia `db`, `migrate`, `backend`, `web`, poi `ocr`; aspetta `/ready` attraverso nginx (default 180 s). Idempotente: con lo stack già avviato non ricrea nulla. Dopo un restore interrotto a metà si rifiuta di partire (§8.6) |
 | `stop` | `lan-compose.sh stop` | I container fermati a mano non ripartono al riavvio del computer finché non si esegue `start` |
 | `backup-schedule` | `lan-backup-macos.sh` | Solo macOS: backup pianificato e avviso (§8.4). Senza argomenti mostra il piano |
 | `status` | `lan-status.sh` | Esito 1 se c'è un problema (§9.4) |
@@ -382,6 +382,16 @@ di circa 8 settimane. La pulizia cancella **solo** sottocartelle complete con no
 simbolici, mai altri file; l'ultimo backup valido non viene mai cancellato, e un backup fallito
 non avvia la pulizia.
 
+Per ogni giorno (UTC) resta quindi **solo il backup più recente**, anche tra quelli fatti a mano:
+
+- il **backup dell'ultimo update** (quello indicato in `release.previous`, §9.3) non viene mai
+  cancellato, né in locale né nella copia, qualunque cosa succeda nello stesso giorno. Torna a
+  seguire le regole normali quando un nuovo update ne registra un altro o dopo un rollback riuscito;
+- un backup fatto a mano poco prima di un update viene sostituito da quello che l'update fa da sé
+  (stessi dati, più recente): non serve farlo;
+- anche il backup di sicurezza di un restore o di un rollback segue le regole normali: un altro
+  backup nello stesso giorno lo cancella. Se serve ancora, va copiato altrove prima.
+
 ### 8.3 Copia fuori sede (da collegare)
 
 La destinazione non è decisa: dipende dall'infrastruttura di ogni azienda (NAS, disco USB,
@@ -514,6 +524,16 @@ il DB in uso non viene mai sovrascritto: la modalità è obbligatoria.
 4. Controllare login, inventario e un documento dall'interfaccia; poi riattivare il timer se
    non c'è (`--install-backup-timer`).
 
+**Restore interrotto a metà** (disco pieno, errore, Terminale chiuso, corrente mancata). Il database può
+sembrare a posto ma avere righe o documenti in meno. `--replace-live` lo segna nel file
+`.restore-incomplete` della cartella di stato, che contiene il nome del backup con i dati di prima e
+sparisce da solo quando un restore arriva in fondo. Finché c'è, `./inventory start`, backup, update e
+rollback si rifiutano di lavorare sui dati incompleti, e `./inventory status` lo segnala. Un backup in
+quel momento sarebbe parziale e potrebbe cancellare quello buono. Per uscirne: `./inventory backup`
+non salva nulla ma stampa i due comandi da copiare, che cancellano il database incompleto e
+ripristinano i dati di prima. Se risponde che il container `db` non è in esecuzione, prima
+`scripts/lan-compose.sh up -d --wait db`. Se si era interrotto un rollback vedi §9.5.
+
 Il backup e il codice devono essere compatibili: un backup con una revisione Alembic **più
 vecchia** del codice viene portato a head da `migrate` al riavvio; un backup **più recente** del
 codice va ripristinato dopo aver installato il tag di rilascio corrispondente (PR-10d).
@@ -641,18 +661,27 @@ scripts/lan-rollback.sh                    # torna alla versione dell'ultimo upd
 scripts/lan-rollback.sh --restore-backup   # ...ripristinando il backup preso dall'update
 ```
 
-Torna alla versione registrata in `release.previous` (un passo solo: un secondo rollback viene
-rifiutato finché non c'è un nuovo update). Le immagini della versione precedente, se mancano,
-vengono ricostruite dal commit registrato.
+Torna alla versione registrata in `release.previous` (un passo solo: dopo un rollback riuscito un
+secondo viene rifiutato finché non c'è un nuovo update). Le immagini della versione precedente, se
+mancano, vengono ricostruite dal commit registrato.
 
 | Caso | Cosa fa | Dati scritti dopo l'update |
 |---|---|---|
 | Lo schema non è cambiato | Solo switch di codice e immagini | Conservati |
 | Lo schema è cambiato (default) | Backup di sicurezza, fermo, `alembic downgrade` alla revisione precedente **con l'immagine attuale** (che contiene le migrazioni da annullare), switch | Conservati, tranne quelli nelle colonne o tabelle che il downgrade elimina |
-| `--restore-backup` | Fermo, switch, `lan-restore.sh <backup dell'update> --replace-live` (che fa a sua volta un backup di sicurezza) | **Persi**: si torna allo stato del backup |
+| `--restore-backup` | Verifica del backup dell'update, fermo di `backend` e `web` (anche se non risultano attivi), `lan-restore.sh <backup dell'update> --replace-live` (che fa a sua volta un backup di sicurezza), switch | **Persi**: si torna allo stato del backup |
 
 Se il downgrade fallisce, lo schema resta com'era e riparte la versione attuale; in quel caso si
-usa `--restore-backup`. Alla fine il rollback verifica immagine, revisione Alembic e `/ready`.
+usa `--restore-backup`. Alla fine il rollback verifica immagine, revisione Alembic e `/ready`, e solo
+allora rimuove `release.previous`: un rollback interrotto si può rilanciare. Due eccezioni, spiegate dai
+messaggi e in §9.5: se il restore si è rotto a metà va prima cancellato il database incompleto; se la
+versione precedente ha ancora gli script vecchi, il comando può rispondere "nessun update da annullare".
+
+Con `--restore-backup` il backup dell'update viene controllato **prima di fermare qualcosa**: deve
+esserci (nella cartella dei backup o nella copia fuori sede), superare i checksum e avere la revisione
+Alembic della versione precedente. Altrimenti il comando si ferma, il servizio continua e viene
+suggerito il rollback senza backup (`alembic downgrade`). Versione, checkout e `release.previous`
+cambiano solo a restore riuscito.
 
 ### 9.4 Stato
 
@@ -677,7 +706,12 @@ esercizio.
 | Update rifiutato prima del fermo (tag assente, checkout modificato, backup o `check-data` falliti) | Nulla è cambiato | Correggere la causa indicata e rilanciare |
 | Migrazione fallita | Versione precedente di nuovo in esercizio, schema invariato | Segnalare il difetto della release; non serve rollback |
 | Nuova versione non sana, rollback automatico riuscito | Versione precedente in esercizio | `scripts/lan-compose.sh logs --tail 200 backend` per la causa |
-| Anche il rollback automatico fallito | Il messaggio indica il passo | `scripts/lan-rollback.sh --restore-backup`; se non basta, `git checkout --detach <tag precedente>`, `LAN_IMAGE_TAG` in `lan.conf` e `scripts/lan-restore.sh <backup dell'update> --replace-live` (il nome è in `release.previous` e in `releases.log`) |
+| `--restore-backup` rifiutato: backup dell'update assente, rovinato o di un'altra revisione | Nulla è cambiato, servizio in esercizio | `scripts/lan-rollback.sh` senza `--restore-backup` |
+| `--restore-backup` fallito prima di toccare il database (backup di sicurezza non riuscito, spazio, lock) | Versione attuale di nuovo in esercizio, dati invariati | Correggere la causa e rilanciare lo stesso comando |
+| `--restore-backup` fallito a database già sostituito | Servizi **fermi**, versione e `release.previous` invariati; database incompleto e segnato come tale (§8.6): start, backup, update e rollback senza opzioni si rifiutano. I dati di prima sono nel backup di sicurezza indicato dal messaggio e in `releases.log` | Copiare i comandi stampati: cancellare il database incompleto, poi riprovare il rollback oppure restare alla versione attuale ripristinando il backup di sicurezza. Se anche il secondo tentativo si rompe, il messaggio indica ancora il primo backup di sicurezza, quello giusto |
+| Terminale chiuso o corrente mancata durante `--restore-backup` | Come sopra se il restore era a metà, altrimenti database completo e servizi fermi | Rilanciare lo stesso comando: se il database è incompleto si ferma, dice dove sono i dati di prima e stampa i comandi |
+| Rollback fallito dopo lo switch (la versione precedente non parte) | Database già alla versione precedente, `release.previous` ancora presente | `./inventory logs backend`, correggere, poi `scripts/lan-rollback.sh` **senza** `--restore-backup`: completa l'avvio senza rifare il restore. Se risponde "nessun update da annullare" il cambio di versione è già completo (gli script della versione precedente, se più vecchi, tolgono `release.previous` prima dell'avvio): corretta la causa, basta `./inventory start` |
+| Anche il rollback automatico fallito | Il messaggio indica il passo | Rilanciare `scripts/lan-rollback.sh`, poi `scripts/lan-rollback.sh --restore-backup`; se non basta, `git checkout --detach <tag precedente>`, `LAN_IMAGE_TAG` in `lan.conf` e `scripts/lan-restore.sh <backup dell'update> --replace-live` (il nome è in `release.previous` e in `releases.log`) |
 
 ### 9.6 Prova automatica (drill)
 
@@ -691,9 +725,9 @@ downgrade) e `drill-v3` (una migrazione che fallisce). Installa `drill-v1` in un
 usa e getta (solo `db`, `migrate`, `backend`, senza porte; con `--with-web` anche nginx su
 `127.0.0.1:8445`), carica dati via API e poi: update a `drill-v2`; update a `drill-v3` che deve
 fallire lasciando `drill-v2`; altri dati e rollback con downgrade (dati conservati, tabella e
-colonna rimosse); di nuovo `drill-v2`, altri dati e rollback con `--restore-backup` (si torna ai
-dati del backup). Ogni passo controlla tag in `lan.conf`, checkout, immagine, revisione Alembic,
-righe per tabella e login con lettura del lotto via API. Il repository reale non viene toccato;
+colonna rimosse); di nuovo `drill-v2`, altri dati, un altro backup lo stesso giorno (quello
+dell'update deve restare) e rollback con `--restore-backup` (si torna ai dati del backup). Ogni
+passo controlla tag in `lan.conf`, checkout, immagine, revisione Alembic, righe per tabella e login con lettura del lotto via API. Il repository reale non viene toccato;
 container, volumi e immagini del progetto di prova vengono rimossi. Gira anche nel job CI
 `lan-packaging`. I test degli script sono in `scripts/lib/lanRelease.test.mjs`.
 

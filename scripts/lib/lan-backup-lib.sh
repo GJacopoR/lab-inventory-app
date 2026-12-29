@@ -128,6 +128,41 @@ lb_resolve_backup() {
   return 1
 }
 
+# --- Restore interrotto a metà ------------------------------------------------------------------
+# lan-restore.sh --replace-live scrive questo file nella cartella di stato prima di cancellare il
+# database in uso e lo toglie quando database e upload sono di nuovo completi. Se resta (errore, disco
+# pieno, Terminale chiuso, corrente mancata) il database può sembrare a posto, con la sua revisione
+# Alembic, ma avere righe o file in meno. Chiavi: safety (backup con i dati di prima), oid_before.
+LB_RESTORE_MARK=".restore-incomplete"
+
+# OID del database in uso: cambia quando viene cancellato e ricreato, vuoto se non c'è.
+# Come lb_restore_incomplete usa la funzione compose() dello script chiamante.
+lb_live_oid() {
+  compose exec -T db sh -c "psql -U \"\$POSTGRES_USER\" -d postgres -Atc \"SELECT oid FROM pg_database WHERE datname = '\$POSTGRES_DB'\"" | tr -d '\r' | head -n 1
+}
+
+# 0 se un restore si è interrotto e il database in uso è quello rimasto a metà (o non c'è, o non si
+# può controllare). Con l'OID di prima il restore si era fermato senza toccare nulla.
+# Uso: lb_restore_incomplete STATE_DIR
+lb_restore_incomplete() {
+  local mark="$1/$LB_RESTORE_MARK" oid
+  grep -q '^oid_before=' "$mark" 2>/dev/null || return 1
+  oid="$(lb_live_oid 2>/dev/null)" || return 0
+  [ -z "$oid" ] || [ "$oid" != "$(lb_conf_get "$mark" oid_before)" ]
+}
+
+# Dove sono i dati di prima del restore interrotto, da mostrare a chi legge. Uso: lb_restore_note STATE_DIR
+lb_restore_note() {
+  local safety
+  safety="$(lb_conf_get "$1/$LB_RESTORE_MARK" safety)"
+  if lb_is_backup_name "$safety"; then echo "I dati di prima sono in $safety."; else echo "Prima il database non c'era: gli upload di allora sono in $safety."; fi
+}
+
+# Comando da copiare che cancella il database in uso rimasto incompleto. Uso: lb_drop_live_cmd ROOT STATE_DIR
+lb_drop_live_cmd() {
+  printf "%q/scripts/lan-compose.sh --state-dir %q exec -T db sh -c 'dropdb -U \"\$POSTGRES_USER\" --force --if-exists \"\$POSTGRES_DB\"'\n" "$1" "$2"
+}
+
 lb_is_complete() {
   [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/MANIFEST" ] && [ -f "$1/SHA256SUMS" ] \
     && [ -f "$1/db.dump" ] && [ -f "$1/uploads.tar.gz" ]
@@ -168,10 +203,11 @@ lb_retention_select() {
 }
 
 # Applica la retention a una cartella di backup. Cancella solo sottocartelle complete con nome
-# conforme, figlie dirette della cartella (marcatore obbligatorio), mai il backup più recente.
-# Uso: lb_apply_retention DIR KEEP_DAILY KEEP_WEEKLY
+# conforme, figlie dirette della cartella (marcatore obbligatorio), mai il backup più recente né
+# PROTETTO: il backup dell'ultimo update, che serve a lan-rollback.sh --restore-backup (audit D35).
+# Uso: lb_apply_retention DIR KEEP_DAILY KEEP_WEEKLY [PROTETTO]
 lb_apply_retention() {
-  local dir kd="$2" kw="$3" name target deleted=0
+  local dir kd="$2" kw="$3" protected="${4:-}" name target deleted=0
   lb_is_uint "$kd" && [ "$kd" -ge 1 ] || { lb_err "giornalieri da tenere non validi: '$kd' (minimo 1)."; return 1; }
   lb_is_uint "$kw" || { lb_err "settimanali da tenere non validi: '$kw'."; return 1; }
   dir="$(lb_abs_dir "$1")" || { lb_err "cartella dei backup inesistente: $1"; return 1; }
@@ -179,6 +215,10 @@ lb_apply_retention() {
   lb_require_marker "$dir" || return 1
   for name in $(lb_list_valid "$dir" | lb_retention_select "$kd" "$kw"); do
     lb_is_backup_name "$name" || { lb_err "nome inatteso nella retention: $name"; return 1; }
+    if [ "$name" = "$protected" ]; then
+      lb_log "Retention: conservato $name (backup dell'ultimo update, serve al rollback)."
+      continue
+    fi
     target="$dir/$name"
     [ -d "$target" ] && [ ! -L "$target" ] || continue
     [ "$(cd -P "$target/.." && pwd -P)" = "$dir" ] || { lb_err "percorso inatteso: $target"; return 1; }

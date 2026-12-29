@@ -148,6 +148,24 @@ test('retention applicata: cancella solo backup conformi e completi, mai altri f
   assert.ok(fs.lstatSync(path.join(backups, name('2026-01-02'))).isSymbolicLink());
 });
 
+test('retention applicata: il backup protetto resta, il resto della selezione non cambia', () => {
+  const { backups } = sandbox();
+  fs.mkdirSync(backups);
+  fs.writeFileSync(path.join(backups, '.lan-backups'), 'm');
+  const all = [name('2026-01-05'), name('2026-03-18'), name('2026-03-19', '090000'), name('2026-03-19', '100000'), name('2026-03-20')];
+  const apply = (protectedName) => {
+    for (const n of all) fakeBackup(backups, n);
+    const res = lib(`lb_apply_retention "${backups}" 2 0 ${protectedName}`);
+    assert.equal(res.code, 0, res.out);
+    return backupNames(backups);
+  };
+  const kept = [name('2026-03-19', '100000'), name('2026-03-20')];
+  assert.deepEqual(apply(''), kept);
+  assert.deepEqual(apply(name('2026-03-19', '090000')), [name('2026-03-19', '090000'), ...kept], 'stesso giorno di uno più recente');
+  assert.deepEqual(apply(name('2026-01-05')), [name('2026-01-05'), ...kept], 'oltre i giorni conservati');
+  assert.deepEqual(apply(name('2026-03-20')), kept);
+});
+
 test('retention applicata: rifiutata senza marcatore, sulla radice e con valori non validi', () => {
   const { dir } = sandbox();
   fakeBackup(dir, name('2026-03-01'));
@@ -285,6 +303,29 @@ test('backup: copia fuori sede solo verso una cartella preparata (montata) e ver
   const last = fs.readFileSync(path.join(sb.backups, 'LAST_SUCCESS'), 'utf8').trim();
   assert.deepEqual(backupNames(copy), [last]);
   assert.equal(run(BACKUP, ['--state-dir', sb.state, '--copy-dir', copy, '--verify', path.join(copy, last)], sb.env).code, 0);
+});
+
+test('backup: quello indicato in release.previous resta, in locale e nella copia fuori sede (D35)', () => {
+  const sb = sandbox();
+  const copy = path.join(sb.dir, 'nas');
+  fs.mkdirSync(copy);
+  fs.writeFileSync(path.join(copy, '.lan-backups'), 'm');
+  const backup = () => {
+    const res = run(BACKUP, ['--state-dir', sb.state, '--copy-dir', copy, '--keep-weekly', '0'], sb.env);
+    assert.equal(res.code, 0, res.out);
+    return fs.readFileSync(path.join(sb.backups, 'LAST_SUCCESS'), 'utf8').trim();
+  };
+  const byHand = backup();
+  const update = backup();
+  assert.deepEqual([backupNames(sb.backups), backupNames(copy)], [[update], [update]], `${byHand}: sostituito da quello dell’update`);
+  fs.writeFileSync(path.join(sb.state, 'release.previous'), `tag=v1\nbackup=${update}\n`);
+  backup();
+  const last = backup();
+  assert.deepEqual([backupNames(sb.backups), backupNames(copy)], [[update, last], [update, last]]);
+  // Un nuovo update indica il suo backup: il precedente torna cancellabile.
+  fs.writeFileSync(path.join(sb.state, 'release.previous'), `tag=v2\nbackup=${last}\n`);
+  const next = backup();
+  assert.deepEqual([backupNames(sb.backups), backupNames(copy)], [[last, next], [last, next]]);
 });
 
 // --- lan-restore.sh -----------------------------------------------------------------------

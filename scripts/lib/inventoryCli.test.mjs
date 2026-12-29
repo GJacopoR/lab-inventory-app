@@ -212,6 +212,15 @@ test('start: /ready mai 200 → errore dopo il timeout con dove guardare', async
   assert.match(r.out, /\.\/inventory logs web/);
 });
 
+test('start dopo un restore interrotto a metà → non avvia nulla e dice dove sono i dati di prima', async () => {
+  const sb = await sandbox();
+  fs.writeFileSync(path.join(sb.state, '.restore-incomplete'), 'safety=backup-20261227T090000Z\noid_before=16384\n');
+  const r = sb.run(['start']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /il database è incompleto.*I dati di prima sono in backup-20261227T090000Z\./);
+  assert.ok(!sb.calls().some((c) => c.includes(' up ')));
+});
+
 test('start: porta occupata da un altro programma → si ferma prima di avviare', async () => {
   const sb = await sandbox();
   const srv = net.createServer().listen(sb.https, '127.0.0.1');

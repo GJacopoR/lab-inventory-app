@@ -159,6 +159,17 @@ lb_clean_stale_tmp "$BACKUP_DIR"
 STEP="controllo del container db"
 db_running || fail "il container db del progetto $PROJECT non è in esecuzione (scripts/lan-compose.sh --state-dir $STATE_DIR ps)."
 
+# Un backup parziale sembrerebbe buono e, con la retention, cancellerebbe quello con i dati di prima.
+if lb_restore_incomplete "$STATE_DIR"; then
+  STEP="controllo del database in uso (incompleto per un restore interrotto)"
+  SAFETY="$(lb_conf_get "$STATE_DIR/$LB_RESTORE_MARK" safety)"
+  lb_is_backup_name "$SAFETY" || SAFETY=latest
+  lb_err "il database in uso è incompleto: un restore si è interrotto a metà, un backup adesso sarebbe parziale. $(lb_restore_note "$STATE_DIR") Per ripartire cancella il database incompleto e rifai il restore:"
+  printf '    %s\n' "$(lb_drop_live_cmd "$ROOT" "$STATE_DIR")" \
+    "$(printf '%q/scripts/lan-restore.sh --state-dir %q' "$ROOT" "$STATE_DIR") $SAFETY --replace-live" >&2
+  exit 1
+fi
+
 NAME="backup-$(date -u +%Y%m%dT%H%M%SZ)"
 while [ -e "$BACKUP_DIR/$NAME" ]; do
   sleep 1
@@ -224,9 +235,12 @@ TMP=""
 ELAPSED=$(( $(date +%s) - START_TS ))
 lb_log "Backup completato: $BACKUP_DIR/$NAME ($(du -sk "$BACKUP_DIR/$NAME" | awk '{print $1}') KiB, $ELAPSED s)."
 
+# Backup dell'ultimo update: la retention non lo cancella finché un nuovo update non riscrive
+# release.previous o un rollback riuscito non lo rimuove.
+UPDATE_BACKUP="$(lb_conf_get "$STATE_DIR/release.previous" backup)"
 if [ "$RETENTION" = "1" ]; then
   STEP="retention"
-  lb_apply_retention "$BACKUP_DIR" "$KEEP_DAILY" "$KEEP_WEEKLY"
+  lb_apply_retention "$BACKUP_DIR" "$KEEP_DAILY" "$KEEP_WEEKLY" "$UPDATE_BACKUP"
 fi
 
 if [ "$COPY" = "1" ] && [ -n "$COPY_DIR" ]; then
@@ -240,7 +254,7 @@ if [ "$COPY" = "1" ] && [ -n "$COPY_DIR" ]; then
   mv -- "$COPY_DIR/.tmp-$NAME" "$COPY_DIR/$NAME"
   lb_log "Copia fuori sede verificata: $COPY_DIR/$NAME"
   if [ "$RETENTION" = "1" ]; then
-    lb_apply_retention "$COPY_DIR" "$KEEP_DAILY" "$KEEP_WEEKLY"
+    lb_apply_retention "$COPY_DIR" "$KEEP_DAILY" "$KEEP_WEEKLY" "$UPDATE_BACKUP"
   fi
   rm -f -- "$COPY_DIR/BACKUP_FAILED"
 elif [ -z "$COPY_DIR" ]; then

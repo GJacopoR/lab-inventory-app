@@ -98,6 +98,7 @@ fi
 if running db; then
   rev="$(compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT version_num FROM alembic_version"' 2>/dev/null | tr -d '\r' || true)"
   [ -n "$rev" ] && ok "revisione Alembic" "$rev" || bad "revisione Alembic" "non leggibile"
+  ! lb_restore_incomplete "$STATE_DIR" || bad "restore" "interrotto a metà, database incompleto. $(lb_restore_note "$STATE_DIR") Cosa fare: lan-install.md §9.5"
 fi
 
 echo
