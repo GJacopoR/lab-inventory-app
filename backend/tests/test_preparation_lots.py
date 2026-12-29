@@ -204,7 +204,7 @@ class TestPrepare:
         assert abs(datetime.fromisoformat(added_at.replace("Z", "+00:00")) - datetime.now(timezone.utc)) < timedelta(minutes=1)
         assert lots["F1"] == {
             "product_id": pane["farina"].id, "product_name": "Farina", "lot_id": pane["f1"].id, "lot_number": "F1",
-            "recorded_lot_number": "F1", "supplier_name": "Molino Rossi", "expiry_date": None, "no_expiry": True,
+            "recorded_lot_number": "F1", "supplier_names": ["Molino Rossi"], "expiry_date": None, "no_expiry": True,
             "expired_when_used": False, "load_voided": False, "added_by_name": "testuser", "added_at": added_at,
         }
         for seen in ((await client.get(f"/api/v1/preparations/{prep['id']}")).json(),
@@ -293,17 +293,21 @@ class TestPrepare:
         async def queries() -> int:
             statements.clear()
             listed = (await client.get("/api/v1/preparations")).json()
-            assert all(numbers(p) == ["F1", "S1"] for p in listed)
+            assert all(numbers(p) == ["F1", "S1"] and p["removed_lots"] for p in listed)
             return len(statements)
 
         lots = used((pane["farina"], pane["f1"]), (pane["sale"], pane["s1"]))
         engine = db_module.engine.sync_engine
         event.listen(engine, "before_cursor_execute", count)
         try:
-            await prepared(client, pane["recipe"].id, lots)
+            async def corrected():
+                prep = await prepared(client, pane["recipe"].id, used((pane["farina"], pane["f1"], pane["f2"]), (pane["sale"], pane["s1"])))
+                await correct(client, prep["id"], lots, [pane[k].id for k in ("f1", "f2", "s1")])
+
+            await corrected()
             with_one = await queries()
             for _ in range(3):
-                await prepared(client, pane["recipe"].id, lots)
+                await corrected()
             assert await queries() == with_one
         finally:
             event.remove(engine, "before_cursor_execute", count)
@@ -322,6 +326,13 @@ class TestCorrection:
             ("F2", "testuser"), ("S1", "admin")]
         assert r.json()["label"] == prep["label"], "l'etichetta non cambia"
 
+        await client.patch(f"/api/v1/lots/{pane['f1'].id}", json={"lot_number": "F1-bis"})
+        [removed] = (await client.get("/api/v1/preparations")).json()[0]["removed_lots"]
+        assert removed.pop("removed_at")
+        assert removed == {"product_id": pane["farina"].id, "lot_id": pane["f1"].id, "lot_number": "F1-bis",
+                           "recorded_lot_number": "F1", "removed_by_name": "admin"}
+        await client.patch(f"/api/v1/lots/{pane['f1'].id}", json={"lot_number": "F1"})
+
         first, second, added = await rows(db_session)
         assert second == before[1], "la riga rimasta uguale non si tocca"
         assert first[:7] == before[0][:7] and first.removed_by == admin_user.id and first.removed_at
@@ -333,6 +344,8 @@ class TestCorrection:
         assert [(x.lot_number, x.removed_at is None) for x in await rows(db_session)] == [
             ("F1", False), ("F2", False), ("S1", False), ("F1", True)]
         # Lo stesso insieme non scrive nulla; un insieme vuoto toglie tutto.
+        assert [(x["lot_number"], x["removed_by_name"]) for x in r.json()["removed_lots"]] == [("F2", "admin"), ("S1", "admin")], (
+            "chi non è più indicato; F1 è tornato")
         saved = await rows(db_session)
         assert (await correct(client, prep["id"], used((pane["farina"], pane["f1"])), [pane["f1"].id])).status_code == 200
         assert await rows(db_session) == saved

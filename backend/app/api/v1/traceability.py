@@ -2,7 +2,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -14,9 +14,10 @@ from app.lot_numbers import number_contains, plain_number, whole_number_first
 from app.models import (
     CapabilityEnum, Document, Lot, Movement, PreparationLot, Product, RecipePreparation, Supplier, User,
 )
-from app.preparation_lots import lot_load_voided
+from app.preparation_lots import lot_load_voided, lot_not_there_on, lot_supplier_names
 from app.schemas.traceability import (
-    FoundLot, LotDetail, LotLoad, LotTrace, PreparationWithLot, TraceabilitySearch, TracedPreparation,
+    FoundLot, LotDetail, LotLoad, LotTrace, LotUnload, PreparationWithLot, PreparationWithoutLot, TraceabilitySearch,
+    TracedPreparation,
 )
 
 router = APIRouter(prefix="/traceability", tags=["traceability"])
@@ -33,14 +34,13 @@ def _lots(*columns):
             Lot.lot_number,
             Lot.product_id,
             Product.name.label("product_name"),
-            Supplier.name.label("supplier_name"),
+            lot_supplier_names().label("supplier_names"),
             Lot.expiry_date,
             Lot.no_expiry,
             lot_load_voided().label("load_voided"),
             *columns,
         )
         .join(Product, Product.id == Lot.product_id)
-        .outerjoin(Supplier, Supplier.id == Lot.supplier_id)
     )
 
 
@@ -121,7 +121,8 @@ async def trace_lot(
     current_user: User = Depends(require_capability(CapabilityEnum.CAN_READ)),
     db: AsyncSession = Depends(get_db),
 ) -> LotTrace:
-    """Da dove è arrivato un lotto, in quali preparazioni è indicato e quali potrebbero averlo usato."""
+    """Da dove è arrivato un lotto e dove è finito: preparazioni che lo indicano, che potrebbero averlo
+    usato o da cui è stato tolto, e uscite registrate a mano."""
     lot = (
         await db.execute(_lots(Product.default_unit.label("unit"), Lot.created_at).where(Lot.id == lot_id))
     ).one_or_none()
@@ -135,6 +136,7 @@ async def trace_lot(
                 Movement.id.label("movement_id"),
                 Movement.created_at,
                 Movement.quantity,
+                Supplier.name.label("supplier_name"),
                 Movement.document_id,
                 Document.file_name.label("document_name"),
                 author.username.label("created_by_name"),
@@ -142,11 +144,29 @@ async def trace_lot(
                 voider.username.label("voided_by_name"),
                 Movement.void_reason,
             )
+            .outerjoin(Supplier, Supplier.id == Movement.supplier_id)
             .outerjoin(Document, Document.id == Movement.document_id)
             .outerjoin(author, author.id == Movement.created_by)
             .outerjoin(voider, voider.id == Movement.voided_by)
             .where(Movement.lot_id == lot_id, Movement.type == "IN")
             .order_by(Movement.id.desc())
+        )
+    ).all()
+
+    unloads = (
+        await db.execute(
+            select(
+                Movement.id.label("movement_id"),
+                Movement.created_at,
+                Movement.quantity,
+                Movement.note,
+                author.username.label("created_by_name"),
+                func.count().over().label("total"),
+            )
+            .outerjoin(author, author.id == Movement.created_by)
+            .where(Movement.lot_id == lot_id, Movement.type == "OUT", Movement.voided_at.is_(None))
+            .order_by(Movement.id.desc())
+            .limit(TRACE_RESULTS)
         )
     ).all()
 
@@ -159,26 +179,43 @@ async def trace_lot(
         )
     ).all()
 
+    # La riga più recente del lotto in ogni preparazione: se è tolta, adesso la preparazione non lo indica.
+    latest = select(func.max(PreparationLot.id)).where(PreparationLot.lot_id == lot_id).group_by(PreparationLot.preparation_id)
+    remover = aliased(User)
+    removed = (
+        await db.execute(
+            _preparations(
+                PreparationLot.lot_number.label("recorded_lot_number"),
+                remover.username.label("removed_by_name"),
+                PreparationLot.removed_at,
+            )
+            .join(PreparationLot, PreparationLot.preparation_id == RecipePreparation.id)
+            .outerjoin(remover, remover.id == PreparationLot.removed_by)
+            .where(PreparationLot.id.in_(latest), PreparationLot.removed_at.isnot(None))
+            .limit(TRACE_RESULTS)
+        )
+    ).all()
+
     # Anche un carico poi annullato: in un richiamo è meglio elencare una preparazione in più.
     since = lab_date(min([load.created_at for load in loads], default=lot.created_at))
-    lot_of_product = exists().where(
-        PreparationLot.preparation_id == RecipePreparation.id,
-        PreparationLot.product_id == lot.product_id,
-        PreparationLot.removed_at.is_(None),
-        PreparationLot.lot_id == Lot.id,
+    recorded = select(PreparationLot.id).where(
+        PreparationLot.preparation_id == RecipePreparation.id, PreparationLot.removed_at.is_(None)
     )
-    # Un lotto con il carico annullato non è mai arrivato: di solito il numero era sbagliato e la merce è
-    # stata ricaricata con quello giusto, forse questo e forse giorni dopo la preparazione.
-    arrived_or_this = lot_of_product.where(or_(Lot.id == lot_id, ~lot_load_voided()))
+    of_product = recorded.where(PreparationLot.product_id == lot.product_id)
     possible = (
         await db.execute(
             _preparations()
             .where(
                 RecipePreparation.voided_at.is_(None),
                 RecipePreparation.legacy_id.is_(None),
-                or_(RecipePreparation.produced_at >= since, lot_of_product),
                 RecipePreparation.snapshot.contains({"ingredientSnapshot": [{"itemId": str(lot.product_id)}]}),
-                ~arrived_or_this,
+                ~recorded.where(PreparationLot.lot_id == lot_id).exists(),
+                or_(
+                    and_(RecipePreparation.produced_at >= since, ~of_product.exists()),
+                    # Senza limite di data: la merce può essere stata ricaricata con questo numero giorni
+                    # dopo la preparazione. Basta un lotto mai arrivato, anche se gli altri c'erano.
+                    of_product.where(lot_not_there_on(RecipePreparation.produced_at)).exists(),
+                ),
             )
             .limit(TRACE_RESULTS)
         )
@@ -196,7 +233,11 @@ async def trace_lot(
         loads=[LotLoad.model_validate(r) for r in loads],
         preparations=[PreparationWithLot.model_validate(r) for r in used],
         preparations_total=total(used),
+        removed_from=[PreparationWithoutLot.model_validate(r) for r in removed],
+        removed_from_total=total(removed),
         possible_since=since,
         possible_preparations=[TracedPreparation.model_validate(r) for r in possible],
         possible_preparations_total=total(possible),
+        unloads=[LotUnload.model_validate(r) for r in unloads],
+        unloads_total=total(unloads),
     )

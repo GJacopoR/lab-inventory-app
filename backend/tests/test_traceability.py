@@ -5,11 +5,11 @@ import pytest
 from sqlalchemy import select
 
 from app.lab_time import lab_date, lab_today
-from app.models import Movement, RecipePreparation, Supplier
+from app.models import Movement, PreparationLot, RecipePreparation, Supplier
 
 from .integrity_helpers import _document, _login, _move
 from .lab_clock import stop_clock
-from .test_allergens_verification import LETTURA, lettura_user, login  # noqa: F401
+from .test_allergens_verification import LETTURA, OPERATORE, lettura_user, login  # noqa: F401
 from .test_preparation_lots import correct, day, new_lot, new_recipe, pane, prepared, used  # noqa: F401
 from .test_recipes_import import URL as IMPORT_URL, payload, seed_products
 from .test_void_movements import REASON, _void
@@ -189,7 +189,7 @@ class TestLot:
         assert expiry.startswith("2026-12-29")
         assert body["lot"] == {
             "lot_id": lot.id, "lot_number": "S9-bis", "product_id": pane["sale"].id, "product_name": "Sale",
-            "supplier_name": "Salina", "no_expiry": False, "expired": True, "stock": 3.5, "unit": "kg", "load_voided": False,
+            "supplier_names": ["Salina"], "no_expiry": False, "expired": True, "stock": 3.5, "unit": "kg", "load_voided": False,
         }
         assert [(x["movement_id"], x["quantity"], x["document_id"], x["document_name"], x["created_by_name"],
                  x["void_reason"], x["voided_by_name"]) for x in body["loads"]] == [
@@ -203,6 +203,66 @@ class TestLot:
             "produced_at": "2026-12-30", "expires_at": second["expires_at"], "produced_quantity": 1, "produced_unit": "kg",
             "operator_name": "admin", "voided_at": None, "imported": False, "recorded_lot_number": "S9",
         }
+
+    async def test_two_suppliers_with_the_same_number(self, client, admin_user, db_session, pane):  # noqa: F811
+        """Stesso prodotto e stesso numero sono un lotto solo: chi richiama la merce può essere il secondo fornitore."""
+        await _login(client)
+        lot, farina = pane["f1"], pane["farina"]  # Molino Rossi, con un carico senza fornitore
+        bianchi, verdi = [Supplier(name=n) for n in ("Molino Bianchi", "Alba Verdi")]
+        db_session.add_all([bianchi, verdi])
+        await db_session.commit()
+        ids = (bianchi.id, verdi.id)
+        assert (await _move(client, farina.id, "IN", 2, lot.id, supplier_id=ids[0])).status_code == 201
+        wrong = (await _move(client, farina.id, "IN", 3, lot.id, supplier_id=ids[1])).json()
+        prep = await prepared(client, pane["recipe"].id, used((farina, lot)))
+        body = await trace(client, lot)
+        assert [x["supplier_name"] for x in body["loads"]] == ["Alba Verdi", "Molino Bianchi", None]
+        assert body["lot"]["supplier_names"] == ["Molino Rossi", "Alba Verdi", "Molino Bianchi"], "prima quello del lotto"
+
+        await _void(client, wrong["id"])
+        both = ["Molino Rossi", "Molino Bianchi"]
+        assert (await trace(client, lot))["lot"]["supplier_names"] == both, "un carico annullato non conta"
+        assert (await search(client, "F1"))["lots"][0]["supplier_names"] == both
+        [seen] = (await client.get(f"/api/v1/preparations/{prep['id']}")).json()["ingredient_lots"]
+        assert seen["supplier_names"] == both
+        assert (await trace(client, pane["f2"]))["lot"]["supplier_names"] == []
+
+    async def test_goods_that_left_without_a_preparation(self, client, admin_user, db_session, pane):  # noqa: F811
+        """Merce venduta o ceduta: sta scritto solo nella nota dell'uscita."""
+        await _login(client)
+        lot, farina = pane["f1"], pane["farina"]
+        given = (await _move(client, farina.id, "OUT", 1.5, lot.id, note="ceduti al ristorante Da Gino")).json()
+        wrong = (await _move(client, farina.id, "OUT", 1, lot.id, note="sbagliato")).json()
+        await _void(client, wrong["id"])
+        await _move(client, farina.id, "OUT", 1, pane["f2"].id, note="un altro lotto")
+        plain = (await _move(client, farina.id, "OUT", 0.5, lot.id)).json()
+        body = await trace(client, lot)
+        assert [(x["movement_id"], x["quantity"], x["note"], x["created_by_name"]) for x in body["unloads"]] == [
+            (plain["id"], 0.5, None, "admin"), (given["id"], 1.5, "ceduti al ristorante Da Gino", "admin")]
+        assert body["unloads"][0]["created_at"] and body["unloads_total"] == 2
+        assert len(body["loads"]) == 1
+
+    async def test_taken_off_with_a_correction(self, client, admin_user, test_user, db_session, pane):  # noqa: F811
+        """L'etichetta esce da «Usato in», ma resta scritto che il lotto c'era, chi l'ha tolto e quando."""
+        await _login(client)
+        farina, f1, f2, recipe = pane["farina"], pane["f1"], pane["f2"], pane["recipe"]
+        swapped, back, twice = [await prepared(client, recipe.id, used((farina, f1))) for _ in range(3)]
+        await login(client, OPERATORE)
+        assert (await correct(client, swapped["id"], used((farina, f2)), [f1.id])).status_code == 200
+        await _login(client)
+        for prep, steps in ((back, 2), (twice, 3)):
+            for n in range(steps):  # tolto, rimesso, tolto…
+                lots, seen = ([], [f1.id]) if n % 2 == 0 else (used((farina, f1)), [])
+                assert (await correct(client, prep["id"], lots, seen)).status_code == 200
+        await client.post(f"/api/v1/preparations/{swapped['id']}/void", json={"reason": "bruciato"})
+        await client.patch(f"/api/v1/lots/{f1.id}", json={"lot_number": "F1-bis"})
+
+        body = await trace(client, f1)
+        assert [(x["id"], x["removed_by_name"], x["recorded_lot_number"], bool(x["voided_at"])) for x in body["removed_from"]] == [
+            (twice["id"], "admin", "F1", False), (swapped["id"], "testuser", "F1", True)]
+        assert body["removed_from"][0]["removed_at"] and body["removed_from_total"] == 2
+        assert [x["id"] for x in body["preparations"]] == [back["id"]], "tolto e rimesso: lo indica"
+        assert (await trace(client, f2))["removed_from"] == []
 
     async def test_missing_lot_and_roles(self, client, lettura_user, db_session, pane):  # noqa: F811
         assert (await client.get(f"{URL}/lots/{pane['f1'].id}")).status_code == 401
@@ -245,7 +305,10 @@ class TestPossiblePreparations:
     async def test_a_recorded_lot_whose_load_was_voided_does_not_count(  # noqa: F811
         self, client, admin_user, db_session, pane, reloaded
     ):
-        """Numero letto male: caricato come F1, annullato e ricaricato come F123, lo stesso giorno o dopo."""
+        """Numero letto male: caricato come F1, annullato e ricaricato come F123, lo stesso giorno o dopo.
+
+        Vale anche per chi oltre a F1 indica un lotto arrivato davvero.
+        """
         await _login(client)
         recipe, farina, f1 = pane["recipe"], pane["farina"], pane["f1"]
         wrong = await prepared(client, recipe.id, used((farina, f1)))
@@ -262,10 +325,42 @@ class TestPossiblePreparations:
 
         body = await trace(client, f123)
         assert (body["preparations_total"], body["possible_since"]) == (0, reloaded)
-        assert [x["id"] for x in body["possible_preparations"]] == [wrong["id"]], "l'altra ha anche F2, che è arrivato"
+        assert [x["id"] for x in body["possible_preparations"]] == [right["id"], wrong["id"]], (
+            "anche con F2, che è arrivato: l'altro lotto usato può essere proprio F123")
         body = await trace(client, f1)
         assert {x["id"] for x in body["preparations"]} == {wrong["id"], right["id"]}
         assert body["possible_preparations"] == [], "chi indica proprio questo lotto è già in «Usato in»"
+
+    @pytest.mark.parametrize("voided,valid,listed", [
+        # Giorno del laboratorio dei carichi di F1; la preparazione è del 20 dicembre.
+        ("2026-12-19T12:00", None, True),
+        ("2026-12-19T12:00", "2026-12-21T12:00", True),  # altra merce, arrivata dopo con lo stesso numero
+        ("2026-12-19T12:00", "2026-12-20T23:00", True),  # le 23 UTC del 20 sono già il 21
+        ("2026-12-20T09:00", "2026-12-20T09:05", False),  # quantità corretta: annullato e rifatto subito
+        ("2026-12-20T09:00", "2026-12-18T12:00", False),  # annullato solo il secondo carico
+        (None, "2026-12-21T12:00", False),  # caricato dopo averlo usato: nessun dubbio sul numero
+    ])
+    async def test_a_recorded_lot_not_proven_to_be_there(  # noqa: F811
+        self, client, admin_user, db_session, pane, voided, valid, listed
+    ):
+        await _login(client)
+        farina = pane["farina"]
+        f1 = await new_lot(db_session, farina, "F1 confuso", stock=0)
+        at = [datetime.fromisoformat(x).replace(tzinfo=timezone.utc) if x else None for x in (voided, valid)]
+        db_session.add_all([
+            Movement(product_id=farina.id, lot_id=f1.id, type="IN", quantity=5, created_at=when,
+                     voided_at=at[0] if n == 0 else None, void_reason="numero sbagliato" if n == 0 else None)
+            for n, when in enumerate(at) if when])
+        prep_id = await add_preparation(db_session, pane["recipe"], farina, "P20", date(2026, 12, 20))
+        for lot in (f1, pane["f2"]):
+            db_session.add(PreparationLot(preparation_id=prep_id, product_id=farina.id, lot_id=lot.id, lot_number="x"))
+        await db_session.commit()
+
+        f123 = await new_lot(db_session, farina, "F123")
+        body = await trace(client, f123)
+        assert [x["id"] for x in body["possible_preparations"]] == ([prep_id] if listed else [])
+        lots = (await client.get(f"/api/v1/preparations/{prep_id}")).json()["ingredient_lots"]
+        assert [x["load_voided"] for x in lots] == [listed, False], "la preparazione dice quale"
 
     async def test_from_the_day_of_the_first_load_in_the_laboratory(self, client, admin_user, db_session, pane):  # noqa: F811
         """Caricato alle 23:30 UTC del 26: nel laboratorio è il 27, e il 26 il lotto non c'era."""
@@ -304,8 +399,12 @@ class TestPossiblePreparations:
         await _login(client)
         for _ in range(3):
             await prepared(client, pane["recipe"].id, used((pane["farina"], pane["f1"])))
-            await prepared(client, pane["recipe"].id)
+            taken_off = await prepared(client, pane["recipe"].id, used((pane["farina"], pane["f1"])))
+            await correct(client, taken_off["id"], [], [pane["f1"].id])
+            assert (await _move(client, pane["farina"].id, "OUT", 1, pane["f1"].id)).status_code == 201
         body = await trace(client, pane["f1"])
+        assert (len(body["removed_from"]), body["removed_from_total"]) == (2, 3)
+        assert (len(body["unloads"]), body["unloads_total"]) == (2, 3)
         assert (len(body["preparations"]), body["preparations_total"]) == (2, 3)
         assert (len(body["possible_preparations"]), body["possible_preparations_total"]) == (2, 3)
 

@@ -33,11 +33,10 @@ from app.models import (
     Supplier,
     User,
 )
-from app.preparation_lots import add_lots, lock_lots, lot_choices, read_lots
+from app.preparation_lots import PreparationLots, add_lots, lock_lots, lot_choices, read_lots
 from app.schemas.recipe import (
     ImportIn,
     ImportReport,
-    IngredientLotOut,
     PreparationIn,
     PreparationLotsIn,
     PreparationOut,
@@ -294,8 +293,9 @@ def build_label_snapshot(
 
 
 def _preparation_out(
-    prep: RecipePreparation, lots: List[IngredientLotOut], voided_by_name: Optional[str] = None
+    prep: RecipePreparation, lots: PreparationLots, voided_by_name: Optional[str] = None
 ) -> PreparationOut:
+    ingredient_lots, removed_lots = lots
     return PreparationOut(
         id=prep.id,
         recipe_id=prep.recipe_id,
@@ -311,7 +311,8 @@ def _preparation_out(
         void_reason=prep.void_reason,
         created_at=prep.created_at,
         label=prep.snapshot,
-        ingredient_lots=lots,
+        ingredient_lots=ingredient_lots,
+        removed_lots=removed_lots,
         lots_editable=prep.voided_at is None and prep.legacy_id is None,
         imported=prep.legacy_id is not None,
     )

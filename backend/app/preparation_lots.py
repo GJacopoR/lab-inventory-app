@@ -7,12 +7,15 @@ from datetime import datetime
 from typing import Dict, Iterable, List, Set, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, exists, select
+from sqlalchemy import Date, String, and_, cast, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from app.config import settings
 from app.lab_time import lab_day_start
 from app.models import Lot, Movement, PreparationLot, Product, RecipePreparation, Supplier, User
-from app.schemas.recipe import IngredientLotOut, IngredientLotsIn
+from app.schemas.recipe import IngredientLotOut, IngredientLotsIn, RemovedLotOut
 
 # (lot_id, product_id)
 LotChoice = Tuple[int, int]
@@ -22,6 +25,40 @@ def lot_load_voided():
     """Condizione su Lot: ha movimenti e sono tutti annullati, la merce non è mai arrivata (D67)."""
     movement = exists().where(Movement.lot_id == Lot.id)
     return and_(movement, ~movement.where(Movement.voided_at.is_(None)))
+
+
+def lot_not_there_on(produced_at):
+    """Condizione su PreparationLot: niente prova che quel giorno di produzione il lotto ci fosse.
+
+    Ha un carico annullato e nessuno valido fino a quel giorno, nel fuso del laboratorio: di solito il
+    numero era sbagliato e la merce è stata ricaricata con quello giusto. Un carico annullato e rifatto
+    lo stesso giorno vale; uno più recente no, è altra merce arrivata con lo stesso numero.
+    """
+    load = select(Movement.id).where(
+        Movement.lot_id == PreparationLot.lot_id, Movement.type == "IN"
+    ).correlate_except(Movement)
+    lab_day = cast(func.timezone(settings.lab_timezone, Movement.created_at), Date)
+    return and_(
+        load.where(Movement.voided_at.isnot(None)).exists(),
+        ~load.where(Movement.voided_at.is_(None), lab_day <= produced_at).exists(),
+    )
+
+
+def lot_supplier_names():
+    """Fornitori di un Lot: quello del lotto, poi quelli dei suoi carichi validi.
+
+    Lo stesso numero sullo stesso prodotto è un lotto solo, anche se la merce arriva da due fornitori.
+    """
+    loaded = select(Movement.supplier_id).where(
+        Movement.lot_id == Lot.id, Movement.type == "IN", Movement.voided_at.is_(None)
+    ).correlate_except(Movement)
+    names = (
+        select(Supplier.name)
+        .where(or_(Supplier.id == Lot.supplier_id, Supplier.id.in_(loaded)))
+        .order_by(Supplier.id != Lot.supplier_id, Supplier.name)
+        .correlate_except(Supplier)
+    )
+    return func.array(names.scalar_subquery(), type_=ARRAY(String))
 
 
 def _refused(status_code: int, code: str, message: str, lot_ids: Iterable[int] = ()) -> HTTPException:
@@ -103,14 +140,19 @@ def add_lots(db: AsyncSession, preparation_id: int, lots: Iterable[Lot], user: U
     ])
 
 
-async def read_lots(
-    db: AsyncSession, preparations: Iterable[RecipePreparation]
-) -> Dict[int, List[IngredientLotOut]]:
-    """Lotti attivi per preparazione, con una sola query per tutta la pagina."""
+# Lotti indicati e lotti tolti di una preparazione
+PreparationLots = Tuple[List[IngredientLotOut], List[RemovedLotOut]]
+
+
+async def read_lots(db: AsyncSession, preparations: Iterable[RecipePreparation]) -> Dict[int, PreparationLots]:
+    """Lotti di ogni preparazione, con una sola query per tutta la pagina.
+
+    Un lotto tolto e poi rimesso è solo tra quelli indicati; uno tolto più volte conta l'ultima.
+    """
     produced = {p.id: p.produced_at for p in preparations}
-    lots: Dict[int, List[IngredientLotOut]] = {preparation_id: [] for preparation_id in produced}
     if not produced:
-        return lots
+        return {}
+    adder, remover = aliased(User), aliased(User)
     rows = await db.execute(
         select(
             PreparationLot.preparation_id,
@@ -119,24 +161,32 @@ async def read_lots(
             PreparationLot.lot_id,
             Lot.lot_number,
             PreparationLot.lot_number.label("recorded_lot_number"),
-            Supplier.name.label("supplier_name"),
+            lot_supplier_names().label("supplier_names"),
             Lot.expiry_date,
             Lot.no_expiry,
-            lot_load_voided().label("load_voided"),
-            User.username.label("added_by_name"),
+            lot_not_there_on(RecipePreparation.produced_at).label("load_voided"),
+            adder.username.label("added_by_name"),
             PreparationLot.added_at,
+            remover.username.label("removed_by_name"),
+            PreparationLot.removed_at,
         )
+        .join(RecipePreparation, RecipePreparation.id == PreparationLot.preparation_id)
         .join(Product, Product.id == PreparationLot.product_id)
         .join(Lot, Lot.id == PreparationLot.lot_id)
-        .outerjoin(Supplier, Supplier.id == Lot.supplier_id)
-        .outerjoin(User, User.id == PreparationLot.added_by)
-        .where(PreparationLot.preparation_id.in_(produced), PreparationLot.removed_at.is_(None))
+        .outerjoin(adder, adder.id == PreparationLot.added_by)
+        .outerjoin(remover, remover.id == PreparationLot.removed_by)
+        .where(PreparationLot.preparation_id.in_(produced))
         .order_by(PreparationLot.id)
     )
-    for row in rows.mappings():
-        values = dict(row)
-        preparation_id = values.pop("preparation_id")
+    active: Dict[int, List[IngredientLotOut]] = {preparation_id: [] for preparation_id in produced}
+    removed: Dict[int, Dict[int, RemovedLotOut]] = {preparation_id: {} for preparation_id in produced}
+    for row in rows:
+        # In ordine di id: la riga più recente di un lotto è l'ultima, ed è attiva se il lotto è indicato.
+        removed[row.preparation_id].pop(row.lot_id, None)
+        if row.removed_at is not None:
+            removed[row.preparation_id][row.lot_id] = RemovedLotOut.model_validate(row)
+            continue
         # Scaduto dal giorno dopo la scadenza, nel giorno di produzione del laboratorio (D43).
-        expired = row["expiry_date"] is not None and row["expiry_date"] < lab_day_start(produced[preparation_id])
-        lots[preparation_id].append(IngredientLotOut(**values, expired_when_used=expired))
-    return lots
+        expired = row.expiry_date is not None and row.expiry_date < lab_day_start(produced[row.preparation_id])
+        active[row.preparation_id].append(IngredientLotOut(**row._mapping, expired_when_used=expired))
+    return {preparation_id: (active[preparation_id], list(removed[preparation_id].values())) for preparation_id in produced}

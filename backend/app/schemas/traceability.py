@@ -10,7 +10,8 @@ class TracedLot(BaseModel):
     lot_number: str
     product_id: int
     product_name: str
-    supplier_name: Optional[str] = None
+    # Quello del lotto, poi quelli dei suoi carichi validi se diversi.
+    supplier_names: List[str]
     expiry_date: Optional[datetime] = None
     # Senza data e False = scadenza non indicata (D66).
     no_expiry: bool
@@ -54,11 +55,29 @@ class PreparationWithLot(TracedPreparation):
     recorded_lot_number: str
 
 
+class PreparationWithoutLot(PreparationWithLot):
+    """Preparazione che indicava il lotto, tolto con una correzione."""
+    removed_by_name: Optional[str] = None
+    removed_at: datetime
+
+
+class LotUnload(BaseModel):
+    """Uscita (movimento OUT) del lotto, mai annullata: merce venduta, ceduta o buttata."""
+    movement_id: int
+    created_at: datetime
+    quantity: float
+    note: Optional[str] = None
+    created_by_name: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
 class LotLoad(BaseModel):
     """Carico (movimento IN) del lotto, anche annullato."""
     movement_id: int
     created_at: datetime
     quantity: float
+    supplier_name: Optional[str] = None
     document_id: Optional[int] = None
     document_name: Optional[str] = None
     created_by_name: Optional[str] = None
@@ -82,8 +101,17 @@ class LotTrace(BaseModel):
     # Elenchi di al massimo 200 righe; i totali contano tutto.
     preparations: List[PreparationWithLot]
     preparations_total: int
-    # Preparazioni con il prodotto ma senza lotto indicato, prodotte da `possible_since` in poi, o che di
-    # quel prodotto indicano solo lotti con il carico annullato, di qualunque giorno: potrebbero averlo usato. Un elenco vuoto qui sopra non basta a dire che il lotto non è stato usato.
+    # Preparazioni da cui il lotto è stato tolto e che adesso non lo indicano.
+    removed_from: List[PreparationWithoutLot]
+    removed_from_total: int
+    # Preparazioni con il prodotto che non indicano questo lotto ma potrebbero averlo usato: senza alcun
+    # lotto del prodotto e prodotte da `possible_since` in poi; oppure, di qualunque giorno, con almeno un
+    # lotto del prodotto che quel giorno non risulta arrivato (carico annullato e nessuno valido fino ad
+    # allora), anche se gli altri c'erano. Senza questo elenco, `preparations` vuoto non dice che il lotto
+    # non è stato usato.
     possible_since: date
     possible_preparations: List[TracedPreparation]
     possible_preparations_total: int
+    # Una preparazione non scarica: la merce uscita in altro modo si trova solo qui.
+    unloads: List[LotUnload]
+    unloads_total: int

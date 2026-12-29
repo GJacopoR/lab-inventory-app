@@ -156,14 +156,27 @@ class IngredientLotOut(BaseModel):
     # Numero attuale del lotto e numero che aveva quando è stato indicato.
     lot_number: str
     recorded_lot_number: str
-    supplier_name: Optional[str] = None
+    # Quello del lotto, poi quelli dei suoi carichi validi se diversi.
+    supplier_names: List[str]
     expiry_date: Optional[datetime] = None
     no_expiry: bool
     expired_when_used: bool
-    # Carico annullato dopo: il lotto ha solo movimenti annullati (D67).
+    # Carico annullato (D67) e nessuno valido fino al giorno di produzione: non risulta che ci fosse.
     load_voided: bool
     added_by_name: Optional[str] = None
     added_at: datetime
+
+
+class RemovedLotOut(BaseModel):
+    """Lotto tolto con una correzione e non più indicato nella preparazione."""
+    product_id: int
+    lot_id: int
+    lot_number: str
+    recorded_lot_number: str
+    removed_by_name: Optional[str] = None
+    removed_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 class PreparationOut(BaseModel):
@@ -184,6 +197,7 @@ class PreparationOut(BaseModel):
     label: Dict[str, Any]
     # Lotti degli ingredienti (D69), fuori dall'etichetta. Vuoto = non indicati, non "nessuno".
     ingredient_lots: List[IngredientLotOut]
+    removed_lots: List[RemovedLotOut]
     # False se annullata o importata dal vecchio archivio (`imported`), che non ha prodotti reali.
     lots_editable: bool
     imported: bool
