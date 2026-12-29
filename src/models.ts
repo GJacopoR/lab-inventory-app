@@ -192,6 +192,8 @@ export interface MovementCreateInput {
   lot_id?: number;
   type: string;
   quantity: number;
+  /** Unità mostrata accanto alla quantità (D70): se intanto è cambiata il server rifiuta il movimento. */
+  unit?: string;
   note?: string;
 }
 

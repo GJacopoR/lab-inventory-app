@@ -163,6 +163,7 @@ export async function createMovementBackend(data: MovementCreateInput): Promise<
     lot_id: data.lot_id,
     type: data.type,
     quantity: data.quantity,
+    unit: data.unit,
     note: data.note,
   });
   const movement = mapMovement(response.data);

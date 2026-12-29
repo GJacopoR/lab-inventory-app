@@ -26,6 +26,7 @@ import {
   voidMovementBackend,
 } from '../repositories/movementRepository';
 import type { StockRow } from '../repositories/movementRepository';
+import { getProductFromBackend } from '../repositories/productRepository';
 import { describeApiError } from '../repositories/recipeBackendRepository';
 import type { MovementListItem, MovementCreateInput } from '../models';
 
@@ -309,6 +310,7 @@ export const MovementsPage: React.FC = () => {
       supplier_id: createSupplierId,
       type: createType,
       quantity: qty,
+      unit: createProductUnit || undefined,
       note: createNote || undefined,
     };
     try {
@@ -317,6 +319,12 @@ export const MovementsPage: React.FC = () => {
       if (err?.response && err.response.status < 500) {
         // detail può essere un oggetto (es. 409 insufficient_stock): mai renderizzarlo grezzo.
         setCreateError(describeApiError(err, 'Impossibile creare il movimento'));
+        if (err.response.data?.detail?.code === 'product_unit_changed') {
+          // Unità cambiata dal Catalogo a finestra aperta (D70): si mostra quella nuova e il resto rimane
+          // scritto. Se la rilettura non riesce resta la vecchia, e il server rifiuta di nuovo.
+          const product = await getProductFromBackend(createProductId).catch(() => undefined);
+          if (product) setCreateProductUnit(product.defaultUnit);
+        }
       } else {
         // Nessuna risposta (anche se intanto il telefono è uscito dalla rete) o 5xx: la richiesta è
         // partita e il server può averla registrata.

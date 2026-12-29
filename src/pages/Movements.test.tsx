@@ -32,6 +32,7 @@ vi.mock('../repositories/lotRepository', () => ({
 
 import { useCapabilities } from '../auth/AuthContext';
 import * as repo from '../repositories/movementRepository';
+import * as products from '../repositories/productRepository';
 import type { MovementListItem } from '../models';
 import { MovementsPage } from './Movements';
 
@@ -272,7 +273,7 @@ describe('Movimenti: nuovo movimento', () => {
     fireEvent.submit(form());
     await waitFor(() => expect(screen.getAllByTestId('movement-row')[0]).toHaveTextContent('-2,125 kg'));
     expect(create).toHaveBeenCalledWith({
-      product_id: 7, lot_id: 10, supplier_id: 4, type: 'OUT', quantity: 2.125, note: undefined,
+      product_id: 7, lot_id: 10, supplier_id: 4, type: 'OUT', quantity: 2.125, unit: 'kg', note: undefined,
     });
 
     await openCreate();
@@ -305,6 +306,70 @@ describe('Movimenti: nuovo movimento', () => {
     fireEvent.change(within(form()).getByDisplayValue('Entrata (IN)'), { target: { value: 'OUT' } });
     fireEvent.submit(form());
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ lot_id: 9, type: 'OUT' })));
+  });
+
+  const unitChanged = httpError(409, {
+    code: 'product_unit_changed',
+    message: "L'unità di questo prodotto è cambiata da kg a g mentre la finestra era aperta: controlla la quantità e salva di nuovo.",
+  });
+
+  it('unità cambiata da un altro telefono (D70): finestra aperta con i dati, unità nuova accanto, messaggio fino al nuovo salvataggio', async () => {
+    create.mockRejectedValueOnce(unitChanged);
+    vi.mocked(products.getProductFromBackend).mockResolvedValueOnce({ id: 7, name: 'Farina 00', defaultUnit: 'g' });
+    renderPage();
+    await fillOut();
+    await pick('Lotto del movimento', /L-BUONO/);
+    fireEvent.change(within(form()).getByPlaceholderText('Es. Ricevuta merce'), { target: { value: 'Bolla 12' } });
+    fireEvent.submit(form());
+    await waitFor(() => expect(screen.getByTestId('create-unit')).toHaveTextContent(/^g$/));
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ quantity: 2.125, unit: 'kg' }));
+    expect(products.getProductFromBackend).toHaveBeenLastCalledWith(7);
+    expect(within(form()).getByTestId('create-product-selected')).toHaveTextContent('Farina 00');
+    expect(within(form()).getByTestId('create-lot-selected')).toHaveTextContent('L-BUONO');
+    expect(within(form()).getByDisplayValue('Bolla 12')).toBeInTheDocument();
+    expect(within(form()).getByDisplayValue('Uscita (OUT)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Quantità *')).toHaveValue(2.125); // mai convertita da sola
+
+    fireEvent.change(screen.getByLabelText('Quantità *'), { target: { value: '2125' } });
+    expect(within(form()).getByRole('alert')).toHaveTextContent('è cambiata da kg a g');
+    await waitFor(() => expect(within(form()).getByRole('button', { name: 'Crea movimento' })).toBeEnabled());
+    fireEvent.submit(form());
+    await waitFor(() => expect(screen.queryByLabelText('Quantità *')).toBeNull());
+    expect(create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ product_id: 7, lot_id: 10, type: 'OUT', quantity: 2125, unit: 'g', note: 'Bolla 12' }));
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('unità cambiata ma prodotto non riletto: il messaggio resta e il server ricontrolla al salvataggio dopo', async () => {
+    create.mockRejectedValue(unitChanged);
+    vi.mocked(products.getProductFromBackend).mockRejectedValueOnce(new Error('Network Error'));
+    renderPage();
+    await fillOut();
+    fireEvent.submit(form());
+    await waitFor(() => expect(within(form()).getByRole('button', { name: 'Crea movimento' })).toBeEnabled());
+    expect(within(form()).getByRole('alert')).toHaveTextContent('è cambiata da kg a g');
+    expect(screen.getByTestId('create-unit')).toHaveTextContent('kg');
+    fireEvent.submit(form());
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ unit: 'kg' }));
+  });
+
+  it('un lotto scelto prima di cambiare prodotto non parte con il prodotto nuovo', async () => {
+    renderPage();
+    await openCreate();
+    await pick('Lotto del movimento', /L-BUONO/); // senza prodotto si vedono i lotti di tutti
+    await pick('Prodotto del movimento', /Farina 00/);
+    expect(within(form()).queryByTestId('create-lot-selected')).toBeNull();
+    await pick('Lotto del movimento', /L-BUONO/);
+    vi.mocked(products.listProductsFromBackend).mockResolvedValueOnce([{ id: 8, name: 'Sale', defaultUnit: 'g' }]);
+    fireEvent.click(within(form()).getByRole('button', { name: 'Cambia' }));
+    await pick('Prodotto del movimento', /Sale/);
+    expect(within(form()).queryByTestId('create-lot-selected')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Quantità *'), { target: { value: '3' } });
+    fireEvent.submit(form());
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toMatchObject({ product_id: 8, quantity: 3, unit: 'g' });
+    expect(create.mock.calls[0][0].lot_id).toBeUndefined();
   });
 });
 
