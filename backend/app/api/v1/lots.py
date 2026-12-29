@@ -128,11 +128,13 @@ async def update_lot(
 
     update_data = lot_in.model_dump(exclude_unset=True)
     # La quantità è quella iniziale del lotto: dopo il primo movimento la giacenza si ricava
-    # solo dal ledger e la quantità non è più modificabile (PR-9, audit D08).
+    # solo dal ledger e la quantità non è più modificabile (PR-9, audit D08). Gli annullati non contano (D67).
     new_quantity = update_data.get("quantity")
     if new_quantity is not None and new_quantity != lot.quantity:
         has_movements = (
-            await db.execute(select(Movement.id).where(Movement.lot_id == lot_id).limit(1))
+            await db.execute(
+                select(Movement.id).where(Movement.lot_id == lot_id, Movement.voided_at.is_(None)).limit(1)
+            )
         ).first() is not None
         if has_movements:
             raise HTTPException(
@@ -162,11 +164,21 @@ async def delete_lot(
     current_user: None = Depends(require_capability(CapabilityEnum.CAN_DELETE)),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """Delete a lot."""
-    result = await db.execute(select(Lot).where(Lot.id == lot_id))
+    """Delete a lot that no movement, voided or not, refers to (D67)."""
+    # Riga bloccata: un movimento registrato nello stesso istante si vede nel controllo qui sotto.
+    result = await db.execute(select(Lot).where(Lot.id == lot_id).with_for_update())
     lot = result.scalar_one_or_none()
     if not lot:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lotto non trovato")
+    if (await db.execute(select(Movement.id).where(Movement.lot_id == lot_id).limit(1))).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "lot_in_use",
+                "message": "Il lotto non si può eliminare: ha dei movimenti, che restano per la tracciabilità. "
+                "Se è stato caricato per errore, annulla il movimento di carico.",
+            },
+        )
 
     await db.delete(lot)
     await db.commit()

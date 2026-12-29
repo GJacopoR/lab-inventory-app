@@ -397,7 +397,7 @@ class TestMovementsCRUD:
         assert response.status_code == 404
 
     async def test_update_movement(self, client: AsyncClient, admin_user, db_session):
-        """PATCH /movements/{id} updates fields."""
+        """PATCH /movements/{id} updates the note, never the quantity (D67)."""
         from app.models import Movement, Product
 
         await _login_as_admin(client)
@@ -413,13 +413,17 @@ class TestMovementsCRUD:
             f"/api/v1/movements/{movement.id}",
             json={"quantity": 7.5, "note": "Aggiornato"},
         )
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "movement_immutable"
+
+        response = await client.patch(f"/api/v1/movements/{movement.id}", json={"note": "Aggiornato"})
         assert response.status_code == 200
         data = response.json()
-        assert data["quantity"] == 7.5
+        assert data["quantity"] == 1.0
         assert data["note"] == "Aggiornato"
 
     async def test_delete_movement(self, client: AsyncClient, admin_user, db_session):
-        """DELETE /movements/{id} removes the movement."""
+        """DELETE /movements/{id} never removes the movement: it says to void it (D67)."""
         from app.models import Movement, Product
 
         await _login_as_admin(client)
@@ -432,10 +436,12 @@ class TestMovementsCRUD:
         await db_session.refresh(movement)
 
         response = await client.delete(f"/api/v1/movements/{movement.id}")
-        assert response.status_code == 204
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "movement_void_required"
 
         response = await client.get(f"/api/v1/movements/{movement.id}")
-        assert response.status_code == 404
+        assert response.status_code == 200
+        assert response.json()["voided_at"] is None
 
 
 class TestMovementsPermissions:
@@ -723,7 +729,7 @@ class TestStock:
         assert data["document_id"] == doc_id
 
     async def test_update_movement_document_id(self, client: AsyncClient, admin_user, db_session):
-        """PATCH /movements/{id} updates document_id."""
+        """PATCH /movements/{id} cannot link the movement to another document (D67)."""
         from app.models import Movement, Product
 
         await _login_as_admin(client)
@@ -740,19 +746,21 @@ class TestStock:
             f"/api/v1/movements/{movement.id}",
             json={"document_id": doc_id},
         )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["document_id"] == doc_id
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "movement_immutable"
+        data = (await client.get(f"/api/v1/movements/{movement.id}")).json()
+        assert data["document_id"] is None
 
     async def test_clear_movement_document_id(self, client: AsyncClient, admin_user, db_session):
-        """PATCH /movements/{id} can clear document_id to null."""
+        """PATCH /movements/{id} cannot clear document_id (D67)."""
         from app.models import Movement, Product
 
         await _login_as_admin(client)
         p = Product(name=_unique_name("Prodotto Doc"), default_unit="kg")
         db_session.add(p)
         await db_session.flush()
-        movement = Movement(product_id=p.id, document_id=await _document_id(db_session), type="IN", quantity=1.0)
+        doc_id = await _document_id(db_session)
+        movement = Movement(product_id=p.id, document_id=doc_id, type="IN", quantity=1.0)
         db_session.add(movement)
         await db_session.commit()
         await db_session.refresh(movement)
@@ -761,9 +769,10 @@ class TestStock:
             f"/api/v1/movements/{movement.id}",
             json={"document_id": None},
         )
-        assert response.status_code == 200
-        data = response.json()
-        assert data["document_id"] is None
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "movement_immutable"
+        data = (await client.get(f"/api/v1/movements/{movement.id}")).json()
+        assert data["document_id"] == doc_id
 
     async def test_list_movements_filter_by_document_id(self, client: AsyncClient, admin_user, db_session):
         """Filter by document_id returns matching movements."""

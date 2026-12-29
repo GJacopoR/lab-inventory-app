@@ -1,6 +1,6 @@
 """Pydantic schemas for Movement API."""
-from pydantic import BaseModel, Field
-from typing import Optional
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated, Optional
 
 from app.schemas.quantity import Quantity
 from datetime import datetime
@@ -30,10 +30,23 @@ class MovementUpdate(BaseModel):
     note: Optional[str] = Field(None, max_length=500, description="Nota opzionale")
 
 
+# Motivo di un annullamento: 3-500 caratteri senza contare gli spazi ai bordi (D67).
+VoidReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+
+
+class MovementVoidIn(BaseModel):
+    reason: VoidReason
+
+
 class MovementResponse(MovementBase):
     id: int
     created_at: datetime
     updated_at: datetime
+    # Autore (None = sconosciuto) e annullamento (voided_at None = movimento valido).
+    created_by_name: Optional[str] = None
+    voided_at: Optional[datetime] = None
+    voided_by_name: Optional[str] = None
+    void_reason: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -53,6 +66,11 @@ class MovementListItem(BaseModel):
     product_unit: str
     lot_number: Optional[str] = None
     supplier_name: Optional[str] = None
+    created_by_name: Optional[str] = None
+    # Annullamento (D67): la riga resta in elenco ma non conta nella giacenza.
+    voided_at: Optional[datetime] = None
+    voided_by_name: Optional[str] = None
+    void_reason: Optional[str] = None
 
     model_config = {"from_attributes": True}
 

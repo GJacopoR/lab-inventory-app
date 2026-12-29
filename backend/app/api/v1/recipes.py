@@ -60,14 +60,14 @@ def not_found(what: str) -> HTTPException:
 
 # --- Funzioni di supporto -----------------------------------------------------------------------
 async def _stock_by_product(db: AsyncSession, product_ids: Iterable[int]) -> Dict[int, float]:
-    """Giacenza (IN - OUT del ledger) per prodotto, nella sua unità."""
+    """Giacenza (IN - OUT del ledger, senza gli annullati) per prodotto, nella sua unità."""
     ids = list(set(product_ids))
     if not ids:
         return {}
     signed = case((Movement.type == "IN", Movement.quantity), else_=-Movement.quantity)
     rows = await db.execute(
         select(Movement.product_id, func.coalesce(func.sum(signed), 0.0))
-        .where(Movement.product_id.in_(ids))
+        .where(Movement.product_id.in_(ids), Movement.voided_at.is_(None))
         .group_by(Movement.product_id)
     )
     stock = {pid: 0.0 for pid in ids}
@@ -283,7 +283,7 @@ def build_label_snapshot(
     return snapshot
 
 
-def _preparation_out(prep: RecipePreparation) -> PreparationOut:
+def _preparation_out(prep: RecipePreparation, voided_by_name: Optional[str] = None) -> PreparationOut:
     return PreparationOut(
         id=prep.id,
         recipe_id=prep.recipe_id,
@@ -295,6 +295,7 @@ def _preparation_out(prep: RecipePreparation) -> PreparationOut:
         operator_name=prep.operator_name,
         plant_code=prep.plant_code,
         voided_at=prep.voided_at,
+        voided_by_name=voided_by_name,
         void_reason=prep.void_reason,
         created_at=prep.created_at,
         label=prep.snapshot,
@@ -628,13 +629,13 @@ async def list_preparations(
     include_voided: bool = Query(True),
 ) -> List[PreparationOut]:
     """Dalla più recente (id decrescente, ordine stabile per la paginazione)."""
-    stmt = select(RecipePreparation)
+    stmt = select(RecipePreparation, User.username).outerjoin(User, User.id == RecipePreparation.voided_by)
     if recipe_id is not None:
         stmt = stmt.where(RecipePreparation.recipe_id == recipe_id)
     if not include_voided:
         stmt = stmt.where(RecipePreparation.voided_at.is_(None))
-    rows = (await db.execute(stmt.order_by(RecipePreparation.id.desc()).offset(skip).limit(limit))).scalars().all()
-    return [_preparation_out(p) for p in rows]
+    rows = (await db.execute(stmt.order_by(RecipePreparation.id.desc()).offset(skip).limit(limit))).all()
+    return [_preparation_out(p, voided_by_name) for p, voided_by_name in rows]
 
 
 @preparations_router.get("/{preparation_id}", response_model=PreparationOut)
@@ -646,7 +647,8 @@ async def get_preparation(
     prep = await db.get(RecipePreparation, preparation_id)
     if prep is None:
         raise not_found("Preparazione")
-    return _preparation_out(prep)
+    voider = await db.get(User, prep.voided_by) if prep.voided_by is not None else None
+    return _preparation_out(prep, voider.username if voider else None)
 
 
 @preparations_router.post("/{preparation_id}/void", response_model=PreparationOut)
@@ -665,8 +667,8 @@ async def void_preparation(
     if prep.voided_at is not None:
         raise conflict("preparation_voided", "La preparazione è già annullata.")
     prep.voided_at = datetime.now(timezone.utc)
-    prep.void_reason = data.reason.strip()
+    prep.void_reason = data.reason
     prep.voided_by = current_user.id
     await db.commit()
     await db.refresh(prep)
-    return _preparation_out(prep)
+    return _preparation_out(prep, current_user.username)

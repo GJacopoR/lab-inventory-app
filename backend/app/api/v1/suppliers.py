@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.models import CapabilityEnum, Supplier
+from app.models import CapabilityEnum, Lot, Movement, Supplier
 from app.schemas.supplier import (
     SupplierCreate,
     SupplierListItem,
@@ -96,11 +96,25 @@ async def delete_supplier(
     current_user: None = Depends(require_capability(CapabilityEnum.CAN_DELETE)),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """Delete a supplier."""
-    result = await db.execute(select(Supplier).where(Supplier.id == supplier_id))
+    """Delete a supplier that no lot or movement refers to (D67)."""
+    # Riga bloccata: un carico registrato nello stesso istante si vede nel controllo qui sotto.
+    result = await db.execute(select(Supplier).where(Supplier.id == supplier_id).with_for_update())
     supplier = result.scalar_one_or_none()
     if not supplier:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fornitore non trovato")
+    has_lots = (await db.execute(select(Lot.id).where(Lot.supplier_id == supplier_id).limit(1))).first()
+    has_movements = (
+        await db.execute(select(Movement.id).where(Movement.supplier_id == supplier_id).limit(1))
+    ).first()
+    if has_lots or has_movements:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "supplier_in_use",
+                "message": "Il fornitore non si può eliminare: ha lotti o movimenti, che restano per la "
+                "tracciabilità. Se il nome è sbagliato, correggilo.",
+            },
+        )
 
     await db.delete(supplier)
     await db.commit()

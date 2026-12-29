@@ -1,4 +1,4 @@
-"""Q3: scarichi oltre la giacenza bloccati con 409, PATCH/DELETE, concorrenza (PR-4).
+"""Q3: scarichi oltre la giacenza bloccati con 409, annullamenti, concorrenza (PR-4, D67).
 
 Il fixture `client` condivide UNA sessione tra le richieste; i test di concorrenza usano
 `live_client`, senza override di get_db: ogni richiesta apre la propria sessione e la
@@ -72,42 +72,34 @@ class TestOutboundStock:
         await _move(client, p.id, "IN", 10, lot_id=lot.id)
         _assert_insufficient(await _move(client, p.id, "OUT", 1), available=0, requested=1)
 
-    async def test_patch_and_delete_cannot_make_stock_negative(self, client, admin_user, db_session):
+    async def test_void_cannot_make_stock_negative(self, client, admin_user, db_session):
+        """Le modifiche che toccherebbero la giacenza sono rifiutate; l'annullamento solo se la merce è usata (D67)."""
         await _login(client)
         p = await _product(db_session)
         lot = await _lot(db_session, p)
         in_mov = (await _move(client, p.id, "IN", 10)).json()
         out_mov = (await _move(client, p.id, "OUT", 6)).json()
 
-        # Carico ridotto sotto gli scarichi
-        _assert_insufficient(
-            await client.patch(f"/api/v1/movements/{in_mov['id']}", json={"quantity": 5}), available=4, requested=5
-        )
-        # Carico trasformato in scarico
-        _assert_insufficient(
-            await client.patch(f"/api/v1/movements/{in_mov['id']}", json={"type": "OUT"}), available=4, requested=20
-        )
-        # Carico spostato su un lotto: la riga senza lotto resterebbe negativa
-        _assert_insufficient(
-            await client.patch(f"/api/v1/movements/{in_mov['id']}", json={"lot_id": lot.id}), available=4, requested=10
-        )
-        # Scarico aumentato oltre la giacenza
-        _assert_insufficient(
-            await client.patch(f"/api/v1/movements/{out_mov['id']}", json={"quantity": 11}), available=4, requested=5
-        )
-        # Cancellazione del carico
-        _assert_insufficient(await client.delete(f"/api/v1/movements/{in_mov['id']}"), available=4, requested=10)
+        for movement, change in (
+            (in_mov, {"quantity": 5}), (in_mov, {"type": "OUT"}), (in_mov, {"lot_id": lot.id}), (out_mov, {"quantity": 11}),
+        ):
+            r = await client.patch(f"/api/v1/movements/{movement['id']}", json=change)
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "movement_immutable", change
+
+        async def void(movement):
+            return await client.post(f"/api/v1/movements/{movement['id']}/void", json={"reason": "prova"})
+
+        _assert_insufficient(await void(in_mov), available=4, requested=10)
         assert await _stock(client, p.id) == pytest.approx(4)
 
-        # Modifiche che restano non negative sono ammesse
-        assert (await client.patch(f"/api/v1/movements/{in_mov['id']}", json={"quantity": 6})).status_code == 200
-        assert (await client.delete(f"/api/v1/movements/{out_mov['id']}")).status_code == 204
-        assert (await client.delete(f"/api/v1/movements/{in_mov['id']}")).status_code == 204
+        # Prima lo scarico, poi il carico: nessuna riga negativa.
+        assert (await void(out_mov)).status_code == 200
+        assert await _stock(client, p.id) == pytest.approx(10)
+        assert (await void(in_mov)).status_code == 200
         assert await _stock(client, p.id) == pytest.approx(0)
 
-    async def test_delete_lot_with_movements_keeps_stock_non_negative(self, client, admin_user, db_session):
-        """DELETE del lotto: i movimenti passano alla riga senza lotto (FK SET NULL).
-        Nessuna riga diventa negativa e la giacenza totale del prodotto non cambia."""
+    async def test_lot_with_movements_is_not_deleted(self, client, admin_user, db_session):
+        """DELETE del lotto con movimenti: 409, i movimenti restano sul lotto e la giacenza non cambia (D67)."""
         await _login(client)
         p = await _product(db_session)
         lot = await _lot(db_session, p)
@@ -115,10 +107,9 @@ class TestOutboundStock:
         await _move(client, p.id, "OUT", 4, lot_id=lot.id)
 
         r = await client.delete(f"/api/v1/lots/{lot.id}")
-        assert r.status_code in (204, 409), r.text  # mai 500
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "lot_in_use", r.text
         rows = (await client.get("/api/v1/movements/stock", params={"product_id": p.id})).json()
-        assert all(row["quantity"] >= 0 for row in rows)
-        assert sum(row["quantity"] for row in rows) == pytest.approx(6)
+        assert [(row["lot_id"], row["quantity"]) for row in rows] == [(lot.id, 6)]
 
     async def test_lot_patch_does_not_touch_ledger_stock(self, client, admin_user, db_session):
         """Lot.quantity non entra nella giacenza derivata. Con movimenti la quantità del lotto

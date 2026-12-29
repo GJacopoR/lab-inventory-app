@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 
+from app.schemas.movement import VoidReason
 from app.schemas.quantity import Quantity
 
 ShelfLifePreset = Literal["3_days", "7_days", "2_years"]
@@ -112,7 +113,7 @@ class PreparationIn(BaseModel):
 
 
 class PreparationVoidIn(BaseModel):
-    reason: str = Field(..., min_length=3, max_length=500)
+    reason: VoidReason
 
 
 class PreparationOut(BaseModel):
@@ -126,6 +127,7 @@ class PreparationOut(BaseModel):
     operator_name: str
     plant_code: str
     voided_at: Optional[datetime] = None
+    voided_by_name: Optional[str] = None
     void_reason: Optional[str] = None
     created_at: datetime
     # Dati dell'etichetta nella forma di RecipePreparation del frontend (immutabili).

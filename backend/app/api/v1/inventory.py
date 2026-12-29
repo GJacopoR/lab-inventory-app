@@ -1,7 +1,7 @@
 """Inventario in sola lettura dal ledger dei movimenti (PR-6, audit D06).
 
-La giacenza è quella di GET /movements/stock: IN − OUT per (prodotto, lotto), arrotondata a
-6 decimali. `Lot.quantity` non entra nel calcolo (resta scollegato, audit D08 → PR-9).
+La giacenza è quella di GET /movements/stock: IN − OUT per (prodotto, lotto) senza i movimenti
+annullati (D67), arrotondata a 6 decimali. `Lot.quantity` non entra nel calcolo (resta scollegato, audit D08 → PR-9).
 Aggregazione, ricerca, filtro scadenza e paginazione avvengono lato server, così la
 pagina Inventario non deve scaricare l'intero catalogo né l'intero ledger.
 """
@@ -31,7 +31,7 @@ def _stock_buckets(product_id: Optional[int] = None):
         Movement.product_id.label("product_id"),
         Movement.lot_id.label("lot_id"),
         func.sum(signed).label("qty"),
-    )
+    ).where(Movement.voided_at.is_(None))
     if product_id is not None:
         stmt = stmt.where(Movement.product_id == product_id)
     return stmt.group_by(Movement.product_id, Movement.lot_id).subquery()
