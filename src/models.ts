@@ -89,7 +89,7 @@ export interface ProductDto {
   mayContain?: AllergenTag[];
   /** Assente = allergeni da verificare (D49). */
   allergensVerifiedAt?: string;
-  /** Ha lotti o movimenti: il server rifiuta un'altra unità. */
+  /** Ha lotti o movimenti: il server rifiuta un'altra unità. Assente (server precedente) = da trattare come bloccata. */
   unitLocked?: boolean;
 }
 

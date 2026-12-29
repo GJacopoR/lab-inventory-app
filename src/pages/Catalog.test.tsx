@@ -278,6 +278,35 @@ describe('Catalogo: un prodotto', () => {
     expect(form.getByLabelText('Nome')).toBeEnabled();
   });
 
+  it('server tornato alla versione precedente, che non dice se l\'unità è bloccata: non si cambia', async () => {
+    delete products[2].unit_locked;
+    const form = await openProduct(/Acqua/);
+    expect(form.getByLabelText('Unità di misura')).toBeDisabled();
+    expect(form.getByTestId('unit-locked')).toHaveTextContent('Non si può cambiare');
+    type(form.getByLabelText('Nome'), 'Acqua naturale');
+    click('Salva prodotto', form);
+    await form.findByRole('status');
+    expect(lastPatch()).toEqual(['/products/3', { name: 'Acqua naturale' }]);
+    expect(form.getByLabelText('Unità di misura')).toBeDisabled();
+  });
+
+  it('unità sbagliata: seguendo l\'avviso si arriva al prodotto giusto', async () => {
+    const form = await openProduct();
+    expect(form.getByTestId('unit-locked')).toHaveTextContent(
+      /cambia prima il nome di questo prodotto.*poi creane uno nuovo.*usalo nelle ricette al posto di questo/,
+    );
+    type(form.getByLabelText('Nome'), 'Farina 00 vecchio');
+    click('Salva prodotto', form);
+    await form.findByRole('status');
+    escape();
+    click('Nuovo prodotto');
+    const quick = within(await screen.findByTestId('quick-product-form'));
+    type(quick.getByLabelText('Nome del prodotto'), 'Farina 00');
+    type(quick.getByLabelText('Unità di misura'), 'g');
+    click('Crea prodotto', quick);
+    await waitFor(() => expect(http.post).toHaveBeenCalledWith('/products', expect.objectContaining({ name: 'Farina 00', default_unit: 'g' })));
+  });
+
   it('unità libera: si cambia; se intanto arriva un lotto il server rifiuta e il resto resta scritto', async () => {
     const form = await openProduct(/Acqua/);
     expect(form.queryByTestId('unit-locked')).toBeNull();

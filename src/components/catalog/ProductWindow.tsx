@@ -172,6 +172,9 @@ export function ProductWindow({
   };
 
   const traces = allergenNames(product.mayContain ?? []);
+  // Solo un «no» esplicito la sblocca: dopo un ritorno alla versione precedente il server non manda il dato
+  // e non rifiuta il cambio, e 5 kg diventerebbero 5 g.
+  const unitLocked = product.unitLocked !== false;
   return (
     <>
       <FormWindow title={canEdit ? 'Modifica prodotto' : 'Prodotto'} dirty={canEdit && dirty} busy={busy} onClose={onClose}>
@@ -215,17 +218,18 @@ export function ProductWindow({
                   id={`${id}-unit`}
                   value={unit}
                   onChange={(e) => edit(() => setUnit(e.target.value))}
-                  disabled={!canEdit || busy || product.unitLocked}
-                  aria-describedby={product.unitLocked ? `${id}-unit-locked` : undefined}
+                  disabled={!canEdit || busy || unitLocked}
+                  aria-describedby={canEdit && unitLocked ? `${id}-unit-locked` : undefined}
                   className={FIELD_CLASS}
                 >
                   {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
                   {!UNITS.includes(product.defaultUnit) && <option value={product.defaultUnit}>{product.defaultUnit}</option>}
                 </select>
-                {canEdit && product.unitLocked && (
+                {canEdit && unitLocked && (
                   <p id={`${id}-unit-locked`} data-testid="unit-locked" className={HINT_CLASS}>
                     Non si può cambiare: le quantità di lotti e movimenti di questo prodotto sono scritte in {product.defaultUnit}. Se
-                    l&apos;unità è sbagliata, crea un prodotto nuovo.
+                    l&apos;unità è sbagliata, cambia prima il nome di questo prodotto (per esempio aggiungi «vecchio» alla fine), poi
+                    creane uno nuovo con il nome e l&apos;unità giusti e usalo nelle ricette al posto di questo.
                   </p>
                 )}
               </div>
