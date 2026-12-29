@@ -271,7 +271,7 @@ export function ProductWindow({
               )}
             </form>
 
-            <ProductLots productId={product.id} unit={product.defaultUnit} canEdit={canEdit} />
+            <ProductLots productId={product.id} unit={product.defaultUnit} canEdit={canEdit} unsaved={canEdit && dirty} />
 
             <div className="flex justify-end">
               <Button type="button" variant="secondary" className="min-h-[44px]" onClick={requestClose} disabled={busy}>Chiudi</Button>

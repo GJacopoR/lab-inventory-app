@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '../ui/Button';
 import { SupplierSearchSelect } from '../ui/ProductSearchSelect';
+import { TraceLink } from '../TraceLink';
 import { readableError, usePagedList } from '../../hooks/usePagedList';
 import { listLotsFromBackend, updateLotBackend } from '../../repositories/lotRepository';
 import { getStockFromBackend } from '../../repositories/movementRepository';
@@ -17,8 +18,11 @@ const asDay = (date: Date) =>
 const expiryText = (lot: LotListItem) =>
   lot.expiry_date ? new Date(lot.expiry_date).toLocaleDateString('it-IT') : lot.no_expiry ? 'Senza scadenza' : 'Non indicata';
 
-/** Tutti i lotti di un prodotto, dal più recente, anche quelli finiti; con canEdit si correggono. */
-export function ProductLots({ productId, unit, canEdit }: { productId: number; unit: string; canEdit: boolean }) {
+/**
+ * Tutti i lotti di un prodotto, dal più recente, anche quelli finiti; con canEdit si correggono.
+ * `unsaved`: la finestra ha dati non salvati, si chiede prima di seguire un collegamento.
+ */
+export function ProductLots({ productId, unit, canEdit, unsaved }: { productId: number; unit: string; canEdit: boolean; unsaved?: boolean }) {
   const fetchPage = useCallback(
     (skip: number, limit: number) => listLotsFromBackend({ product_id: productId, order: 'newest', skip, limit }),
     [productId],
@@ -92,6 +96,13 @@ export function ProductLots({ productId, unit, canEdit }: { productId: number; u
                   <dt>Fornitore</dt>
                   <dd className="break-words">{lot.supplier_name ?? 'Non indicato'}</dd>
                 </dl>
+                <TraceLink
+                  lot={lot.id}
+                  number={lot.lot_number}
+                  onClick={(e) => {
+                    if (unsaved && !window.confirm('Hai scritto dati del prodotto non ancora salvati. Se continui vanno persi.')) e.preventDefault();
+                  }}
+                />
               </li>
             ))}
           </ul>

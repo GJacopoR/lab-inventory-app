@@ -13,6 +13,7 @@ import Catalog from './pages/Catalog';
 import Recipes from './pages/Recipes';
 import Documents from './pages/Documents';
 import Labels from './pages/Labels';
+import Traceability from './pages/Traceability';
 import RecipeDetail from './pages/RecipeDetail';
 import Settings from './pages/Settings';
 import MigrationPage from './pages/MigrationPage';
@@ -46,6 +47,7 @@ const App: React.FC = () => (
           <Route path="/recipes/:id" element={<RecipeDetail />} />
           <Route path="/documents" element={<Documents />} />
           <Route path="/labels" element={<Labels />} />
+          <Route path="/traceability" element={<Traceability />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/migration" element={<MigrationPage />} />
         </Route>

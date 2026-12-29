@@ -112,6 +112,7 @@ export const AuthenticatedShell: React.FC = () => {
     { to: '/recipes', label: 'Ricette', icon: '🍰' },
     { to: '/documents', label: 'Documenti', icon: '📄' },
     { to: '/labels', label: 'Etichette', icon: '🏷️' },
+    { to: '/traceability', label: 'Tracciabilità', icon: '🔎' },
     { to: '/settings', label: 'Impostazioni', icon: '⚙️', requiresSettings: true },
     { to: '/migration', label: 'Migrazione dati', icon: '🔄', requiresSettings: true },
   ];
@@ -154,7 +155,7 @@ export const AuthenticatedShell: React.FC = () => {
 
       <div ref={navRef}>
         {mobileNavOpen && (
-          <nav className="md:hidden bg-white dark:bg-brand-800 border-b border-gray-200 dark:border-brand-700 fixed w-full top-16 shadow-lg animate-slide-down z-20">
+          <nav className="md:hidden bg-white dark:bg-brand-800 border-b border-gray-200 dark:border-brand-700 fixed w-full top-16 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain shadow-lg animate-slide-down z-20">
             <div className="flex flex-col p-2 space-y-1">
               {navItems.map((item) => (
                 <a
