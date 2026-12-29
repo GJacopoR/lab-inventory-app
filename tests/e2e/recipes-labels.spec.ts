@@ -138,7 +138,8 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(prepared).toHaveValue('1,5');
     await prepared.fill('');
     await page.getByRole('button', { name: 'Prepara etichetta' }).click();
-    await expect(page.getByTestId('prep-quantity-error')).toBeVisible();
+    await expect(page.getByTestId('prep-quantity-error')).toBeInViewport();
+    await expect(prepared).toBeFocused();
     await expect(prepared).toHaveValue('');
     await prepared.fill('0,75');
     await page.getByRole('button', { name: 'Annulla' }).click();
@@ -407,9 +408,19 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await search.press('Escape');
     await row.click();
     await expect(row.getByRole('checkbox')).toBeChecked();
+    // Un tocco sul bordo, fuori dalla finestra: chiede prima di perdere i lotti scelti.
+    await page.mouse.click(4, 330);
+    await expect(page.getByTestId('lots-unsaved')).toBeVisible();
+    await page.getByRole('button', { name: 'Torna ai lotti' }).click();
 
-    await page.getByRole('button', { name: 'Prepara etichetta' }).click();
+    // Doppio tocco sul pulsante e poi su «Torna ai lotti»: il secondo tocco non risponde e non toglie il lotto.
+    await page.getByRole('button', { name: 'Prepara etichetta' }).dblclick();
     const question = page.getByTestId('lots-confirm');
+    await expect(question).toBeVisible();
+    await question.getByRole('button', { name: 'Torna ai lotti' }).dblclick();
+    await expect(question).toHaveCount(0);
+    await expect(row.getByRole('checkbox')).toBeChecked();
+    await page.getByRole('button', { name: 'Prepara etichetta' }).click();
     await expect(question).toContainText(`Senza lotto: ${saltName}`);
     await expect(question).not.toContainText('Scaduti');
     await expectNoOverflow('domanda sui lotti');
