@@ -10,6 +10,10 @@ const fmtQty = (n: number) => n.toLocaleString(undefined, { maximumFractionDigit
 // Date nella lingua dell'app (it-IT), non nel formato del dispositivo (D38).
 const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString('it-IT') : '-');
 
+/** Senza data: per scelta di chi ha caricato la merce, oppure mai indicata (lotti di prima, D66). */
+const lotExpiry = (lot: { expiry_date?: string | null; no_expiry?: boolean }) =>
+  lot.expiry_date ? fmtDate(lot.expiry_date) : lot.no_expiry ? 'Senza scadenza' : 'Non indicata';
+
 /**
  * Inventario in sola lettura dal backend (PR-6, audit D06).
  * - Giacenza derivata dai movimenti in PostgreSQL (IN − OUT), aggregata per prodotto.
@@ -76,7 +80,7 @@ export const InventoryTable: React.FC = () => {
                     <dt>Quantità</dt>
                     <dd>{fmtQty(lot.quantity)} {detail.unit}</dd>
                     <dt>Scadenza</dt>
-                    <dd>{fmtDate(lot.expiry_date)}</dd>
+                    <dd>{lotExpiry(lot)}</dd>
                     <dt>Fornitore</dt>
                     <dd className="break-words">{lot.supplier_name ?? '-'}</dd>
                   </dl>
@@ -100,7 +104,7 @@ export const InventoryTable: React.FC = () => {
                     <td className="p-2 text-right text-gray-600 dark:text-gray-300">
                       {fmtQty(lot.quantity)} {detail.unit}
                     </td>
-                    <td className="p-2 text-gray-600 dark:text-gray-300">{fmtDate(lot.expiry_date)}</td>
+                    <td className="p-2 text-gray-600 dark:text-gray-300">{lotExpiry(lot)}</td>
                     <td className="p-2 text-gray-600 dark:text-gray-300">{lot.supplier_name ?? '-'}</td>
                   </tr>
                 ))}

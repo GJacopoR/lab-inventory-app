@@ -86,6 +86,7 @@ async def create_lot(
         supplier_id=lot_in.supplier_id,
         quantity=lot_in.quantity,
         expiry_date=lot_in.expiry_date,
+        no_expiry=lot_in.no_expiry,
         lot_number=lot_in.lot_number,
     )
     db.add(lot)
@@ -142,6 +143,11 @@ async def update_lot(
                     "La giacenza si corregge con un movimento di rettifica.",
                 },
             )
+    # Data e "senza scadenza" si escludono: indicare l'una toglie l'altra (D66).
+    if update_data.get("no_expiry"):
+        update_data["expiry_date"] = None
+    elif update_data.get("expiry_date") is not None or update_data.get("no_expiry", True) is None:
+        update_data["no_expiry"] = False
     for field, value in update_data.items():
         setattr(lot, field, value)
 

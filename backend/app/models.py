@@ -5,6 +5,7 @@ from typing import Optional
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -272,6 +273,8 @@ class Lot(Base):
     )
     quantity: Mapped[float] = mapped_column(QuantityType(), nullable=False, default=0.0)
     expiry_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    # Scelta esplicita "senza scadenza" (migrazione 015, D66). Senza data e false = non indicata.
+    no_expiry: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     lot_number: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
@@ -283,6 +286,7 @@ class Lot(Base):
     __table_args__ = (
         UniqueConstraint("product_id", "lot_number", name="uq_lots_product_id_lot_number"),
         CheckConstraint("quantity >= 0 AND quantity <> 'NaN'", name="ck_lots_quantity_non_negative"),
+        CheckConstraint("NOT no_expiry OR expiry_date IS NULL", name="ck_lots_no_expiry_without_date"),
     )
 
 

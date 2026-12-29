@@ -254,6 +254,7 @@ if (loggedIn) {
             lotNumber: l.lotCode,
             quantity: l.quantity,
             unit: l.unit,
+            noExpiry: true,
           })),
         },
       });

@@ -27,6 +27,8 @@ export interface InventoryLotDto {
   lot_number: string;
   quantity: number;
   expiry_date?: string | null;
+  /** Senza scadenza per scelta; senza data e false = non indicata (D66). */
+  no_expiry?: boolean;
   supplier_id?: number | null;
   supplier_name?: string | null;
 }

@@ -94,7 +94,9 @@ export interface CreateLotItem {
   lotNumber?: string;
   quantity: number;
   unit: string;
+  /** Data di scadenza AAAA-MM-GG; senza, serve `noExpiry` (il server rifiuta la riga, D66). */
   expiryDate?: string;
+  noExpiry?: boolean;
 }
 
 export interface CreateLotsRequest {

@@ -25,7 +25,7 @@ import { listProductsFromBackend } from '../../repositories/productRepository';
 import { DocumentReviewPanel } from './DocumentReviewPanel';
 
 const ocrItem = (id: string, productName: string, extra = {}) => ({
-  id, productName, quantity: 2, unit: 'kg', lotCode: `LOTTO-${id}`, expiryDate: null, notes: null,
+  id, productName, quantity: 2, unit: 'kg', lotCode: `LOTTO-${id}`, expiryDate: '2099-01-31', notes: null,
   confidence: 'high', needsReview: false, ...extra,
 });
 const burro = { id: 1, name: 'Burro', defaultUnit: 'kg' };
@@ -51,6 +51,8 @@ async function openReview(items: unknown[]) {
   render(<DocumentReviewPanel documentId={9} />);
   fireEvent.click(screen.getByRole('button', { name: 'Analizza con OCR' }));
   await screen.findByText('Abbinamento prodotti');
+  // Il fornitore ha i suoi test (DocumentReviewPanel.supplier.test.tsx): qui si carica senza (D66).
+  fireEvent.click(screen.getByLabelText('Il documento non indica il fornitore: carica senza'));
 }
 const line = (n: number) => within(screen.getByRole('group', { name: `Riga ${n}` }));
 const options = (select: HTMLElement) => within(select).getAllByRole('option').map((o) => o.textContent);
@@ -58,7 +60,7 @@ const options = (select: HTMLElement) => within(select).getAllByRole('option').m
 describe('DocumentReviewPanel: scheda di abbinamento (D51)', () => {
   it('ogni riga ha titolo, descrizione letta e i campi nell\'ordine in cui servono', async () => {
     await openReview([ocrItem('a', 'Burro di malga 82%'), ocrItem('b', 'Panna')]);
-    expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Riga 1', 'Riga 2']);
+    expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Fornitore della merce', 'Riga 1', 'Riga 2']);
     expect(line(1).getByText('Burro di malga 82%')).toBeInTheDocument();
 
     const fields = [

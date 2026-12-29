@@ -118,7 +118,7 @@ async def get_inventory_detail(
 
     b = _stock_buckets(product_id)
     stmt = (
-        select(b.c.lot_id, b.c.qty, Lot.lot_number, Lot.expiry_date, Lot.supplier_id, Supplier.name.label("supplier_name"))
+        select(b.c.lot_id, b.c.qty, Lot.lot_number, Lot.expiry_date, Lot.no_expiry, Lot.supplier_id, Supplier.name.label("supplier_name"))
         .select_from(b)
         .outerjoin(Lot, Lot.id == b.c.lot_id)
         .outerjoin(Supplier, Supplier.id == Lot.supplier_id)
@@ -138,6 +138,7 @@ async def get_inventory_detail(
                 lot_number=r.lot_number,
                 quantity=qty,
                 expiry_date=r.expiry_date,
+                no_expiry=bool(r.no_expiry),
                 supplier_id=r.supplier_id,
                 supplier_name=r.supplier_name,
             ))
