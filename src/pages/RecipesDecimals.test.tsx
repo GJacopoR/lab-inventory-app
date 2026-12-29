@@ -17,6 +17,10 @@ vi.mock('../repositories/recipeBackendRepository', async (importOriginal) => ({
   listPreparationsBackend: vi.fn(),
   createPreparationBackend: vi.fn(),
 }));
+vi.mock('../repositories/traceabilityRepository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../repositories/traceabilityRepository')>()),
+  usableLotsBackend: vi.fn(async () => new Map()),
+}));
 vi.mock('../repositories/productRepository', () => ({
   listProductsFromBackend: vi.fn(async () => [{ id: 11, name: 'Farina 00', defaultUnit: 'kg' }]),
 }));
@@ -95,7 +99,12 @@ describe('Preparazione', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara e stampa etichetta' }));
     return screen.getByLabelText('Quantità preparata');
   };
-  const submit = () => fireEvent.submit(screen.getByRole('button', { name: 'Prepara etichetta' }).closest('form')!);
+  /** Invia il modulo; se la domanda sui lotti mancanti compare (D69), prepara lo stesso. */
+  const submit = () => {
+    fireEvent.submit(screen.getByRole('button', { name: 'Prepara etichetta' }).closest('form')!);
+    const anyway = screen.queryByRole('button', { name: 'Prepara lo stesso' });
+    if (anyway) fireEvent.click(anyway);
+  };
 
   it('parte dalla resa; svuotata resta vuota e viene rifiutata, poi 0,5 si prepara', async () => {
     const quantity = await openPreparation();

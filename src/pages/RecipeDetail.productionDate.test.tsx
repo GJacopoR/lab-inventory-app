@@ -21,6 +21,11 @@ vi.mock('../repositories/recipeBackendRepository', async (importOriginal) => {
   };
 });
 
+vi.mock('../repositories/traceabilityRepository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../repositories/traceabilityRepository')>()),
+  usableLotsBackend: vi.fn(async () => new Map()),
+}));
+
 // Finestra degli allergeni ridotta alla conferma: qui conta il modulo che si riapre dopo.
 vi.mock('../components/ProductLabelModal', () => ({
   ProductLabelModal: ({ onSaved }: { onSaved: () => void }) => <button onClick={onSaved}>Conferma allergeni</button>,
@@ -69,7 +74,12 @@ const renderPage = () =>
 const setDate = (value: string) => fireEvent.change(screen.getByLabelText(DATE_FIELD), { target: { value } });
 const setShelfLife = (value: string) => fireEvent.change(screen.getByDisplayValue('7 giorni'), { target: { value } });
 const form = () => screen.getByRole('button', { name: 'Prepara etichetta' }).closest('form')!;
-const submit = () => fireEvent.submit(form());
+/** Invia il modulo; se la domanda sui lotti mancanti compare (D69), prepara lo stesso. */
+const submit = () => {
+  fireEvent.submit(form());
+  const anyway = screen.queryByRole('button', { name: 'Prepara lo stesso' });
+  if (anyway) fireEvent.click(anyway);
+};
 const expiry = () => screen.getByTestId('prep-expiry');
 
 describe('Data di produzione nel modulo di preparazione (D43)', () => {

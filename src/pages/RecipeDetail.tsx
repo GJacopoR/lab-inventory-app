@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRecipes, usePreparations } from '../hooks/useRecipes';
 import { useLabelPreview } from '../hooks/useLabelPreview';
@@ -12,9 +13,13 @@ import { voidedText } from '../util/voidedText';
 import { useCapabilities } from '../auth/AuthContext';
 import { RecipeActions } from '../components/RecipeActions';
 import { ProductLabelModal } from '../components/ProductLabelModal';
+import { IngredientLots } from '../components/IngredientLots';
+import { TraceLink } from '../components/TraceLink';
 import { describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
+import { LotOption, refusedLotsOf } from '../repositories/traceabilityRepository';
 import { allergenNames } from '../domain/allergens';
 import { formatDay, labelExpiry, localToday, oldestProductionDay, productionDateError } from '../util/labelDates';
+import { expiredOn } from '../util/lotExpiry';
 
 /** Detailed view of a single recipe with availability and production */
 const RecipeDetail: React.FC = () => {
@@ -38,19 +43,23 @@ const RecipeDetail: React.FC = () => {
   const [producedAt, setProducedAt] = useState(localToday);
   /** Data diversa da oggi in un modulo chiuso dal rifiuto per gli allergeni: riaprendolo resta. */
   const keepDate = useRef(false);
+  /** Lotti scelti (D69): si svuotano chiudendo il modulo, non quando lo chiude il rifiuto per gli allergeni. */
+  const [chosenLots, setChosenLots] = useState<LotOption[]>([]);
+  const [refusedLots, setRefusedLots] = useState<number[]>([]);
+  const [lotsVersion, setLotsVersion] = useState(0);
+  /** Domanda prima di preparare con lotti mancanti o scaduti: un avviso, mai un blocco. */
+  const [askingLots, setAskingLots] = useState(false);
+  const lotsRef = useRef<HTMLDivElement>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
   const labelPreview = useLabelPreview(replacePreparation);
-
-  // Ricetta riletta con un'altra resa o unità (modificata qui o da altri): si propone la resa nuova (D53).
-  useEffect(() => {
-    if (detail) setPrepQuantity(detail.expectedYield);
-  }, [detail?.id, detail?.expectedYield, detail?.yieldUnit]);
 
   const { canCreate, canEdit } = useCapabilities();
 
-  // Quantità proposta = resa, una volta per ricetta: un campo svuotato non si riempie da solo (D50).
+  // Quantità proposta = resa, una volta per ricetta: un campo svuotato non si riempie da solo (D50). Si
+  // ripropone se la ricetta è riletta con un'altra resa o unità, cambiata qui o da altri (D53).
   useEffect(() => {
     if (detail) setPrepQuantity(detail.expectedYield);
-  }, [detail?.id, detail?.expectedYield]);
+  }, [detail?.id, detail?.expectedYield, detail?.yieldUnit]);
   // Solo riaprendo la finestra: se il campo era rimasto vuoto si ripropone la resa e l'avviso riparte.
   useEffect(() => {
     if (!showPrepModal) return;
@@ -63,6 +72,7 @@ const RecipeDetail: React.FC = () => {
       loadDetail(Number(id));
       loadPreparations(Number(id));
     }
+    setChosenLots([]);
   }, [id, loadDetail, loadPreparations]);
 
   // A ogni apertura del modulo la data riparte da oggi: la pagina può restare aperta per giorni (D43).
@@ -71,6 +81,8 @@ const RecipeDetail: React.FC = () => {
     if (!keepDate.current) setProducedAt(localToday());
     keepDate.current = false;
     setError(null);
+    setRefusedLots([]);
+    setAskingLots(false);
   }, [showPrepModal]);
 
   // L'errore dell'ultimo invio non vale più dopo una modifica di data o durata.
@@ -83,8 +95,22 @@ const RecipeDetail: React.FC = () => {
   const expiresOn = dateError ? null : labelExpiry(producedAt, shelfLife);
   const alreadyExpired = expiresOn !== null && expiresOn < today;
 
-  // Navigate directly to label preview after creation
-  const handleCreatePreparation = async (e: React.FormEvent) => {
+  // La ricetta può essere stata riletta con altri ingredienti: contano solo i lotti di quelli di adesso.
+  const usedLots = chosenLots.filter((l) => detail?.ingredients.some((i) => i.productId === l.productId));
+  const withoutLot = detail?.ingredients.filter((i) => !usedLots.some((l) => l.productId === i.productId)) ?? [];
+  const expiredLots = usedLots.filter((l) => expiredOn(l, producedAt));
+
+  const closePrepModal = () => {
+    setShowPrepModal(false);
+    setChosenLots([]);
+  };
+
+  const backToLots = () => {
+    flushSync(() => setAskingLots(false));
+    lotsRef.current?.scrollIntoView?.({ block: 'start' });
+  };
+
+  const handleSubmitPreparation = (e: React.FormEvent) => {
     e.preventDefault();
     if (dateError || alreadyExpired) {
       setError(dateError ?? "L'etichetta sarebbe già scaduta: controlla la data di produzione e la durata.");
@@ -93,6 +119,12 @@ const RecipeDetail: React.FC = () => {
     setError(null);
     setQuantityRefused(!(prepQuantity > 0));
     if (!(prepQuantity > 0)) return;
+    if (withoutLot.length > 0 || expiredLots.length > 0) setAskingLots(true);
+    else handleCreatePreparation();
+  };
+
+  // Navigate directly to label preview after creation
+  const handleCreatePreparation = async () => {
     if (!detail) return;
     setSubmitting(true);
     try {
@@ -104,6 +136,7 @@ const RecipeDetail: React.FC = () => {
         dateType: dateType,
         storageCondition: storageCond,
         producedAt,
+        ingredientLots: usedLots,
       });
       // Navigate to Labels page with preparation ID for preview
       navigate(`/labels?prep=${prep.id}`);
@@ -116,7 +149,17 @@ const RecipeDetail: React.FC = () => {
         setShowPrepModal(false);
         loadDetail(detail.id);
       } else {
-        setError(describeApiError(err, 'Errore nella creazione della preparazione'));
+        const lots = refusedLotsOf(err);
+        // Il modulo torna com'era: il messaggio è in fondo, accanto ai pulsanti e ai lotti.
+        flushSync(() => {
+          setAskingLots(false);
+          setError(describeApiError(err, 'Errore nella creazione della preparazione'));
+          setRefusedLots(lots ?? []);
+          if (lots) setLotsVersion((n) => n + 1);
+        });
+        errorRef.current?.scrollIntoView?.({ block: 'center' });
+        // Forse un altro dispositivo ha cambiato gli ingredienti.
+        if (err?.response?.data?.detail?.code === 'lot_not_of_ingredient') loadDetail(detail.id);
       }
     } finally {
       setSubmitting(false);
@@ -338,6 +381,7 @@ const RecipeDetail: React.FC = () => {
                       {voidedText(view.voidedByName, view.voidedAt, view.voidReason)}
                     </p>
                   )}
+                  <TraceLink preparation={view.id} number={prep.lotCode} />
                 </div>
                 );
               })}
@@ -346,8 +390,32 @@ const RecipeDetail: React.FC = () => {
         )}
 
         {/* Create Preparation Modal */}
-        <Modal isOpen={showPrepModal} onClose={() => setShowPrepModal(false)} title="Prepara etichetta" size="md">
-          <form onSubmit={handleCreatePreparation} className="space-y-4">
+        <Modal isOpen={showPrepModal} onClose={askingLots ? backToLots : closePrepModal} title="Prepara etichetta" size="md">
+          {askingLots && (
+            <div role="alertdialog" aria-label="Lotti da controllare" data-testid="lots-confirm" className="space-y-4">
+              <div className="space-y-2 text-gray-900 dark:text-white [overflow-wrap:anywhere]">
+                {withoutLot.length > 0 && <p>Senza lotto: {withoutLot.map((i) => i.productName).join(', ')}</p>}
+                {expiredLots.length > 0 && (
+                  <p className="text-amber-700 dark:text-amber-300">
+                    Scaduti: {expiredLots.map((l) => `${l.number} (${ingredients.find((i) => i.productId === l.productId)?.productName})`).join(', ')}
+                  </p>
+                )}
+              </div>
+              <p className="text-sm text-gray-600 dark:text-gray-400">
+                Puoi preparare lo stesso: i lotti si possono indicare o correggere anche dopo, da «Lotti usati».
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row-reverse">
+                <Button type="button" variant="primary" className="min-h-[44px]" autoFocus onClick={backToLots} disabled={submitting}>
+                  Torna ai lotti
+                </Button>
+                <Button type="button" variant="secondary" className="min-h-[44px]" onClick={handleCreatePreparation} disabled={submitting}>
+                  {submitting ? 'Creazione…' : 'Prepara lo stesso'}
+                </Button>
+              </div>
+            </div>
+          )}
+          {/* Durante la domanda il modulo resta montato, solo nascosto: quanto scritto non si perde. */}
+          <form onSubmit={handleSubmitPreparation} hidden={askingLots} className="space-y-4">
             <p className="text-sm text-gray-600 dark:text-gray-400 mb-3">
               Stai preparando: <strong className="text-gray-900 dark:text-white">{recipe.name}</strong>
             </p>
@@ -425,10 +493,28 @@ const RecipeDetail: React.FC = () => {
               </div>
             </div>
 
-            {error && <p className="text-red-600 dark:text-red-400 text-sm">{error}</p>}
+            <div ref={lotsRef}>
+              <IngredientLots
+                key={recipe.id}
+                mode="prepare"
+                recipeId={recipe.id}
+                ingredients={ingredients.map((i) => ({ productId: i.productId, name: i.productName }))}
+                day={producedAt}
+                chosen={chosenLots}
+                onChange={(lots) => {
+                  setChosenLots(lots);
+                  setError(null);
+                }}
+                refused={refusedLots}
+                version={lotsVersion}
+                disabled={submitting}
+              />
+            </div>
+
+            {error && <p ref={errorRef} role="alert" className="text-red-600 dark:text-red-400 text-sm [overflow-wrap:anywhere]">{error}</p>}
 
             <div className="flex justify-end gap-2 pt-4">
-              <Button type="button" variant="secondary" onClick={() => setShowPrepModal(false)}>
+              <Button type="button" variant="secondary" onClick={closePrepModal}>
                 Annulla
               </Button>
               <Button type="submit" variant="primary" disabled={submitting}>

@@ -25,6 +25,10 @@ vi.mock('../repositories/recipeBackendRepository', async (importOriginal) => {
     confirmProductAllergensBackend: vi.fn(),
   };
 });
+vi.mock('../repositories/traceabilityRepository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../repositories/traceabilityRepository')>()),
+  usableLotsBackend: vi.fn(async () => new Map()),
+}));
 vi.mock('../repositories/productRepository', () => ({
   listProductsFromBackend: vi.fn(async () => [{ id: 11, name: 'Farina 00', defaultUnit: 'kg' }]),
 }));
@@ -225,6 +229,7 @@ describe('Dettaglio ricetta', () => {
     renderDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara e stampa etichetta' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara etichetta' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepara lo stesso' }));
     const panel = await screen.findByTestId('allergens-to-verify');
     expect(panel).toHaveTextContent('Preparazione non creata.');
     expect(screen.getByRole('button', { name: 'Verifica Farina 00' })).toBeEnabled();
@@ -240,6 +245,7 @@ describe('Dettaglio ricetta', () => {
     renderDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara e stampa etichetta' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Prepara etichetta' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepara lo stesso' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Verifica Farina 00' }));
     expect(await screen.findByTestId('allergens-state')).toHaveTextContent('Allergeni confermati il');
     fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);

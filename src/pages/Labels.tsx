@@ -15,6 +15,7 @@ import { LabelPreviewModal } from '../components/ui/LabelPreviewModal';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { Button } from '../components/ui/Button';
 import { VoidDialog } from '../components/VoidDialog';
+import { TraceLink } from '../components/TraceLink';
 import { printIfCurrent } from '../util/appUpdate';
 
 /**
@@ -183,6 +184,7 @@ const Labels: React.FC = () => {
                     </div>
                   )}
                 </div>
+                <div><TraceLink preparation={view.id} number={prep.lotCode} /></div>
                 {canDelete && !view.voidedAt && (
                   <Button
                     variant="ghost"

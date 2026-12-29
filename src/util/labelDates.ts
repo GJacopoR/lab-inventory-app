@@ -9,7 +9,7 @@ import type { ShelfLifePreset } from '../domain/recipeTypes';
 /** Data di produzione più vecchia ammessa, in giorni. */
 const MAX_PRODUCTION_AGE_DAYS = 366;
 
-function toDay(d: Date): string {
+export function toDay(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
