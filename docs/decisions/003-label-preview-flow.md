@@ -13,7 +13,8 @@ Single `LabelPreviewModal` component in `src/components/ui/LabelPreviewModal.tsx
 - Consistent preview across both paths
 - Clean print output (buttons hidden with `print-none` class)
 - Modal has `print-none`, print-only `.print-label` div for actual label
-- Labels page auto-triggers `window.print()` after 500ms when `?prep=` URL param present
+- Labels page auto-triggers `window.print()` after 500ms when `?prep=` URL param present; a tap on "Stampa
+  etichetta" in the meantime replaces it (`onPrint`), so only one copy comes out
 - No print, by button or automatic, while a new version of the app is waiting (D62, `printIfCurrent` in
   `src/util/appUpdate.ts`): the preview asks to update first (`docs/pwa-and-deploy.md`)
 - A voided preparation (D67, `voided` prop) shows a screen-only warning with author, date and reason; it is

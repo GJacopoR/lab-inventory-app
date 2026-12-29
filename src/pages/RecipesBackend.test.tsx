@@ -453,6 +453,36 @@ describe('Preparazioni annullate (D67)', () => {
       expect(print).not.toHaveBeenCalled();
     });
 
+    it('?prep=: chi tocca "Stampa etichetta" appena si accende stampa una volta sola', async () => {
+      let answer: (view: repo.PreparationView) => void = () => undefined;
+      get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      renderLabels('/labels?prep=42');
+      await screen.findByRole('heading', { name: 'Anteprima etichetta' });
+      await act(async () => answer((await views()).valid));
+      await new Promise((r) => setTimeout(r, 200)); // dentro i 500 ms della stampa automatica
+      fireEvent.click(printButton());
+      await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setTimeout(r, 900));
+      expect(print).toHaveBeenCalledTimes(1);
+    });
+
+    it('risposta lenta arrivata dopo l\'annullamento fatto da qui: la scheda resta annullata', async () => {
+      const { valid, voided } = await views();
+      vi.mocked(useCapabilities).mockReturnValue({ ...caps, canDelete: true });
+      vi.mocked(repo.voidPreparationBackend).mockReset().mockResolvedValue(voided);
+      let answer: (view: repo.PreparationView) => void = () => undefined;
+      get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      renderLabels();
+      await openPreview();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+      fireEvent.click(screen.getByRole('button', { name: 'Annulla preparazione' }));
+      fireEvent.change(screen.getByLabelText('Motivo *'), { target: { value: 'etichetta errata' } });
+      fireEvent.submit(screen.getByTestId('void-dialog'));
+      await waitFor(() => expect(screen.getByTestId('preparation-card')).toHaveTextContent(byAnna));
+      await act(async () => answer(valid));
+      expect(screen.getByTestId('preparation-card')).toHaveTextContent(byAnna);
+    });
+
     it('anteprima rimasta aperta: il tocco la rilegge e un\'etichetta annullata intanto non si stampa', async () => {
       renderLabels();
       await openPreview();

@@ -42,9 +42,9 @@ const Labels: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  /** Preparazione riletta o annullata: cambia la scheda dov'è. */
+  /** Preparazione riletta o annullata: cambia la scheda dov'è. Un annullamento non si disfa: una lettura partita prima non lo toglie. */
   const replacePreparation = (fresh: PreparationView) =>
-    setPreparations((prev) => prev.map((p) => (p.id === fresh.id ? fresh : p)));
+    setPreparations((prev) => prev.map((p) => (p.id === fresh.id && !p.voidedAt ? fresh : p)));
   const preview = useLabelPreview(replacePreparation);
   const { preparation: selectedPreparation, check } = preview;
 
@@ -91,6 +91,7 @@ const Labels: React.FC = () => {
     if (selectedPreparation && !check.reading && prepId && !selectedPreparation.voidedAt && autoPrintedFor.current !== prepId) {
       let open = true;
       const timer = setTimeout(() => {
+        if (autoPrintedFor.current === prepId) return; // intanto ha già stampato il tocco
         autoPrintedFor.current = prepId;
         printIfCurrent(() => open);
       }, 500);
@@ -201,7 +202,13 @@ const Labels: React.FC = () => {
         )}
 
         {/* Shared Label Preview Modal */}
-        <LabelPreviewModal {...preview.modal} onClose={closePreview} />
+        <LabelPreviewModal
+          {...preview.modal}
+          onClose={closePreview}
+          onPrint={() => {
+            if (prepId) autoPrintedFor.current = prepId;
+          }}
+        />
 
         {voiding && (
           <VoidDialog

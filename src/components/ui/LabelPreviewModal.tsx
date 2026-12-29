@@ -16,6 +16,8 @@ interface LabelPreviewModalProps {
   voided?: string | null;
   /** Rilettura dal server (D67, `useLabelPreview`): finché non riesce non si stampa. */
   check?: LabelCheck;
+  /** Tocco di "Stampa etichetta": la pagina rinuncia alla stampa automatica che sta per partire (D39). */
+  onPrint?: () => void;
 }
 
 // Stampa dell'etichetta (D40). A schermo il blocco .print-label è nascosto; in stampa ogni altro
@@ -50,6 +52,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   preparation,
   voided,
   check,
+  onPrint,
 }) => {
   // D62: con una versione nuova dell'app in attesa non si stampa con il modello vecchio. Il controllo
   // parte all'apertura, così al tocco di "Stampa etichetta" la risposta di solito c'è già.
@@ -73,6 +76,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
 
   const handlePrint = async () => {
     const current = preview.current;
+    onPrint?.();
     // Un altro telefono può averla annullata: con una lettura recente si stampa dentro il tocco, altrimenti si rilegge.
     if (check && !check.isFresh() && !((await check.read()) && current.open)) return;
     printIfCurrent(() => current.open);
