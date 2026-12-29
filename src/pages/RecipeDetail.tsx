@@ -47,8 +47,12 @@ const RecipeDetail: React.FC = () => {
   const [chosenLots, setChosenLots] = useState<LotOption[]>([]);
   const [refusedLots, setRefusedLots] = useState<number[]>([]);
   const [lotsVersion, setLotsVersion] = useState(0);
-  /** Domanda prima di preparare con lotti mancanti o scaduti: un avviso, mai un blocco. */
-  const [askingLots, setAskingLots] = useState(false);
+  /**
+   * Al posto del modulo: 'lots' = domanda prima di preparare con lotti mancanti o scaduti, un avviso, mai un
+   * blocco; 'close' = domanda prima di chiudere con dei lotti scelti.
+   */
+  const [asking, setAsking] = useState<'lots' | 'close' | null>(null);
+  const quantityRef = useRef<HTMLDivElement>(null);
   const lotsRef = useRef<HTMLDivElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
   const labelPreview = useLabelPreview(replacePreparation);
@@ -82,7 +86,6 @@ const RecipeDetail: React.FC = () => {
     keepDate.current = false;
     setError(null);
     setRefusedLots([]);
-    setAskingLots(false);
   }, [showPrepModal]);
 
   // L'errore dell'ultimo invio non vale più dopo una modifica di data o durata.
@@ -102,12 +105,21 @@ const RecipeDetail: React.FC = () => {
 
   const closePrepModal = () => {
     setShowPrepModal(false);
+    setAsking(null);
     setChosenLots([]);
   };
 
   const backToLots = () => {
-    flushSync(() => setAskingLots(false));
+    flushSync(() => setAsking(null));
     lotsRef.current?.scrollIntoView?.({ block: 'start' });
+  };
+
+  /** Esc, ✕, tocco fuori e «Annulla». Durante l'invio la finestra resta: l'esito deve vedersi. */
+  const requestClose = () => {
+    if (submitting) return;
+    if (asking) backToLots();
+    else if (usedLots.length > 0) setAsking('close');
+    else closePrepModal();
   };
 
   const handleSubmitPreparation = (e: React.FormEvent) => {
@@ -118,8 +130,13 @@ const RecipeDetail: React.FC = () => {
     }
     setError(null);
     setQuantityRefused(!(prepQuantity > 0));
-    if (!(prepQuantity > 0)) return;
-    if (withoutLot.length > 0 || expiredLots.length > 0) setAskingLots(true);
+    if (!(prepQuantity > 0)) {
+      // Il campo è in cima e il pulsante in fondo: il messaggio da solo resterebbe fuori dallo schermo.
+      quantityRef.current?.scrollIntoView?.({ block: 'center' });
+      quantityRef.current?.querySelector('input')?.focus({ preventScroll: true });
+      return;
+    }
+    if (withoutLot.length > 0 || expiredLots.length > 0) setAsking('lots');
     else handleCreatePreparation();
   };
 
@@ -147,12 +164,13 @@ const RecipeDetail: React.FC = () => {
         setRefusedFor(products);
         keepDate.current = producedAt !== today;
         setShowPrepModal(false);
+        setAsking(null);
         loadDetail(detail.id);
       } else {
         const lots = refusedLotsOf(err);
         // Il modulo torna com'era: il messaggio è in fondo, accanto ai pulsanti e ai lotti.
         flushSync(() => {
-          setAskingLots(false);
+          setAsking(null);
           setError(describeApiError(err, 'Errore nella creazione della preparazione'));
           setRefusedLots(lots ?? []);
           if (lots) setLotsVersion((n) => n + 1);
@@ -390,8 +408,21 @@ const RecipeDetail: React.FC = () => {
         )}
 
         {/* Create Preparation Modal */}
-        <Modal isOpen={showPrepModal} onClose={askingLots ? backToLots : closePrepModal} title="Prepara etichetta" size="md">
-          {askingLots && (
+        <Modal isOpen={showPrepModal} onClose={requestClose} title="Prepara etichetta" size="md" view={asking}>
+          {asking === 'close' && (
+            <div role="alertdialog" aria-label="Lotti scelti" data-testid="lots-unsaved" className="space-y-4">
+              <p className="text-gray-900 dark:text-white">Hai scelto dei lotti. Se chiudi adesso vanno persi.</p>
+              <div className="flex flex-col gap-2 sm:flex-row-reverse">
+                <Button type="button" variant="primary" className="min-h-[44px]" autoFocus onClick={backToLots}>
+                  Torna ai lotti
+                </Button>
+                <Button type="button" variant="secondary" className="min-h-[44px]" onClick={closePrepModal}>
+                  Chiudi senza preparare
+                </Button>
+              </div>
+            </div>
+          )}
+          {asking === 'lots' && (
             <div role="alertdialog" aria-label="Lotti da controllare" data-testid="lots-confirm" className="space-y-4">
               <div className="space-y-2 text-gray-900 dark:text-white [overflow-wrap:anywhere]">
                 {withoutLot.length > 0 && <p>Senza lotto: {withoutLot.map((i) => i.productName).join(', ')}</p>}
@@ -415,14 +446,14 @@ const RecipeDetail: React.FC = () => {
             </div>
           )}
           {/* Durante la domanda il modulo resta montato, solo nascosto: quanto scritto non si perde. */}
-          <form onSubmit={handleSubmitPreparation} hidden={askingLots} className="space-y-4">
+          <form onSubmit={handleSubmitPreparation} hidden={asking !== null} className="space-y-4">
             <p className="text-sm text-gray-600 dark:text-gray-400 mb-3">
               Stai preparando: <strong className="text-gray-900 dark:text-white">{recipe.name}</strong>
             </p>
 
             {/* Essential Inputs */}
             <div className="space-y-3">
-              <div>
+              <div ref={quantityRef}>
                 <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Quantità preparata</label>
                 <NumberStepper label="Quantità preparata" value={prepQuantity} onChange={setPrepQuantity} unit={recipe.yieldUnit} />
                 {quantityRefused && !(prepQuantity > 0) && (
@@ -514,7 +545,7 @@ const RecipeDetail: React.FC = () => {
             {error && <p ref={errorRef} role="alert" className="text-red-600 dark:text-red-400 text-sm [overflow-wrap:anywhere]">{error}</p>}
 
             <div className="flex justify-end gap-2 pt-4">
-              <Button type="button" variant="secondary" onClick={closePrepModal}>
+              <Button type="button" variant="secondary" onClick={requestClose} disabled={submitting}>
                 Annulla
               </Button>
               <Button type="submit" variant="primary" disabled={submitting}>

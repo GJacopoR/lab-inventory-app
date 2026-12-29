@@ -98,6 +98,14 @@ const openForm = async () => {
   if (!lotsDown) await waitFor(() => expect(screen.queryByText('Caricamento lotti…')).toBeNull());
 };
 const group = (name: string) => within(screen.getByRole('group', { name: `Lotti di ${name}` }));
+/** Il secondo tocco di un doppio tocco: come nel browser, non arriva a ciò che non riceve tocchi. */
+const secondTap = (element: Element) => {
+  if (!element.closest('.pointer-events-none')) fireEvent.click(element);
+};
+/** Tocco fuori dalla finestra. */
+const backdrop = () => document.querySelector('.backdrop-blur-sm')!;
+/** La finestra ha appena cambiato contenuto: aspetta che i tocchi contino di nuovo. */
+const settled = () => waitFor(() => expect(document.querySelector('.pointer-events-none')).toBeNull());
 const lotsOf = (name: string) => group(name).queryAllByTestId('ingredient-lot').map((l) => l.textContent!);
 const box = (name: RegExp) => screen.getByRole('checkbox', { name });
 const submit = () => fireEvent.submit(screen.getByTestId('ingredient-lots').closest('form')!);
@@ -147,6 +155,7 @@ describe('Lotti usati nella preparazione (D69)', () => {
     expect(http.post).not.toHaveBeenCalled();
 
     // Esc risponde alla domanda, non butta via il modulo.
+    await settled();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('lots-confirm')).toBeNull();
     submit();
@@ -291,9 +300,107 @@ describe('Lotti usati nella preparazione (D69)', () => {
     expect(await screen.findByRole('checkbox', { name: /^F1/ })).toBeChecked();
     expect(box(/^S1/)).toBeChecked();
     click('Annulla');
+    click('Chiudi senza preparare');
     reopen();
     expect(await screen.findByRole('checkbox', { name: /^F1/ })).not.toBeChecked();
     expect(box(/^S1/)).not.toBeChecked();
+  });
+
+  it('chiudere con dei lotti scelti: prima chiede, da ✕, da fuori e da «Annulla»; senza lotti chiude subito', async () => {
+    await openForm();
+    fireEvent.click(box(/^F1/));
+    const ways = [() => fireEvent.click(backdrop()), () => click('Chiudi'), () => click('Annulla')];
+    for (const close of ways) {
+      close();
+      expect(screen.getByTestId('lots-unsaved')).toHaveTextContent('Hai scelto dei lotti. Se chiudi adesso vanno persi.');
+      click('Torna ai lotti');
+      expect(box(/^F1/)).toBeChecked();
+      await settled();
+    }
+    // Il doppio tocco fuori dalla finestra non risponde alla domanda che ha appena aperto.
+    fireEvent.click(backdrop());
+    fireEvent.click(backdrop());
+    expect(screen.getByTestId('lots-unsaved')).toBeInTheDocument();
+    click('Chiudi senza preparare');
+    expect(screen.queryByTestId('ingredient-lots')).toBeNull();
+    for (const close of ways) {
+      reopen();
+      expect(await screen.findByRole('checkbox', { name: /^F1/ })).not.toBeChecked();
+      close();
+      expect(screen.queryByTestId('ingredient-lots')).toBeNull();
+    }
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
+  it('durante l\'invio la finestra non si chiude: l\'esito deve vedersi', async () => {
+    let refuse: (error: unknown) => void = () => undefined;
+    http.post.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }) as never);
+    await openForm();
+    fireEvent.click(box(/^F1/));
+    fireEvent.click(box(/^S1/));
+    submit();
+    expect(screen.getByRole('button', { name: 'Annulla' })).toBeDisabled();
+    fireEvent.click(backdrop());
+    expect(screen.queryByTestId('lots-unsaved')).toBeNull();
+    refuse(new Error('Network Error'));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(box(/^F1/)).toBeChecked();
+  });
+
+  it('doppio tocco su «Prepara etichetta»: la domanda resta, né chiusa né risposta', async () => {
+    await openForm();
+    submit();
+    fireEvent.click(backdrop());
+    secondTap(screen.getByRole('button', { name: 'Prepara lo stesso' }));
+    expect(screen.getByTestId('lots-confirm')).toBeInTheDocument();
+    expect(http.post).not.toHaveBeenCalled();
+    await settled();
+    secondTap(screen.getByRole('button', { name: 'Prepara lo stesso' }));
+    expect(await screen.findByText('Pagina etichette')).toBeInTheDocument();
+  });
+
+  it('doppio tocco su «Torna ai lotti», «Mostra altri» o su un lotto cercato: non ne sceglie un altro', async () => {
+    usable[11] = Array.from({ length: 7 }, (_, n) => lot(20 + n, `F-${n + 1}`));
+    allLots = [{ id: 9, product_id: 11, supplier_id: null, quantity: 5, expiry_date: null, no_expiry: true, lot_number: 'F-FINITO' }];
+    await openForm();
+    submit();
+    await settled();
+    click('Torna ai lotti');
+    secondTap(box(/^F-1/));
+    expect(box(/^F-1/)).not.toBeChecked();
+    await settled();
+
+    click('Mostra altri 2 lotti di Farina 00');
+    secondTap(box(/^F-6/));
+    expect(box(/^F-6/)).not.toBeChecked();
+    await settled();
+
+    click('Altri lotti di Farina 00');
+    fireEvent.focus(group('Farina 00').getByLabelText('Cerca un lotto di Farina 00'));
+    fireEvent.click(await group('Farina 00').findByRole('button', { name: /^F-FINITO/ }));
+    // Chiuso l'elenco, sotto il dito c'è l'ingrediente dopo.
+    secondTap(box(/^S1/));
+    expect(box(/^S1/)).not.toBeChecked();
+    expect(box(/^F-FINITO/)).toBeChecked();
+    await settled();
+    secondTap(box(/^S1/));
+    expect(box(/^S1/)).toBeChecked();
+  });
+
+  it('quantità vuota: si torna al campo, che è fuori dallo schermo quando si tocca «Prepara etichetta»', async () => {
+    const shown: Element[] = [];
+    Element.prototype.scrollIntoView = function () { shown.push(this); };
+    try {
+      await openForm();
+      const quantity = screen.getByLabelText('Quantità preparata');
+      fireEvent.change(quantity, { target: { value: '' } });
+      submit();
+      expect(quantity).toHaveFocus();
+      expect(shown).toEqual([screen.getByTestId('prep-quantity-error').parentElement]);
+      expect(screen.queryByTestId('lots-confirm')).toBeNull();
+    } finally {
+      delete (Element.prototype as any).scrollIntoView;
+    }
   });
 
   it('un\'altra ricetta con lo stesso ingrediente non eredita i lotti scelti', async () => {
