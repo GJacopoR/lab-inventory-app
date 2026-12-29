@@ -226,7 +226,8 @@ export function ProductWindow({
                   <p id={`${id}-unit-locked`} data-testid="unit-locked" className={HINT_CLASS}>
                     Non si può cambiare: le quantità di lotti e movimenti di questo prodotto sono scritte in {product.defaultUnit}. Se
                     l&apos;unità è sbagliata, cambia prima il nome di questo prodotto (per esempio aggiungi «vecchio» alla fine), poi
-                    creane uno nuovo con il nome e l&apos;unità giusti e usalo nelle ricette al posto di questo.
+                    creane uno nuovo con il nome e l&apos;unità giusti e usalo nelle ricette al posto di questo. I lotti già caricati
+                    restano qui e non si possono scegliere per quello nuovo: in un richiamo cerca su tutti e due i prodotti.
                   </p>
                 )}
               </div>

@@ -295,6 +295,48 @@ describe('Etichette', () => {
     expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' })).toBeNull();
   });
 
+  it('D69: si trova anche per lotto degli ingredienti, e la scheda dice perché; per un richiamo manda in Tracciabilità', async () => {
+    const fixture = (await import('../test/fixtures/backendPreparation.json')).default;
+    const lot = (product_id: number, lot_number: string, recorded_lot_number = lot_number) => ({
+      product_id, lot_id: product_id, lot_number, recorded_lot_number, supplier_names: [], no_expiry: true, added_at: '2026-03-10T09:00:00Z',
+    });
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([
+      repo.mapPreparation({ ...fixture, ingredient_lots: [lot(11, 'L-2411/B'), lot(12, 'M-NUOVO', 'M 77')] }),
+      repo.mapPreparation({ ...fixture, id: 43, lot_code: 'L20260311-01', ingredient_lots: [] }),
+    ]);
+    render(<MemoryRouter initialEntries={['/labels']}><Labels /></MemoryRouter>);
+    expect(await screen.findAllByTestId('preparation-card')).toHaveLength(2);
+    const search = (value: string) => fireEvent.change(screen.getByPlaceholderText('Nome prodotto o numero lotto...'), { target: { value } });
+    const why = () => screen.queryAllByTestId('card-lot').map((l) => l.textContent);
+    const toTrace = () => screen.queryByRole('link', { name: 'Cerca questo numero in Tracciabilità' });
+    expect(why()).toEqual([]);
+
+    search('l2411');
+    expect(screen.getAllByTestId('preparation-card')).toHaveLength(1);
+    expect(why()).toEqual(['Contiene il lotto L-2411/B di Farina 00']);
+    expect(screen.getByTestId('labels-trace')).toHaveTextContent('controlla anche quelle che potrebbero averlo usato');
+    expect(toTrace()).toHaveAttribute('href', '/traceability?q=l2411');
+    search('M77 ');
+    expect(why()).toEqual(['Contiene il lotto M-NUOVO (registrato come M 77) di Latte intero']);
+    search('nuovo');
+    expect(why()).toHaveLength(1);
+
+    // Nome e numero dell'etichetta come prima, senza badare ai trattini: nessun lotto da spiegare.
+    for (const value of ['pane al', 'L20260311 01']) {
+      search(value);
+      expect(screen.getAllByTestId('preparation-card')).toHaveLength(value === 'pane al' ? 2 : 1);
+      expect(why()).toEqual([]);
+      expect(toTrace()).toBeNull();
+    }
+    search('X-999');
+    expect(screen.getByText('🔍 Nessuna preparazione trovata.')).toBeInTheDocument();
+    expect(toTrace()).toHaveAttribute('href', '/traceability?q=X-999');
+    // Solo trattini: non trova tutto, e non c'è un numero da cercare.
+    search('--');
+    expect(screen.queryByTestId('preparation-card')).toBeNull();
+    expect(toTrace()).toBeNull();
+  });
+
   it('D39: da ?prep= la modale si apre e stampa una volta; Chiudi toglie ?prep= e non la riapre', async () => {
     const fixture = (await import('../test/fixtures/backendPreparation.json')).default;
     vi.mocked(repo.listPreparationsBackend).mockResolvedValue([repo.mapPreparation(fixture)]);

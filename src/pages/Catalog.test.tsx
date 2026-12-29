@@ -311,7 +311,7 @@ describe('Catalogo: un prodotto', () => {
   it('unità sbagliata: seguendo l\'avviso si arriva al prodotto giusto', async () => {
     const form = await openProduct();
     expect(form.getByTestId('unit-locked')).toHaveTextContent(
-      /cambia prima il nome di questo prodotto.*poi creane uno nuovo.*usalo nelle ricette al posto di questo/,
+      /cambia prima il nome di questo prodotto.*poi creane uno nuovo.*usalo nelle ricette al posto di questo.*I lotti già caricati restano qui e non si possono scegliere per quello nuovo/,
     );
     type(form.getByLabelText('Nome'), 'Farina 00 vecchio');
     click('Salva prodotto', form);

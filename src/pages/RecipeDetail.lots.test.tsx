@@ -344,19 +344,24 @@ describe('Lotti usati nella preparazione (D69)', () => {
     expect(box(/^S1/)).not.toBeChecked();
   });
 
-  /** Tocco fuori dalla finestra, ✕ e «Annulla». */
-  const waysToClose = [() => fireEvent.click(backdrop()), () => click('Chiudi'), () => click('Annulla')];
+  const waysToClose: [string, () => void][] = [
+    ['tocco fuori dalla finestra', () => fireEvent.click(backdrop())],
+    ['✕', () => click('Chiudi')],
+    ['«Annulla»', () => click('Annulla')],
+  ];
 
-  it('chiudere con dei lotti scelti: prima chiede, da ✕, da fuori e da «Annulla»', async () => {
+  it.each(waysToClose)('chiudere con dei lotti scelti (%s): prima chiede', async (_, close) => {
     await openForm();
     fireEvent.click(box(/^F1/));
-    for (const close of waysToClose) {
-      close();
-      expect(screen.getByTestId('lots-unsaved')).toHaveTextContent('Hai scelto dei lotti. Se chiudi adesso vanno persi.');
-      await answer('Torna ai lotti');
-      expect(box(/^F1/)).toBeChecked();
-      await settled();
-    }
+    close();
+    expect(screen.getByTestId('lots-unsaved')).toHaveTextContent('Hai scelto dei lotti. Se chiudi adesso vanno persi.');
+    await answer('Torna ai lotti');
+    expect(box(/^F1/)).toBeChecked();
+  });
+
+  it('chiudere senza preparare: i lotti scelti si perdono; un doppio tocco non risponde', async () => {
+    await openForm();
+    fireEvent.click(box(/^F1/));
     // Il doppio tocco fuori dalla finestra non risponde alla domanda che ha appena aperto.
     fireEvent.click(backdrop());
     fireEvent.click(backdrop());
@@ -370,7 +375,7 @@ describe('Lotti usati nella preparazione (D69)', () => {
 
   it('chiudere senza lotti scelti: subito, senza domande', async () => {
     await openForm();
-    for (const close of waysToClose) {
+    for (const [, close] of waysToClose) {
       close();
       expect(screen.queryByTestId('ingredient-lots')).toBeNull();
       reopen();

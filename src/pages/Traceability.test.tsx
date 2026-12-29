@@ -252,7 +252,7 @@ describe('Un lotto', () => {
       },
       loads: [
         load({ movement_id: 6, document_id: null, document_name: null, created_by_name: null, quantity: 0.125, supplier_name: 'Molino Bianchi' }),
-        load({ movement_id: 5, supplier_name: null }),
+        load({ movement_id: 4, supplier_name: null }),
         load({ voided_at: '2026-12-28T08:00:00Z', voided_by_name: 'luca', void_reason: 'quantità sbagliata' }),
       ],
       preparations: [traced(1, { recorded_lot_number: 'F1' }), traced(2, { recorded_lot_number: 'F1-bis', voided_at: '2026-12-29T08:00:00Z' })],
