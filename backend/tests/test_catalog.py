@@ -3,9 +3,13 @@ import asyncio
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from app.database import get_db
+from app.main import app
 from app.models import Lot, Product, Supplier
 from .integrity_helpers import _login, _move
+from .test_document_create_lots import reviewed_document  # noqa: F401
 from .test_allergens_verification import LETTURA, OPERATORE, confirm, lettura_user, login, new_product  # noqa: F401
 
 
@@ -130,6 +134,27 @@ class TestUnitLock:
             await other.commit()
         r = await asyncio.wait_for(change, 10)
         assert r.status_code == 409 and r.json()["detail"]["code"] == "product_unit_locked"
+
+    async def test_document_load_during_the_change_keeps_the_quantity(self, client, admin_user, db_session, reviewed_document):  # noqa: F811
+        """Unità cambiata in g mentre un documento carica 5 kg: il lotto nasce con 5000 g, mai con 5."""
+        import app.database as db_module
+
+        await _login(client)
+        p = await new_product(client, "Farina")
+        item = {"lineIndex": 0, "productId": p["id"], "lotNumber": "L1", "quantity": 5, "unit": "kg", "noExpiry": True}
+        app.dependency_overrides.pop(get_db)  # una sessione per richiesta, come in produzione
+        async with db_module.AsyncSessionLocal() as other:
+            await other.execute(select(Product).where(Product.id == p["id"]).with_for_update())
+            change = asyncio.create_task(client.patch(f"/api/v1/products/{p['id']}", json={"default_unit": "g"}))
+            await asyncio.sleep(0.5)
+            load = asyncio.create_task(client.post(f"/api/v1/documents/{reviewed_document.id}/create-lots", json={"items": [item]}))
+            await asyncio.sleep(0.5)
+            assert not change.done() and not load.done()
+            await other.commit()
+        changed, loaded = await asyncio.wait_for(asyncio.gather(change, load), 10)
+        assert (changed.status_code, loaded.status_code) == (200, 201), (changed.text, loaded.text)
+        lot = (await db_session.execute(select(Lot))).scalar_one()
+        assert changed.json()["default_unit"] == "g" and float(lot.quantity) == 5000
 
 
 class TestRoles:

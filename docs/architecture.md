@@ -339,7 +339,7 @@ Rules:
 
 - **Product window** (`src/components/catalog/`): name, unit, code, usual supplier, allergens (`ProductLabelModal`, D49) and all its lots, newest first. "Nuovo prodotto" is `QuickProductModal`. Only the changed fields are sent, so the last save wins field by field.
 - **Unit lock**: quantities of lots and movements are written in the product unit, so `PATCH /products/{id}` refuses another `default_unit` with 409 `product_unit_locked` once the product has a lot or a movement (`unit_locked` in the product detail; the page disables the field and says why, and only an explicit `false` enables it: after a rollback the previous server neither sends it nor refuses the change). To fix a wrong unit: rename the product, create a new one, replace it in the recipes. A new unit must be one of `backend/app/units.py` (422 `unit_unknown`).
-- **Lots**: number, supplier, expiry date or "Senza scadenza" (`PATCH /lots/{id}`). The initial quantity is only shown: stock is corrected with a movement. Changing the supplier of a lot does not rewrite its movements.
+- **Lots**: number, supplier, expiry date or "Senza scadenza" (`PATCH /lots/{id}`). The initial quantity is only shown, next to the current stock of the lot (`GET /movements/stock`): stock is corrected from the Movements page. Changing the supplier of a lot does not rewrite its movements.
 - **Names**: a name already used (ignoring case and extra spaces) is a warning to confirm; for a new supplier or product the existing one is offered instead. A duplicated code or lot number is refused by the database (409 `integrity_conflict`) and explained in the window.
 - With unsaved data the windows ask before closing, like the recipe form (D53).
 

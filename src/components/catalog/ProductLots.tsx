@@ -1,9 +1,10 @@
-import React, { useCallback, useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '../ui/Button';
 import { SupplierSearchSelect } from '../ui/ProductSearchSelect';
 import { readableError, usePagedList } from '../../hooks/usePagedList';
 import { listLotsFromBackend, updateLotBackend } from '../../repositories/lotRepository';
+import { getStockFromBackend } from '../../repositories/movementRepository';
 import type { LotListItem } from '../../models';
 import { FIELD_CLASS, FormWindow, HINT_CLASS, LABEL_CLASS, SEARCH_TOUCH_CLASS, isDuplicate } from './shared';
 
@@ -24,6 +25,25 @@ export function ProductLots({ productId, unit, canEdit }: { productId: number; u
   );
   const { rows, hasMore, loading, error, moreError, reload, loadMore } = usePagedList(fetchPage, 'Impossibile caricare i lotti');
   const [editing, setEditing] = useState<LotListItem | null>(null);
+  /** Giacenza per lotto, riletta insieme all'elenco; un lotto senza riga ha giacenza 0. */
+  const [stock, setStock] = useState<Map<number | null, number> | 'loading' | 'failed'>('loading');
+
+  useEffect(() => {
+    if (!rows) return;
+    let current = true;
+    getStockFromBackend({ product_id: productId }).then(
+      (found) => current && setStock(new Map(found.map((row) => [row.lot_id, row.quantity]))),
+      () => current && setStock('failed'),
+    );
+    return () => {
+      current = false;
+    };
+  }, [productId, rows]);
+
+  const stockText = (lot: LotListItem) => {
+    if (stock === 'loading') return '…';
+    return stock === 'failed' ? 'non disponibile' : `${formatQuantity(stock.get(lot.id) ?? 0)} ${unit}`;
+  };
 
   return (
     <section aria-label="Lotti del prodotto" className="space-y-2">
@@ -65,6 +85,8 @@ export function ProductLots({ productId, unit, canEdit }: { productId: number; u
                 <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-gray-600 dark:text-gray-300">
                   <dt>Quantità iniziale</dt>
                   <dd className="break-words">{formatQuantity(lot.quantity)} {unit}</dd>
+                  <dt>Giacenza</dt>
+                  <dd className="break-words">{stockText(lot)}</dd>
                   <dt>Scadenza</dt>
                   <dd>{expiryText(lot)}</dd>
                   <dt>Fornitore</dt>
@@ -98,7 +120,7 @@ export function ProductLots({ productId, unit, canEdit }: { productId: number; u
   );
 }
 
-/** Correzione di un lotto: numero, fornitore e scadenza. La quantità si corregge solo con un movimento. */
+/** Correzione di un lotto: numero, fornitore e scadenza. La giacenza si corregge nella pagina Movimenti. */
 function LotWindow({
   lot,
   unit,
@@ -154,7 +176,7 @@ function LotWindow({
     } catch (err) {
       setError(
         isDuplicate(err) && numberChanged
-          ? `Questo prodotto ha già un lotto con il numero «${number.trim()}»: controlla il numero.`
+          ? `Questo prodotto ha già un lotto con il numero «${number.trim()}»: controlla il numero. Se quell'altro lotto è uno sbaglio, cambia prima il suo numero, per esempio in «${number.trim()} errato».`
           : readableError(err, 'Impossibile salvare il lotto'),
       );
     } finally {
@@ -222,8 +244,8 @@ function LotWindow({
             )}
           </div>
           <p className={HINT_CLASS}>
-            Quantità iniziale: {formatQuantity(lot.quantity)} {unit}. Non si cambia da qui: per correggere la giacenza registra un
-            movimento nella pagina Movimenti.
+            Quantità iniziale: {formatQuantity(lot.quantity)} {unit}. Non si cambia da qui: la giacenza si corregge nella pagina
+            Movimenti.
           </p>
           {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
           <div className="flex justify-end gap-2 pt-2">

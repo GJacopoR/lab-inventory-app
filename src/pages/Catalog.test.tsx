@@ -29,6 +29,7 @@ const VERIFIED = '2026-12-20T10:00:00Z';
 let products: any[];
 let suppliers: any[];
 let lots: any[];
+let stock: any[];
 
 const product = (id: number, name: string, extra: object = {}) => ({
   id, name, sku: null, default_unit: 'kg', default_supplier_id: null, label_name: null, allergens: [], may_contain: [],
@@ -58,6 +59,7 @@ async function serverGet(url: string, config?: any): Promise<any> {
     const rows = lots.filter((x) => x.product_id === p.product_id);
     return { data: answer(rows.map((x) => ({ ...x, supplier_name: supplierName(x.supplier_id) })), p) };
   }
+  if (url === '/movements/stock') return { data: structuredClone(stock.filter((x) => x.product_id === p.product_id)) };
   const [, kind, id] = url.split('/');
   const found = (kind === 'products' ? products : suppliers).find((x) => x.id === Number(id));
   if (!found) throw httpError(404, 'Prodotto non trovato');
@@ -78,6 +80,7 @@ beforeEach(() => {
     lot(11, 'L-SENZA', { no_expiry: true }),
     lot(12, 'L-NIENTE', { quantity: 2.125 }),
   ];
+  stock = [{ product_id: 1, lot_id: 10, quantity: 3.5, movements_count: 2, last_movement_at: null }];
   http.get.mockReset().mockImplementation(serverGet);
   http.post.mockReset().mockImplementation(async (url: string, body: any) => {
     const created = { id: 90, contact: null, ...body };
@@ -429,9 +432,25 @@ describe('Catalogo: lotti di un prodotto', () => {
     expect(listCalls('/lots')).toEqual([{ product_id: 1, order: 'newest', skip: 0, limit: 50 }]);
   });
 
+  it('giacenza di ogni lotto: 0 se non ha movimenti validi; se non si legge lo dice', async () => {
+    await openProduct();
+    const texts = () => screen.getAllByTestId('catalog-lot').map((l) => /Giacenza(.*)Scadenza/.exec(l.textContent!)![1]);
+    await screen.findAllByTestId('catalog-lot');
+    await waitFor(() => expect(texts()).toEqual(['0 kg', '0 kg', '3,5 kg']));
+
+    cleanup();
+    http.get.mockImplementation(async (url: string, config?: any) => {
+      if (url === '/movements/stock') throw new Error('Network Error');
+      return serverGet(url, config);
+    });
+    await openProduct();
+    await screen.findAllByTestId('catalog-lot');
+    await waitFor(() => expect(texts()).toEqual(['non disponibile', 'non disponibile', 'non disponibile']));
+  });
+
   it('"Senza scadenza" e data si escludono; la quantità non si cambia da qui', async () => {
     let form = await openLot('L-NIENTE');
-    expect(screen.getByText(/Quantità iniziale: 2,125 kg/)).toHaveTextContent('registra un movimento');
+    expect(screen.getByText(/Quantità iniziale: 2,125 kg/)).toHaveTextContent('la giacenza si corregge nella pagina Movimenti');
     fireEvent.click(form.getByLabelText('Senza scadenza'));
     expect(form.getByLabelText('Scadenza')).toBeDisabled();
     click('Salva lotto', form);
@@ -464,7 +483,9 @@ describe('Catalogo: lotti di un prodotto', () => {
     const form = await openLot('L-NIENTE');
     type(form.getByLabelText('Numero di lotto'), 'L-DATA');
     click('Salva lotto', form);
-    expect(await form.findByRole('alert')).toHaveTextContent('Questo prodotto ha già un lotto con il numero «L-DATA»');
+    expect(await form.findByRole('alert')).toHaveTextContent(
+      'Questo prodotto ha già un lotto con il numero «L-DATA»: controlla il numero. Se quell\'altro lotto è uno sbaglio, cambia prima il suo numero, per esempio in «L-DATA errato».',
+    );
     expect(form.getByLabelText('Numero di lotto')).toHaveValue('L-DATA');
     await waitFor(() => expect(form.getByRole('button', { name: 'Salva lotto' })).toBeEnabled());
     escape();
