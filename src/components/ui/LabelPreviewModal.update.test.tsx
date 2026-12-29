@@ -5,9 +5,11 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
+vi.mock('../../auth/AuthContext', () => ({ useCapabilities: () => ({ canRead: true, canDelete: false }) }));
 vi.mock('../../repositories/recipeBackendRepository', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../repositories/recipeBackendRepository')>()),
   listPreparationsBackend: vi.fn(),
+  getPreparationBackend: vi.fn(),
 }));
 
 import backendResponse from '../../test/fixtures/backendPreparation.json';
@@ -44,6 +46,7 @@ beforeEach(() => {
   print.mockReset();
   vi.stubGlobal('print', print);
   vi.mocked(repo.listPreparationsBackend).mockReset().mockResolvedValue([view]);
+  vi.mocked(repo.getPreparationBackend).mockReset().mockResolvedValue(view);
 });
 afterEach(() => {
   cleanup();

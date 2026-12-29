@@ -1,6 +1,7 @@
 """Document CRUD API endpoints."""
 import hashlib
 import json
+import logging
 import os
 import re
 import uuid
@@ -46,6 +47,8 @@ REVIEW_BLOCKED_MESSAGES = {
     "linked": "Review non modificabile: i lotti di questo documento sono già stati creati.",
     "processing": "Review non modificabile: elaborazione OCR in corso per questo documento.",
 }
+# Carico annullato (D67): il documento resta "linked" e non si ricarica da qui.
+VOIDED_LOAD_MESSAGE = "Il carico di questo documento è stato annullato: per rifarlo carica di nuovo il documento."
 VALID_MIME_TYPES = {"application/pdf", "image/png", "image/jpeg"}
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 # Limite ragionevole per il payload della review (circa 1 MB).
@@ -73,6 +76,8 @@ PROTECTED_DOCUMENT_FIELDS = {
 # Margine (secondi) aggiunto al timeout di estrazione per considerare
 # scaduto uno stato "processing" lasciato da un backend interrotto.
 OCR_PROCESSING_EXPIRY_MARGIN_SECONDS = 30
+
+logger = logging.getLogger("app.documents")
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -413,7 +418,11 @@ async def save_review(
     # 2. Stato: dopo "linked" (lotti creati) o durante "processing" la review è bloccata,
     # così un documento già caricato non può tornare "reviewed" ed essere ricaricato (D04).
     if document.status in REVIEW_BLOCKED_MESSAGES:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=REVIEW_BLOCKED_MESSAGES[document.status])
+        voided = document.status == "linked" and await _load_voided(db, document_id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=VOIDED_LOAD_MESSAGE if voided else REVIEW_BLOCKED_MESSAGES[document.status],
+        )
 
     # L'OCR deve essere completato prima di poter revisionare.
     # Lo status puo' essere "ocr_done" o gia' "reviewed":
@@ -504,15 +513,22 @@ async def get_review(
     )
 
 
+async def _load_voided(db: AsyncSession, document_id: int) -> bool:
+    """True se dal documento è stata caricata merce e tutti i suoi movimenti sono annullati (D67)."""
+    result = await db.execute(select(Movement.voided_at).where(Movement.document_id == document_id))
+    voided = result.scalars().all()
+    return bool(voided) and all(voided)
+
+
 async def _build_create_lots_response(
     db: AsyncSession, document_id: int
 ) -> CreateLotsResponse:
-    """Ricostruisce la risposta create-lots da movimenti esistenti (documento già linked)."""
+    """Ricostruisce la risposta create-lots dai movimenti validi esistenti (documento già linked)."""
     result = await db.execute(
         select(Movement, Lot, Product)
         .join(Lot, Movement.lot_id == Lot.id, isouter=True)
         .join(Product, Lot.product_id == Product.id, isouter=True)
-        .where(Movement.document_id == document_id)
+        .where(Movement.document_id == document_id, Movement.voided_at.is_(None))
         .order_by(Movement.id)
     )
     rows = result.all()
@@ -570,6 +586,27 @@ async def _lot_exists(db: AsyncSession, product_id: int, lot_number: str) -> boo
     return result.first() is not None
 
 
+async def _lock_voided_lot(db: AsyncSession, product_id: int, lot_number: str) -> Optional[Lot]:
+    """Lotto esistente da riusare: ha movimenti e sono tutti annullati (D67). Altrimenti None.
+
+    Dopo un carico annullato la stessa merce si ricarica con lo stesso numero di lotto. Lock nello
+    stesso ordine di app.api.v1.movements (prodotto, poi lotto): niente stallo con uno scarico o un
+    annullamento contemporaneo, e due carichi insieme non riusano entrambi il lotto.
+    """
+    await db.execute(select(Product.id).where(Product.id == product_id).with_for_update(read=True, key_share=True))
+    result = await db.execute(
+        select(Lot)
+        .where(Lot.product_id == product_id, Lot.lot_number == lot_number)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    lot = result.scalar_one_or_none()
+    if lot is None:
+        return None
+    voided = (await db.execute(select(Movement.voided_at).where(Movement.lot_id == lot.id))).scalars().all()
+    return lot if voided and all(voided) else None
+
+
 async def _create_lot_with_movement(
     db: AsyncSession,
     product_id: int,
@@ -581,6 +618,7 @@ async def _create_lot_with_movement(
     no_expiry: bool,
     document_id: int,
     note: Optional[str] = None,
+    created_by: Optional[int] = None,
 ) -> tuple[Lot, Movement]:
     """Crea un lotto e il relativo movimento di carico (IN), in un'unica transazione.
 
@@ -588,22 +626,29 @@ async def _create_lot_with_movement(
 
     Solleva LotAlreadyExists se (product_id, lot_number) esiste già: prima con il controllo
     applicativo (primo filtro), poi con il vincolo UNIQUE del DB (migrazione 012), che copre
-    anche due richieste concorrenti sullo stesso lotto.
+    anche due richieste concorrenti sullo stesso lotto. Un lotto con i soli movimenti annullati
+    si riusa, con quantità, fornitore e scadenza del carico nuovo (D67).
     Usa flush (non commit) per permettere il rollback totale del chiamante.
     """
     # Primo filtro applicativo; il vincolo UNIQUE del DB resta la garanzia finale.
     if await _lot_exists(db, product_id, lot_number):
-        raise LotAlreadyExists(lot_number)
-
-    lot = Lot(
-        product_id=product_id,
-        supplier_id=supplier_id,
-        quantity=quantity,
-        expiry_date=expiry_date,
-        no_expiry=no_expiry,
-        lot_number=lot_number,
-    )
-    db.add(lot)
+        lot = await _lock_voided_lot(db, product_id, lot_number)
+        if lot is None:
+            raise LotAlreadyExists(lot_number)
+        lot.supplier_id = supplier_id
+        lot.quantity = quantity
+        lot.expiry_date = expiry_date
+        lot.no_expiry = no_expiry
+    else:
+        lot = Lot(
+            product_id=product_id,
+            supplier_id=supplier_id,
+            quantity=quantity,
+            expiry_date=expiry_date,
+            no_expiry=no_expiry,
+            lot_number=lot_number,
+        )
+        db.add(lot)
     try:
         await db.flush()  # ottiene lot.id senza committare
     except IntegrityError as exc:
@@ -619,6 +664,7 @@ async def _create_lot_with_movement(
         type="IN",
         quantity=quantity,
         note=note or f"Carico da documento {document_id}",
+        created_by=created_by,
     )
     db.add(movement)
     await db.flush()  # ottiene movement.id
@@ -642,7 +688,8 @@ async def create_lots(
     transizione stato documento reviewed -> linked. Qualsiasi errore
     provoca rollback totale. L'idempotenza e' garantita dalla
     transizione atomica reviewed -> linked e da un documento gia'
-    collegato che restituisce 200 con il risultato esistente.
+    collegato che restituisce 200 con il risultato esistente, o 409
+    se nel frattempo il carico e' stato annullato (D67).
     """
     # --- Carica documento ------------------------------------------------
     result = await db.execute(select(Document).where(Document.id == document_id))
@@ -652,6 +699,12 @@ async def create_lots(
 
     # --- Se già collegato, restituisce esistente (idempotente) ---------
     if document.status == "linked":
+        # Risposta persa e carico annullato nel frattempo: "lotti creati" sarebbe falso.
+        if await _load_voided(db, document_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "load_voided", "message": VOIDED_LOAD_MESSAGE},
+            )
         response_data = await _build_create_lots_response(db, document_id)
         return JSONResponse(status_code=200, content=response_data.model_dump())
 
@@ -826,6 +879,7 @@ async def create_lots(
                 item["noExpiry"],
                 document_id,
                 note,
+                created_by=current_user.id,
             )
         except LotAlreadyExists:
             # Rollback totale tramite get_db (eccezione dell'endpoint): nessun prodotto, lotto o
@@ -917,12 +971,14 @@ async def delete_document(
 
     canDelete: qualsiasi documento. canCreate (operatore): solo un documento in "ocr_error"
     (D42), che non ha lotti e altrimenti resterebbe senza uscita in cronologia.
+    Nessuno elimina un documento da cui è stata caricata merce: è la prova di origine (D67).
     """
     capabilities = current_user.get_capabilities()
     can_delete = CapabilityEnum.CAN_DELETE in capabilities
     if not can_delete and CapabilityEnum.CAN_CREATE not in capabilities:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permesso richiesto: {CapabilityEnum.CAN_DELETE.value}")
-    result = await db.execute(select(Document).where(Document.id == document_id))
+    # Riga bloccata: un carico confermato nello stesso istante si vede nel controllo qui sotto.
+    result = await db.execute(select(Document).where(Document.id == document_id).with_for_update())
     document = result.scalar_one_or_none()
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento non trovato")
@@ -932,14 +988,32 @@ async def delete_document(
             detail="Puoi eliminare solo i documenti con errore OCR; per gli altri serve un amministratore.",
         )
 
-    # Delete file from disk (solo dentro UPLOAD_DIR; un percorso non valido non cancella nulla, e
-    # un file usato da un altro documento resta).
+    has_movements = (
+        await db.execute(select(Movement.id).where(Movement.document_id == document_id).limit(1))
+    ).first()
+    if document.status == "linked" or has_movements:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "document_in_use",
+                "message": "Il documento non si può eliminare: da qui è stata caricata della merce e resta per la "
+                "tracciabilità. Se il carico è sbagliato, annulla i suoi movimenti.",
+            },
+        )
+
+    # Il file sta solo dentro UPLOAD_DIR: un percorso non valido non cancella nulla.
     try:
         full_path = document_file_path(document.storage_path)
     except InvalidStoragePath:
         full_path = None
-    if full_path and os.path.exists(full_path) and not await _file_used_by_others(db, document_id, full_path):
-        os.remove(full_path)
 
     await db.delete(document)
     await db.commit()
+
+    # Solo a eliminazione confermata: se il commit fallisce il documento resta con il suo file (D67).
+    # Un file usato da un altro documento resta.
+    if full_path and os.path.exists(full_path) and not await _file_used_by_others(db, document_id, full_path):
+        try:
+            os.remove(full_path)
+        except OSError as exc:
+            logger.warning("Documento %s eliminato, file rimasto su disco: %s", document_id, type(exc).__name__)

@@ -177,6 +177,12 @@ export interface MovementListItem {
   product_unit?: string;
   lot_number?: string;
   supplier_name?: string;
+  /** Chi l'ha registrato; assente = sconosciuto. */
+  created_by_name?: string;
+  /** Annullamento (D67): con `voided_at` la riga resta in elenco ma non conta nella giacenza. */
+  voided_at?: string;
+  voided_by_name?: string;
+  void_reason?: string;
 }
 
 /** Input for creating a movement. */

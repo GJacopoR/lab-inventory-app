@@ -49,7 +49,7 @@ src/
 2. **Modal**: Enter quantity, production date (today each time the modal opens, editable; a date already changed is kept when the server refused for unverified allergens), shelf life, storage; the resulting expiry is shown before confirming (D43, `src/util/labelDates.ts`)
 3. **Create**: `POST /api/v1/recipes/{id}/preparations` (`recipeBackendRepository.createPreparationBackend`); the server computes lot code, expiry, operator, plant code and the label snapshot (PR-12b; before PR-12b the preparation was saved in IndexedDB)
 4. **Redirect**: Navigate to `/labels?prep=<id>` (backend preparation id)
-5. **Labels page**: Auto-opens preview modal once per `?prep=` id and triggers `window.print()` after 500ms, once. "Chiudi" removes `?prep=` with `navigate('/labels', { replace: true })`, so the modal does not reopen and Back does not return to it (D39)
+5. **Labels page**: Auto-opens preview modal once per `?prep=` id and, once the server has confirmed that the preparation is not voided (`useLabelPreview`, D67), triggers `window.print()` after 500ms, once. "Chiudi" removes `?prep=` with `navigate('/labels', { replace: true })`, so the modal does not reopen and Back does not return to it (D39)
 6. **Print**: User clicks "Stampa etichetta" or uses browser print. The print-only `.print-label` block is a portal on `<body>`, outside `#root`, hidden on screen; in print every other child of `<body>` is `display: none` and the label stays in normal flow (no `position: fixed`), so the PDF is one page in A6 and A4 (D40, `PRINT_LABEL_CSS`, `tests/e2e/label-print.spec.ts`)
 
 Two preview paths:
@@ -127,7 +127,7 @@ OCR errors (D42): the backend answers 422 (file not processable, including image
 
 State and errors are handled by `src/components/ui/DocumentReviewPanel.tsx`; API calls live in `src/repositories/documentOcrRepository.ts`. The in-browser Tesseract pipeline (`src/util/ocr.ts`, `useOCRReview`, `services/ocrApi.ts`, `*.traineddata`) and the local "Esegui OCR" / IndexedDB save flow were removed in PR-7 (audit D07); `src/api/legacyOcrGuard.test.ts` and a CI step prevent their return.
 
-Document files (D55): a document is created only by `POST /documents/upload`; the server sets path and status and accepts only PDF, PNG and JPEG (`POST /documents`, which took path, type and status from the client, was removed). `GET /documents/{id}/file` serves only PDF, PNG and JPEG inside `UPLOAD_DIR`, with `nosniff`; `DELETE` keeps a file that another document still uses; `GET /documents/{id}` returns the OCR fields empty without `canCreate` (Q14). Contract: `docs/documents-api-contract.md` §5.
+Document files (D55): a document is created only by `POST /documents/upload`; the server sets path and status and accepts only PDF, PNG and JPEG (`POST /documents`, which took path, type and status from the client, was removed). `GET /documents/{id}/file` serves only PDF, PNG and JPEG inside `UPLOAD_DIR`, with `nosniff`; `DELETE` is refused when goods were loaded from the document (409 `document_in_use`, D67), removes the file only after the commit and keeps a file that another document still uses; `GET /documents/{id}` returns the OCR fields empty without `canCreate` (Q14). Contract: `docs/documents-api-contract.md` §5.
 
 ## Data Model (Dexie)
 
@@ -227,7 +227,7 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
 | `POST /api/v1/recipes/{id}/archive`, `POST /api/v1/recipes/{id}/restore`, `DELETE /api/v1/recipes/{id}` (only without preparations, else 409) | `canDelete` |
 | `POST /api/v1/recipes/{id}/preparations` (expiry, lot code, operator, plant code and label snapshot computed by the server) | `canCreate` |
 | `GET /api/v1/preparations` (newest first, `recipe_id`, `include_voided`), `GET /api/v1/preparations/{id}` | `canRead` |
-| `POST /api/v1/preparations/{id}/void` (reason required; stays readable) | `canDelete` |
+| `POST /api/v1/preparations/{id}/void` (reason required; stays readable with `voided_at`, `voided_by_name`, `void_reason`) | `canDelete` |
 | `PATCH /api/v1/products/{id}` with `label_name`, `allergens`, `may_contain` (optional `seen_allergens`, `seen_may_contain`: 409 if the lists changed) | `canEdit` |
 | `POST /api/v1/products/{id}/allergens/confirm` (records date and user; 409 if the list changed, 422 without the explicit "no allergens" choice) | `canEdit` |
 
@@ -259,7 +259,7 @@ Client UI  →  Repository (productRepository/supplierRepository)
 
 | Entity | Endpoints | Auth |
 |--------|-----------|------|
-| Suppliers | `GET /api/v1/suppliers`, `GET /api/v1/suppliers/{id}`, `POST /api/v1/suppliers`, `PATCH /api/v1/suppliers/{id}`, `DELETE /api/v1/suppliers/{id}` | `canRead` / `canCreate` / `canEdit` / `canDelete` |
+| Suppliers | `GET /api/v1/suppliers`, `GET /api/v1/suppliers/{id}`, `POST /api/v1/suppliers`, `PATCH /api/v1/suppliers/{id}`, `DELETE /api/v1/suppliers/{id}` (409 `supplier_in_use` with lots or movements) | `canRead` / `canCreate` / `canEdit` / `canDelete` |
 | Products | `GET /api/v1/products`, `GET /api/v1/products/{id}`, `POST /api/v1/products`, `PATCH /api/v1/products/{id}`, `DELETE /api/v1/products/{id}` | `canRead` / `canCreate` / `canEdit` / `canDelete` |
 
 Backend models: `app/models.py` (`Supplier`, `Product`). Schemas: `app/schemas/supplier.py`, `app/schemas/product.py`. Alembic migration: `003_suppliers_products`.
@@ -292,15 +292,17 @@ Client UI  →  Repository (lotRepository)
 
 | Entity | Endpoints | Auth |
 |--------|-----------|------|
-| Lots | `GET /api/v1/lots`, `GET /api/v1/lots/{id}`, `POST /api/v1/lots`, `PATCH /api/v1/lots/{id}`, `DELETE /api/v1/lots/{id}` | `canRead` / `canCreate` / `canEdit` / `canDelete` |
+| Lots | `GET /api/v1/lots`, `GET /api/v1/lots/{id}`, `POST /api/v1/lots`, `PATCH /api/v1/lots/{id}`, `DELETE /api/v1/lots/{id}` (409 `lot_in_use` with movements, voided included) | `canRead` / `canCreate` / `canEdit` / `canDelete` |
 
 Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic migration: `004_lots`.
 
-**Stock integrity (PR-4).** The derived stock is the movement ledger (IN − OUT per product/lot, `GET /movements/stock`); `Lot.quantity` is not part of it. Outbound movements beyond the stock of the same (product, lot) row, and PATCH/DELETE that would make a row negative, are rejected with 409 `insufficient_stock`, serialized with row locks (`SELECT ... FOR UPDATE`). Full rules and error format: `docs/documents-api-contract.md` §7.
+**Stock integrity (PR-4).** The derived stock is the movement ledger (IN − OUT per product/lot, `GET /movements/stock`); `Lot.quantity` is not part of it. Outbound movements beyond the stock of the same (product, lot) row, and voiding a load whose goods were already used, are rejected with 409 `insufficient_stock`, serialized with row locks (`SELECT ... FOR UPDATE`). Full rules and error format: `docs/documents-api-contract.md` §7.
+
+**Voiding (D67, migration 016).** Movements are never deleted or rewritten: only the note can change, everything else is corrected with `POST /movements/{id}/void` (`canDelete`, reason of 3-500 characters) and a new movement. `movements` keeps `created_by`, `voided_at`, `voided_by` and `void_reason` (date and reason together, DB CHECK); rows older than the migration have no author. Every stock computation (`/movements/stock`, `/movements/stock-by-document`, `/inventory`, recipe availability, the check on unloads) skips voided rows; `GET /movements` still returns them in place, with who, when and why (`include_voided=false` leaves them out). A lot whose movements are all voided is reused by a new load with the same number (`_create_lot_with_movement`), so a wrong load can be voided and done again. The links from movements to lot, supplier and document, and from lots to supplier, are `ON DELETE RESTRICT`: deleting one that is in use answers 409. The page updates the voided row in place and asks for the reason in `VoidDialog`, shared with the Labels page (preparations): refusals stay in the dialog, no answer or a 5xx says that it may already be voided and the list is read again on close. The downgrade adds, for each voided movement, the opposite one with a note, so the stock does not change.
 
 **Movements page (D52).** `GET /movements` returns the newest movements first, each row with `created_at`, `product_name`, `product_unit`, `lot_number` and `supplier_name` (joins): the page no longer loads the first 50 products, suppliers and lots, and the per-id lookup `useProductNames` is gone; "Carica altri" passes `before_id` (id of the last row) until a page is shorter than 50. Rows are cards below `md` and a table from `md` up, only one of the two in the DOM. The "Nuovo movimento" dialog opens empty every time, shows its errors next to the button and stays open with what was typed; it sends one request per movement. "Non registrato" is said only when the phone is offline before sending; once the request has left, no answer or a 5xx means that the movement may already be recorded, and the list is reloaded on close. After a save, confirmed or not, the filters that would hide the new movement are removed. When the list cannot be read, the error and "Riprova" take the place of the previous rows and of "Carica altri". An OUT from an expired lot shows a warning and is not blocked.
 
-**DB constraints (PR-9, migration 012, audit D08).** PostgreSQL enforces the rules that were application-only: `UNIQUE (product_id, lot_number)` on lots, unique non-empty SKU (partial index), `movements.quantity > 0`, `movements.type IN ('IN','OUT')`, `lots.quantity >= 0`, and the known set of `documents.status` values. Quantities are `numeric(14,3)` in the DB and plain JSON numbers in the API (`asdecimal=False`). `Lot.quantity` is the lot's initial quantity: it is locked (409) once the lot has movements. Unhandled violations become 409 `integrity_conflict`; create-lots maps the lot/SKU uniqueness violations to 409 with `lineIndex`. The ORM models match the Alembic schema (`alembic check` runs in the CI `migrations` job). Read-only data check before upgrading: `python -m app.cli check-data` (`docs/runbook-m1b.md` §7).
+**DB constraints (PR-9, migration 012, audit D08).** PostgreSQL enforces the rules that were application-only: `UNIQUE (product_id, lot_number)` on lots, unique non-empty SKU (partial index), `movements.quantity > 0`, `movements.type IN ('IN','OUT')`, `lots.quantity >= 0`, and the known set of `documents.status` values. Quantities are `numeric(14,3)` in the DB and plain JSON numbers in the API (`asdecimal=False`). `Lot.quantity` is the lot's initial quantity: it is locked (409) once the lot has a movement that is not voided. Unhandled violations become 409 `integrity_conflict`; create-lots maps the lot/SKU uniqueness violations to 409 with `lineIndex`. The ORM models match the Alembic schema (`alembic check` runs in the CI `migrations` job). Read-only data check before upgrading: `python -m app.cli check-data` (`docs/runbook-m1b.md` §7).
 
 **Quantity fields of recipes and preparations (D50).** `NumberStepper` is a text field with the decimal
 keyboard: comma or dot, at most 3 decimals, no thousands separator (`src/util/decimal.ts`). An empty or

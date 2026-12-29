@@ -3,13 +3,13 @@ import {
   RecipeDetailView,
   RecipeSummary,
   NewPreparationInput,
+  PreparationView,
   createPreparationBackend,
   describeApiError,
   getRecipeBackend,
   listPreparationsBackend,
   listRecipesBackend,
 } from '../repositories/recipeBackendRepository';
-import { RecipePreparation } from '../domain/recipeTypes';
 
 /** Lista delle ricette (con `includeArchived` anche le archiviate) e dettaglio di una ricetta, dal backend (PR-12b). */
 export function useRecipes(includeArchived = false) {
@@ -54,7 +54,7 @@ export function useRecipes(includeArchived = false) {
 
 /** Preparazioni di una ricetta (etichette), dal backend (PR-12b). */
 export function usePreparations() {
-  const [preparations, setPreparations] = useState<RecipePreparation[]>([]);
+  const [preparations, setPreparations] = useState<PreparationView[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +62,7 @@ export function usePreparations() {
     setLoading(true);
     setError(null);
     try {
-      setPreparations((await listPreparationsBackend(recipeId)).map((p) => p.label));
+      setPreparations(await listPreparationsBackend(recipeId));
     } catch (err) {
       setError(describeApiError(err, 'Impossibile caricare le preparazioni'));
     } finally {
@@ -71,11 +71,15 @@ export function usePreparations() {
   }, []);
 
   /** Crea la preparazione sul server; gli errori (409, 422, 401…) arrivano al chiamante. */
-  const createPreparation = async (recipeId: number, input: NewPreparationInput): Promise<RecipePreparation> => {
-    const preparation = (await createPreparationBackend(recipeId, input)).label;
+  const createPreparation = async (recipeId: number, input: NewPreparationInput): Promise<PreparationView> => {
+    const preparation = await createPreparationBackend(recipeId, input);
     setPreparations((prev) => [preparation, ...prev]);
     return preparation;
   };
 
-  return { preparations, loading, error, loadPreparations, createPreparation, refresh: loadPreparations };
+  /** Preparazione riletta dal server (es. annullata da un altro telefono, D67): cambia la riga dov'è. Un annullamento non si disfa. */
+  const replacePreparation = (fresh: PreparationView) =>
+    setPreparations((prev) => prev.map((p) => (p.id === fresh.id && !p.voidedAt ? fresh : p)));
+
+  return { preparations, loading, error, loadPreparations, createPreparation, replacePreparation, refresh: loadPreparations };
 }

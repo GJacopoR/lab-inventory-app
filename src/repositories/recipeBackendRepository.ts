@@ -73,6 +73,8 @@ export interface PreparationView {
   recipeId: number;
   lotCode: string;
   voidedAt: string | null;
+  voidedByName: string | null;
+  voidReason: string | null;
   /** Dati dell'etichetta, immutabili, nella forma attesa da LabelPreviewModal. */
   label: RecipePreparation;
 }
@@ -147,7 +149,15 @@ export function mapPreparation(d: any): PreparationView {
     producedAt: toLocalDisplayDate(d.label.producedAt),
     expiresAt: toLocalDisplayDate(d.label.expiresAt),
   };
-  return { id: d.id, recipeId: d.recipe_id, lotCode: d.lot_code, voidedAt: d.voided_at ?? null, label };
+  return {
+    id: d.id,
+    recipeId: d.recipe_id,
+    lotCode: d.lot_code,
+    voidedAt: d.voided_at ?? null,
+    voidedByName: d.voided_by_name ?? null,
+    voidReason: d.void_reason ?? null,
+    label,
+  };
 }
 
 /** Ricette attive (tutte le pagine), con `includeArchived` anche quelle archiviate. */
@@ -213,6 +223,11 @@ export async function listPreparationsBackend(recipeId?: number): Promise<Prepar
 
 export async function getPreparationBackend(id: number): Promise<PreparationView> {
   return mapPreparation((await apiClient.get(`/preparations/${id}`)).data);
+}
+
+/** Annulla una preparazione (canDelete): resta in archivio con autore, data e motivo. */
+export async function voidPreparationBackend(id: number, reason: string): Promise<PreparationView> {
+  return mapPreparation((await apiClient.post(`/preparations/${id}/void`, { reason })).data);
 }
 
 export async function getProductLabelBackend(productId: number): Promise<ProductLabelData> {

@@ -111,7 +111,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 - **Route protection** (`ProtectedRoute.tsx`): `/settings` blocked for non-admin roles
 - **Navigation filtering** (`AuthenticatedShell.tsx`): Settings link hidden for non-admin
-- **UI action visibility** (`Recipes.tsx`, `RecipeDetail.tsx`, `Documents.tsx`, `Movements.tsx`): Create/Edit/Delete buttons hidden based on `canCreate`/`canEdit`/`canDelete`. `InventoryTable.tsx` is read-only for every role since PR-6 (no lot actions)
+- **UI action visibility** (`Recipes.tsx`, `RecipeDetail.tsx`, `Documents.tsx`, `Movements.tsx`, `Labels.tsx`): Create/Edit/Delete/Void buttons hidden based on `canCreate`/`canEdit`/`canDelete`. `InventoryTable.tsx` is read-only for every role since PR-6 (no lot actions)
 - **Runtime guards**: All handler functions check capabilities before executing mutations (e.g., `handleUploadDocument`); the backend enforces the same capabilities on every endpoint
 
 **Key enforcement points**:
@@ -121,7 +121,8 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 - Recipes create button: `canCreate` required
 - Recipe preparation form: `canCreate` required
 - Allergens window (`ProductLabelModal`): save and confirm need `canEdit` (operatore, admin); lettura gets 403
-- Documents: delete a document in `ocr_error` (panel "Elimina documento" and history "Elimina"): `canCreate`; any other document only `canDelete` (backend `DELETE /documents/{id}`, D42)
+- Documents: delete a document in `ocr_error` (panel "Elimina documento" and history "Elimina"): `canCreate`; any other document only `canDelete` (backend `DELETE /documents/{id}`, D42), and nobody deletes one from which goods were loaded (409, D67)
+- Movements "Annulla movimento" and Labels "Annulla preparazione" (`VoidDialog`, reason required): `canDelete`. Lots and suppliers with movements are never deleted (409, D67)
 - Documents review "Crea lotti" (`DocumentReviewPanel`): `canCreate` required; OCR result and review endpoints require `canCreate` on the backend (decision Q14)
 
 ## Critical Invariants
@@ -131,10 +132,11 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 3. Service worker registration is **inline in index.html** (not auto-injected) - detects `/lab-inventory-app/` path at runtime
 4. Manifest uses **relative paths** (`.`) for GitHub Pages compatibility
 5. Build with `GITHUB_PAGES=true` for correct base paths
-6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present, once per preparation; closing the preview removes `?prep=` (replace) so it never reopens (D39). With a new app version waiting nothing prints until "Aggiorna ora" (D62): print only through `printIfCurrent` (`src/util/appUpdate.ts`)
+6. Recipe preparations auto-print on Labels page via `window.print()` after 500ms when `?prep=` URL param present, once per preparation; closing the preview removes `?prep=` (replace) so it never reopens (D39). With a new app version waiting nothing prints until "Aggiorna ora" (D62): print only through `printIfCurrent` (`src/util/appUpdate.ts`). A voided preparation is not printed by the app (D67): no auto-print, button disabled, screen-only warning. Another device may have voided it: every preview opened from a list goes through `useLabelPreview`, which reads the preparation again before printing and does not print without an answer from the server
 7. Demo seed data (`src/seeds/seedData.ts`, `seedDemoInventory`) is written **only in development builds**; production builds never seed and Dexie has no `users` table (audit D29).
-8. **Vincoli DB (PR-9, migrazione 012)**: lotti univoci per `(product_id, lot_number)`, SKU univoco se valorizzato, quantità `numeric(14,3)` esposte come numeri JSON, `Lot.quantity` bloccata dopo il primo movimento. Un lotto creato da un documento ha una scadenza o la scelta esplicita `lots.no_expiry` (migrazione 015, D66): mai dedurla per i lotti esistenti, in migrazioni, import o seed. Lotti e movimenti sono sempre nell'unità del prodotto (`products.default_unit`): una quantità scritta in un'altra unità passa da `backend/app/units.py` (stesse regole in `src/util/units.ts`), che converte solo kg/g e l/ml e altrimenti rifiuta (D47). I modelli ORM devono coincidere con lo schema Alembic (`alembic check` nel job CI `migrations`): ogni modifica allo schema passa da una nuova revisione Alembic con i modelli allineati.
+8. **Vincoli DB (PR-9, migrazione 012)**: lotti univoci per `(product_id, lot_number)`, SKU univoco se valorizzato, quantità `numeric(14,3)` esposte come numeri JSON, `Lot.quantity` bloccata dopo il primo movimento non annullato. Un lotto creato da un documento ha una scadenza o la scelta esplicita `lots.no_expiry` (migrazione 015, D66): mai dedurla per i lotti esistenti, in migrazioni, import o seed. Lotti e movimenti sono sempre nell'unità del prodotto (`products.default_unit`): una quantità scritta in un'altra unità passa da `backend/app/units.py` (stesse regole in `src/util/units.ts`), che converte solo kg/g e l/ml e altrimenti rifiuta (D47). I modelli ORM devono coincidere con lo schema Alembic (`alembic check` nel job CI `migrations`): ogni modifica allo schema passa da una nuova revisione Alembic con i modelli allineati.
 9. **Dipendenze del backend (PR-11)**: Python 3.12 in immagine e CI; ogni versione è fissata in `backend/requirements.lock` (`scripts/backend-lock.sh`) e controllata da `scripts/backend-audit.sh` (job CI `deps-audit`, eccezioni motivate in `backend/audit-ignore.txt`). Nessuna dipendenza nuova senza approvazione dell'utente. Il codice del backend resta compatibile anche con Python 3.9 e le vecchie versioni di `backend/.venv` finché la demo non viene aggiornata.
+10. **Movimenti (D67)**: un movimento non si elimina né si riscrive (cambia solo la nota), si annulla con autore e motivo (`POST /movements/{id}/void`); ogni query di giacenza esclude gli annullati (`Movement.voided_at.is_(None)`).
 
 **Cache note**: After broken deployments, users may need hard refresh or clear site data to remove stale service workers.
 

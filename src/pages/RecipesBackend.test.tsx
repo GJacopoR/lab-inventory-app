@@ -1,7 +1,7 @@
 // PR-12b: stati di errore e di caricamento di Ricette, dettaglio ed Etichette (nessuna schermata bianca).
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 vi.mock('../auth/AuthContext', () => ({
@@ -20,6 +20,7 @@ vi.mock('../repositories/recipeBackendRepository', async (importOriginal) => {
     listPreparationsBackend: vi.fn(),
     getPreparationBackend: vi.fn(),
     createPreparationBackend: vi.fn(),
+    voidPreparationBackend: vi.fn(),
     getProductLabelBackend: vi.fn(),
     confirmProductAllergensBackend: vi.fn(),
   };
@@ -28,6 +29,8 @@ vi.mock('../repositories/productRepository', () => ({
   listProductsFromBackend: vi.fn(async () => [{ id: 11, name: 'Farina 00', defaultUnit: 'kg' }]),
 }));
 
+import backendResponse from '../test/fixtures/backendPreparation.json';
+import { useCapabilities } from '../auth/AuthContext';
 import * as repo from '../repositories/recipeBackendRepository';
 import Recipes, { validateRecipeForm } from './Recipes';
 import RecipeDetail from './RecipeDetail';
@@ -40,6 +43,8 @@ beforeEach(() => {
   vi.mocked(repo.getRecipeBackend).mockReset();
   vi.mocked(repo.createRecipeBackend).mockReset();
   vi.mocked(repo.listPreparationsBackend).mockReset().mockResolvedValue([]);
+  // Rilettura all'apertura dell'anteprima (D67): la preparazione è ancora valida.
+  vi.mocked(repo.getPreparationBackend).mockReset().mockResolvedValue(repo.mapPreparation(backendResponse));
 });
 
 describe('Ricette', () => {
@@ -307,5 +312,220 @@ describe('Etichette', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' })).toBeNull());
     print.mockRestore();
+  });
+});
+
+describe('Preparazioni annullate (D67)', () => {
+  const caps = { canRead: true, canCreate: true, canEdit: true, canDelete: false, canAccessSettings: false, canPrintLabels: true };
+  const voidFields = { voidedAt: '2026-03-11T08:00:00Z', voidedByName: 'anna', voidReason: 'etichetta errata' };
+  const views = async () => {
+    const valid = repo.mapPreparation((await import('../test/fixtures/backendPreparation.json')).default);
+    return { valid, voided: { ...valid, ...voidFields } };
+  };
+  const renderLabels = (url = '/labels') => render(<MemoryRouter initialEntries={[url]}><Labels /></MemoryRouter>);
+  const byAnna = /da anna il 11\/03\/2026 alle \d{2}:\d{2}: etichetta errata/;
+
+  beforeEach(() => {
+    vi.mocked(useCapabilities).mockReturnValue(caps);
+  });
+
+  it('un amministratore annulla dalla lista: stessa finestra, poi la scheda dice chi, quando e perché', async () => {
+    const { valid, voided } = await views();
+    vi.mocked(useCapabilities).mockReturnValue({ ...caps, canDelete: true });
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([valid]);
+    vi.mocked(repo.voidPreparationBackend).mockReset().mockResolvedValue(voided);
+    renderLabels();
+    fireEvent.click(await screen.findByRole('button', { name: 'Annulla preparazione' }));
+    expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' }), 'il tocco non apre anche l\'anteprima').toBeNull();
+    for (const text of [/Pane al latte/, /L20260310-01/, /5 kg/, /10\/0?3\/2026/]) {
+      expect(screen.getByTestId('void-dialog')).toHaveTextContent(text);
+    }
+    fireEvent.change(screen.getByLabelText('Motivo *'), { target: { value: 'etichetta errata' } });
+    fireEvent.submit(screen.getByTestId('void-dialog'));
+    await waitFor(() => expect(screen.queryByTestId('void-dialog')).toBeNull());
+    expect(repo.voidPreparationBackend).toHaveBeenCalledWith(42, 'etichetta errata');
+    expect(screen.getByTestId('preparation-card')).toHaveTextContent(byAnna);
+    expect(screen.queryByRole('button', { name: 'Annulla preparazione' })).toBeNull();
+  });
+
+  it('chi non può eliminare non vede il pulsante', async () => {
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([(await views()).valid]);
+    renderLabels();
+    await screen.findByTestId('preparation-card');
+    expect(screen.queryByRole('button', { name: 'Annulla preparazione' })).toBeNull();
+  });
+
+  it('?prep= di una preparazione annullata: avviso, nessuna stampa automatica, pulsante disattivato', async () => {
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([(await views()).voided]);
+    const print = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+    renderLabels('/labels?prep=42');
+    const notice = await screen.findByTestId('label-voided');
+    expect(notice).toHaveTextContent('non usare questa etichetta');
+    expect(notice).toHaveTextContent(byAnna);
+    expect(screen.getByRole('button', { name: 'Stampa etichetta' })).toBeDisabled();
+    await new Promise((r) => setTimeout(r, 900));
+    expect(print).not.toHaveBeenCalled();
+    print.mockRestore();
+  });
+
+  it('dal dettaglio della ricetta: riga segnalata e stesso avviso in anteprima', async () => {
+    vi.mocked(repo.getRecipeBackend).mockResolvedValue({
+      id: 7, name: 'Pane al latte', expectedYield: 5, yieldUnit: 'kg', ingredientCount: 0, preparationCount: 1, ingredients: [],
+    });
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([(await views()).voided]);
+    render(
+      <MemoryRouter initialEntries={['/recipes/7']}>
+        <Routes><Route path="/recipes/:id" element={<RecipeDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(byAnna)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Lotto L20260310-01'));
+    expect(await screen.findByTestId('label-voided')).toHaveTextContent(byAnna);
+    expect(screen.getByRole('button', { name: 'Stampa etichetta' })).toBeDisabled();
+  });
+
+  describe('annullata da un altro telefono con l\'elenco già aperto', () => {
+    const print = vi.fn();
+    const get = vi.mocked(repo.getPreparationBackend);
+    const printButton = () => screen.getByRole('button', { name: 'Stampa etichetta' });
+    const openPreview = async () => fireEvent.click(await screen.findByText('Lotto L20260310-01'));
+    /** L'anteprima resta aperta più di un minuto. */
+    const later = () => vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+
+    beforeEach(async () => {
+      print.mockReset();
+      vi.stubGlobal('print', print);
+      vi.mocked(repo.listPreparationsBackend).mockResolvedValue([(await views()).valid]);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+
+    it.each(['Etichette', 'ricetta'])('%s: l\'apertura la rilegge, avvisa, spegne la stampa e aggiorna l\'elenco', async (page) => {
+      get.mockResolvedValue((await views()).voided);
+      if (page === 'Etichette') renderLabels();
+      else {
+        vi.mocked(repo.getRecipeBackend).mockResolvedValue({
+          id: 7, name: 'Pane al latte', expectedYield: 5, yieldUnit: 'kg', ingredientCount: 0, preparationCount: 1, ingredients: [],
+        });
+        render(
+          <MemoryRouter initialEntries={['/recipes/7']}>
+            <Routes><Route path="/recipes/:id" element={<RecipeDetail />} /></Routes>
+          </MemoryRouter>,
+        );
+      }
+      await openPreview();
+      expect(printButton()).toBeDisabled();
+      expect(await screen.findByTestId('label-voided')).toHaveTextContent(byAnna);
+      expect(get).toHaveBeenCalledWith(42);
+      fireEvent.click(printButton());
+      expect(print).not.toHaveBeenCalled();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+      expect(screen.getByText(byAnna)).toBeInTheDocument();
+    });
+
+    it('stampa spenta finché il server non risponde; se è valida il tocco stampa subito, senza rileggere', async () => {
+      let answer: (view: repo.PreparationView) => void = () => undefined;
+      get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      renderLabels();
+      await openPreview();
+      expect(printButton()).toBeDisabled();
+      expect(screen.getByRole('status')).toHaveTextContent('ancora valida');
+      answer((await views()).valid);
+      await waitFor(() => expect(printButton()).toBeEnabled());
+      expect(screen.queryByRole('status')).toBeNull();
+      fireEvent.click(printButton());
+      expect(print).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+
+    it('?prep=: la stampa automatica aspetta la rilettura e non parte se è annullata', async () => {
+      let answer: (view: repo.PreparationView) => void = () => undefined;
+      get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      renderLabels('/labels?prep=42');
+      expect(await screen.findByRole('heading', { name: 'Anteprima etichetta' })).toBeInTheDocument();
+      await new Promise((r) => setTimeout(r, 700));
+      expect(print).not.toHaveBeenCalled();
+      answer((await views()).voided);
+      expect(await screen.findByTestId('label-voided')).toBeInTheDocument();
+      await new Promise((r) => setTimeout(r, 700));
+      expect(print).not.toHaveBeenCalled();
+    });
+
+    it('?prep=: chi tocca "Stampa etichetta" appena si accende stampa una volta sola', async () => {
+      let answer: (view: repo.PreparationView) => void = () => undefined;
+      get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      renderLabels('/labels?prep=42');
+      await screen.findByRole('heading', { name: 'Anteprima etichetta' });
+      await act(async () => answer((await views()).valid));
+      await new Promise((r) => setTimeout(r, 200)); // dentro i 500 ms della stampa automatica
+      fireEvent.click(printButton());
+      await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setTimeout(r, 900));
+      expect(print).toHaveBeenCalledTimes(1);
+    });
+
+    it('risposta lenta arrivata dopo l\'annullamento fatto da qui: la scheda resta annullata', async () => {
+      const { valid, voided } = await views();
+      vi.mocked(useCapabilities).mockReturnValue({ ...caps, canDelete: true });
+      vi.mocked(repo.voidPreparationBackend).mockReset().mockResolvedValue(voided);
+      let answer: (view: repo.PreparationView) => void = () => undefined;
+      get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      renderLabels();
+      await openPreview();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+      fireEvent.click(screen.getByRole('button', { name: 'Annulla preparazione' }));
+      fireEvent.change(screen.getByLabelText('Motivo *'), { target: { value: 'etichetta errata' } });
+      fireEvent.submit(screen.getByTestId('void-dialog'));
+      await waitFor(() => expect(screen.getByTestId('preparation-card')).toHaveTextContent(byAnna));
+      await act(async () => answer(valid));
+      expect(screen.getByTestId('preparation-card')).toHaveTextContent(byAnna);
+    });
+
+    it('anteprima rimasta aperta: il tocco la rilegge e un\'etichetta annullata intanto non si stampa', async () => {
+      renderLabels();
+      await openPreview();
+      await waitFor(() => expect(printButton()).toBeEnabled());
+      later();
+      get.mockResolvedValue((await views()).voided);
+      fireEvent.click(printButton());
+      expect(await screen.findByTestId('label-voided')).toHaveTextContent(byAnna);
+      expect(printButton()).toBeDisabled();
+      expect(print).not.toHaveBeenCalled();
+    });
+
+    it('anteprima chiusa durante la rilettura: non si stampa e non si riapre', async () => {
+      const { valid } = await views();
+      renderLabels();
+      await openPreview();
+      await waitFor(() => expect(printButton()).toBeEnabled());
+      later();
+      let answer: (view: repo.PreparationView) => void = () => undefined;
+      get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      fireEvent.click(printButton());
+      fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+      await act(async () => answer(valid));
+      expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' })).toBeNull();
+      expect(print).not.toHaveBeenCalled();
+    });
+
+    it('server che non risponde: niente stampa, nemmeno automatica; tornata la rete il tocco stampa una volta', async () => {
+      get.mockRejectedValue(new Error('Network Error'));
+      renderLabels('/labels?prep=42');
+      expect(await screen.findByTestId('label-check-failed')).toHaveTextContent('Il server non risponde');
+      await new Promise((r) => setTimeout(r, 700));
+      fireEvent.click(printButton());
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      expect(await screen.findByTestId('label-check-failed')).toBeInTheDocument();
+      expect(print).not.toHaveBeenCalled();
+
+      get.mockResolvedValue((await views()).valid);
+      fireEvent.click(printButton());
+      await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+      expect(screen.queryByTestId('label-check-failed')).toBeNull();
+      await new Promise((r) => setTimeout(r, 700));
+      expect(print).toHaveBeenCalledTimes(1);
+    });
   });
 });
