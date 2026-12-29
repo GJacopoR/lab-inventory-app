@@ -87,6 +87,27 @@ describe('apiClient interceptor', () => {
     expect(getAccessToken()).toBe('vecchio');
   });
 
+  it.each([429, 503])('401 e refresh con %i: nessun logout, e "online" non viene annunciato', async (status) => {
+    // D57: l'annuncio faceva ripartire /auth/me, che riceveva un altro 401, e così via.
+    setAccessToken('vecchio');
+    apiClient.defaults.adapter = ((config) => respond(config, 401)) as AxiosAdapter;
+    vi.spyOn(axios, 'post').mockImplementation((_u, _b, cfg) =>
+      Promise.reject(new AxiosError(`HTTP ${status}`, String(status), cfg as never, {}, { status, data: '<html></html>', headers: {}, statusText: '', config: cfg } as never)),
+    );
+    await expect(apiClient.get('/lots')).rejects.toBeDefined();
+    await expect(apiClient.get('/lots')).rejects.toBeDefined();
+    expect(events).toEqual(['auth:offline', 'auth:offline']);
+    expect(getAccessToken()).toBe('vecchio');
+  });
+
+  it('password sbagliata dopo un periodo offline: il server risponde, quindi si torna online', async () => {
+    apiClient.defaults.adapter = networkError as AxiosAdapter;
+    await expect(apiClient.post('/auth/login', {})).rejects.toBeDefined();
+    apiClient.defaults.adapter = ((config) => respond(config, 401)) as AxiosAdapter;
+    await expect(apiClient.post('/auth/login', {})).rejects.toBeDefined();
+    expect(events).toEqual(['auth:offline', 'auth:online']);
+  });
+
   it('401 sugli endpoint di autenticazione: nessun refresh (niente loop)', async () => {
     apiClient.defaults.adapter = ((config) => respond(config, 401)) as AxiosAdapter;
     const post = vi.spyOn(axios, 'post');

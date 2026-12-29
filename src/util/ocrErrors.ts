@@ -3,6 +3,8 @@
 // Prima ogni 502 diventava "Servizio temporaneamente non disponibile. Riprova più tardi.",
 // anche per una foto troppo grande, dove riprovare non serve.
 
+import { TOO_MANY_REQUESTS_MESSAGE } from './online';
+
 export type OcrErrorKind = 'file' | 'ocr-failed' | 'unreachable' | 'timeout' | 'network' | 'other';
 
 export interface OcrErrorInfo {
@@ -21,6 +23,7 @@ export function describeOcrError(err: any): OcrErrorInfo {
   if (status === 403) return { kind: 'other', message: 'Non hai i permessi per eseguire l\'OCR.' };
   if (status === 409) return { kind: 'other', message: text || 'Elaborazione OCR già in corso per questo documento.' };
   if (status === 404) return { kind: 'other', message: text || 'Documento non trovato.' };
+  if (status === 429) return { kind: 'other', message: text || TOO_MANY_REQUESTS_MESSAGE };
   if (status >= 400 && status < 500) {
     return {
       kind: 'file',

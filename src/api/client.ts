@@ -34,9 +34,11 @@ let pendingRequests: Array<{ resolve: (token: string) => void; reject: (error: u
  * `auth:online` alla prima risposta riuscita dopo. Un 401 non è mai "offline".
  */
 let offlineSignaled = false;
-function signalOffline() {
+/** `detail` è l'errore: l'app ne ricava il motivo (rete, 5xx, 429), D57. Anche per useAuth: chi mostra
+ *  il banner senza passare di qui non riceve poi `auth:online`, e il banner resta. */
+export function signalOffline(error: unknown) {
   offlineSignaled = true;
-  window.dispatchEvent(new CustomEvent('auth:offline'));
+  window.dispatchEvent(new CustomEvent('auth:offline', { detail: error }));
 }
 function signalOnline() {
   if (offlineSignaled) {
@@ -77,8 +79,10 @@ apiClient.interceptors.response.use(
     return response;
   },
   async (error: AxiosError) => {
-    if (error.response) signalOnline(); // il server ha risposto: la rete c'è
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+    // Il server ha risposto: la rete c'è. Con un 401 decide il rinnovo qui sotto: segnalarla prima
+    // rilanciava /auth/me a ogni rinnovo rifiutato (429), in una catena senza fine (D57).
+    if (error.response && error.response.status !== 401) signalOnline();
 
     // Only handle 401 on API calls (not on auth endpoints themselves)
     if (error.response?.status === 401 && !originalRequest._retry) {
@@ -89,6 +93,7 @@ apiClient.interceptors.response.use(
       if (isAuthEndpoint) {
         // Clear token on auth endpoint failure
         setAccessToken(null);
+        signalOnline();
         return Promise.reject(error);
       }
 
@@ -139,11 +144,12 @@ apiClient.interceptors.response.use(
         if (refreshStatus === 401 || refreshStatus === 403) {
           // Sessione davvero finita: token via e ritorno al login.
           setAccessToken(null);
+          signalOnline();
           window.dispatchEvent(new CustomEvent('auth:unauthorized'));
         } else {
-          // Rete assente o server in errore: NON è una sessione scaduta, l'utente resta dentro
-          // e la richiesta si potrà ripetere quando il server risponde.
-          signalOffline();
+          // Rete assente, server in errore o troppe richieste (429): NON è una sessione scaduta,
+          // l'utente resta dentro e la richiesta si potrà ripetere quando il server risponde.
+          signalOffline(refreshError);
         }
         return Promise.reject(refreshError);
       } finally {
@@ -153,7 +159,7 @@ apiClient.interceptors.response.use(
 
     // Nessuna risposta (rete assente, timeout): server non raggiungibile
     if (!error.response) {
-      signalOffline();
+      signalOffline(error);
     }
 
     return Promise.reject(error);

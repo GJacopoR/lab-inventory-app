@@ -85,3 +85,39 @@ test('smoke: lan-smoke.mjs controlla TUTTI gli elenchi del backend, con e senza 
   assert.match(smoke, /for \(const slash of \['', '\/'\]\)/);
   assert.match(smoke, /redirect: 'manual'/);
 });
+
+/** Direttive di un file nginx, senza commenti né righe vuote. */
+const directives = (src) => src.split('\n').map((l) => l.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean);
+
+test('limiti (D57): i due inventory-limits.conf dichiarano le stesse zone', () => {
+  const lan = directives(read('deploy/lan/nginx/inventory-limits.conf'));
+  assert.ok(lan.length > 0);
+  assert.deepEqual(directives(read('nginx/inventory-limits.conf')), lan);
+});
+
+test('limiti (D57): numeri per tutto il laboratorio, login separato dal rinnovo, risposta 429', () => {
+  const limits = directives(read('deploy/lan/nginx/inventory-limits.conf'));
+  const zones = limits
+    .map((l) => l.match(/^limit_req_zone (\S+) zone=(\w+):10m rate=(\d+)r\/m;$/))
+    .filter(Boolean)
+    .map((m) => [m[2], m[1], Number(m[3])]);
+  assert.deepEqual(zones, [
+    ['login_limit', '$inventory_login_key', 20],
+    ['session_limit', '$inventory_session_key', 120],
+    ['api_limit', '$binary_remote_addr', 1200],
+  ]);
+  assert.ok(limits.includes('limit_req_status 429;'));
+  // Chiavi complementari: il login conta solo nella sua zona, il rinnovo solo nell'altra.
+  const block = (name) => {
+    const start = limits.indexOf(`map $uri $${name} {`);
+    assert.ok(start >= 0, `map di ${name} attesa`);
+    return limits.slice(start + 1, limits.indexOf('}', start));
+  };
+  assert.deepEqual(block('inventory_login_key'), ['default "";', '~^/api/v1/auth/login/?$ $binary_remote_addr;']);
+  assert.deepEqual(block('inventory_session_key'), ['default $binary_remote_addr;', '~^/api/v1/auth/login/?$ "";']);
+  // Le due configurazioni usano queste zone, con le stesse raffiche.
+  for (const f of ['deploy/lan/nginx/inventory.conf.template', 'nginx/inventory.conf']) {
+    const used = [...read(f).matchAll(/^\s*limit_req zone=(\w+) burst=(\d+) nodelay;/gm)].map((m) => [m[1], Number(m[2])]);
+    assert.deepEqual(used, [['api_limit', 200], ['login_limit', 10], ['session_limit', 40]], f);
+  }
+});

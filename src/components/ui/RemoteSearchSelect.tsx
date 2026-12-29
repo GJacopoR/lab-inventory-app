@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { TOO_MANY_REQUESTS_MESSAGE } from '../../util/online';
 
 /** Attesa dopo l'ultimo tasto prima di interrogare il backend. */
 export const REMOTE_SEARCH_DEBOUNCE_MS = 300;
@@ -79,6 +80,7 @@ export function RemoteSearchSelect<T>({
   const [results, setResults] = useState<RemoteOption<T>[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0); // "Riprova" dopo una ricerca non riuscita (D57)
   const [resolvedLabel, setResolvedLabel] = useState<string | null>(null);
   const seq = useRef(0);
   const searchRef = useRef(search);
@@ -114,9 +116,11 @@ export function RemoteSearchSelect<T>({
         setError(
           status === 401
             ? 'Sessione scaduta: accedi di nuovo.'
-            : err?.response
-              ? `Ricerca non riuscita (HTTP ${status}).`
-              : 'Ricerca non riuscita: backend non raggiungibile.',
+            : status === 429
+              ? TOO_MANY_REQUESTS_MESSAGE
+              : err?.response
+                ? `Ricerca non riuscita (HTTP ${status}).`
+                : 'Ricerca non riuscita: backend non raggiungibile.',
         );
         setResults([]);
       } finally {
@@ -124,7 +128,7 @@ export function RemoteSearchSelect<T>({
       }
     }, REMOTE_SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, open, scopeKey]);
+  }, [query, open, scopeKey, attempt]);
 
   const choose = (o: RemoteOption<T> | null) => {
     onChange(o);
@@ -187,6 +191,16 @@ export function RemoteSearchSelect<T>({
         <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto rounded-xl border border-gray-200 dark:border-brand-600 bg-white dark:bg-brand-800 shadow-lg">
           {loading && <p className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400" role="status">Ricerca…</p>}
           {!loading && error && <p className="px-3 py-2 text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
+          {!loading && error && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setAttempt((n) => n + 1)}
+              className="w-full min-h-[44px] px-3 py-2 text-left text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Riprova
+            </button>
+          )}
           {!loading && !error && results.length === 0 && (
             <p className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400">{emptyText}</p>
           )}

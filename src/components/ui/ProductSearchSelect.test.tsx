@@ -85,6 +85,26 @@ describe('ProductSearchSelect', () => {
     expect(screen.getByText(/scrivi di più per restringere/)).toBeInTheDocument();
   });
 
+  it('ricerca non riuscita (429): non dice "nessun prodotto" e "Riprova" ripete la ricerca (D57)', async () => {
+    list.mockRejectedValueOnce(Object.assign(new Error('429'), { response: { status: 429, data: '<html></html>' } }));
+    render(<ProductSearchSelect label="Prodotto" value={null} onChange={vi.fn()} />);
+    const input = screen.getByLabelText('Prodotto');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'burro' } });
+    await flush();
+    expect(screen.getByRole('alert')).toHaveTextContent('Troppe richieste in poco tempo: attendi qualche secondo e riprova.');
+    expect(screen.queryByText('Nessun prodotto trovato.')).toBeNull();
+    list.mockResolvedValueOnce([product(2, 'Burro')]);
+    const retry = screen.getByRole('button', { name: 'Riprova' });
+    // Senza preventDefault il campo perde il fuoco e l'elenco si chiude prima del tocco.
+    expect(fireEvent.mouseDown(retry)).toBe(false);
+    fireEvent.click(retry);
+    await flush();
+    expect(list).toHaveBeenLastCalledWith({ search: 'burro', limit: PRODUCT_SEARCH_LIMIT });
+    expect(screen.getByRole('button', { name: /Burro/ })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('valore scelto: nome dal server se non noto, pulsante per togliere la scelta', async () => {
     getOne.mockResolvedValue({ id: 3790, name: 'Prodotto oltre la riga 50', defaultUnit: 'kg' } as never);
     const onChange = vi.fn();

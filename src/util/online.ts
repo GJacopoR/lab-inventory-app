@@ -3,6 +3,9 @@ export function isOffline(): boolean {
   return typeof navigator !== 'undefined' && !navigator.onLine;
 }
 
+/** 429 senza messaggio del server: è il limite di nginx, valido per tutto il laboratorio (D57). */
+export const TOO_MANY_REQUESTS_MESSAGE = 'Troppe richieste in poco tempo: attendi qualche secondo e riprova.';
+
 /** Converte un errore API in un messaggio utente chiaro, senza esporre dettagli interni. */
 export function apiErrorMessage(error: any, fallback: string): string {
   if (!error) return fallback;
@@ -18,5 +21,6 @@ export function apiErrorMessage(error: any, fallback: string): string {
   if (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.length < 300) {
     return detail.message;
   }
+  if (status === 429) return TOO_MANY_REQUESTS_MESSAGE;
   return fallback;
 }

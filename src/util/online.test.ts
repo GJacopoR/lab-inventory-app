@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { apiErrorMessage } from './online';
+import { describeOcrError } from './ocrErrors';
 
 const axiosError = (status: number, detail: unknown) => ({ response: { status, data: { detail } } });
 
@@ -25,6 +26,15 @@ describe('apiErrorMessage', () => {
     expect(apiErrorMessage(axiosError(409, 'Versione review obsoleta.'), 'f')).toBe('Versione review obsoleta.');
     expect(apiErrorMessage(axiosError(409, { code: 'x' }), 'fallback')).toBe('fallback');
     expect(apiErrorMessage(undefined, 'fallback')).toBe('fallback');
+  });
+
+  it('429: the message of the server, or a readable one when nginx answers with an HTML page (D57)', () => {
+    const nginx = { response: { status: 429, data: '<html><h1>429 Too Many Requests</h1></html>' } };
+    const text = 'Troppe richieste in poco tempo: attendi qualche secondo e riprova.';
+    expect(apiErrorMessage(nginx, 'fallback')).toBe(text);
+    expect(apiErrorMessage(axiosError(429, 'Riprova tra 11 minuti'), 'fallback')).toBe('Riprova tra 11 minuti');
+    // OCR: non è colpa del file, cambiare foto non serve.
+    expect(describeOcrError(nginx)).toEqual({ kind: 'other', message: text });
   });
 
   it('never returns an object (safe to render)', () => {

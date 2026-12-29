@@ -1,6 +1,7 @@
 // D14: un 401 non è "offline"; messaggi di login comprensibili.
 import { describe, it, expect } from 'vitest';
 import { classifyAuthError, connectionErrorMessage, loginErrorMessage, OFFLINE_MESSAGE } from './authErrors';
+import { TOO_MANY_REQUESTS_MESSAGE } from '../util/online';
 
 const http = (status: number, detail?: unknown, headers: Record<string, string> = {}) => ({
   isAxiosError: true,
@@ -35,6 +36,11 @@ describe('loginErrorMessage', () => {
       .toBe('Troppi tentativi di accesso falliti: riprova tra 11 minuti');
     expect(loginErrorMessage(http(429, undefined, { 'retry-after': '635' })))
       .toBe('Troppi tentativi di accesso falliti: riprova tra 11 minuti.');
+  });
+
+  it('429 di nginx (né dettaglio né Retry-After): non parla di tentativi falliti (D57)', () => {
+    expect(loginErrorMessage(http(429))).toBe(TOO_MANY_REQUESTS_MESSAGE);
+    expect(connectionErrorMessage(http(429))).toBe(TOO_MANY_REQUESTS_MESSAGE);
   });
 
   it('5xx e 422 (validazione FastAPI, dettaglio a lista) restano stringhe leggibili', () => {
