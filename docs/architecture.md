@@ -72,8 +72,8 @@ recipe can be saved, preparations stay blocked (D49). The backend has no unique 
 creating the same name at the same moment still make a double. Stacked `Modal`s: Escape and outside click
 close only the top one. A `Modal` that replaces its content (a question instead of the form, and back) passes
 `view`: for half a second after the change taps and closing are ignored (`src/hooks/useSettling.ts`), or the
-second tap of a double tap would press what has just appeared under the finger. A product fills the unit of its line only when the line has none; "Cambia" clears
-quantity and unit together with the product: with quantity 0 the recipe is not saved until it is typed again.
+second tap of a double tap would press what has just appeared under the finger. A product fills the unit of
+its line only when the line has none; "Cambia" clears quantity and unit together with the product: with quantity 0 the recipe is not saved until it is typed again.
 
 **Allergen verification (migration 014, D49)**: `products.allergens_verified_at` NULL means "to verify".
 The window works in two steps: "Salva" (`PATCH`), then "Confermo gli allergeni"
@@ -261,11 +261,11 @@ stock changes, and the label snapshot and the printed label do not contain the l
   a lot with movements or preparations never changes (409 `lot_in_use`). Its load can still be voided.
 - **Search** (`backend/app/api/v1/traceability.py`): part of a number, 2-100 characters, at most 20 lots and 20
   preparations, those with exactly that number first; a lot is found also by the number recorded before a
-  correction. The trace of a lot lists its
-  loads (voided ones included), the preparations that recorded it (voided ones included, their labels may have
-  been printed) and `possible_preparations`: valid preparations with that product and no lot recorded for it,
-  produced from the day of the first load on, and those, of any day, whose only lots of that product have a voided
-  load: the number was usually misread and the goods loaded again with the right one. An empty list of uses alone does not prove that a lot was not used.
+  correction. The trace of a lot lists its loads (voided ones included), the preparations that recorded it
+  (voided ones included, their labels may have been printed) and `possible_preparations`: valid preparations with
+  that product and no lot recorded for it, produced from the day of the first load on, and those, of any day,
+  whose only lots of that product have a voided load: the number was usually misread and the goods loaded again
+  with the right one. An empty list of uses alone does not prove that a lot was not used.
 - **Downgrade** keeps the rows in the snapshot of each preparation (key `ingredientLots`, ignored by the
   previous version); the next upgrade moves them back, except those of lots deleted meanwhile.
 
@@ -278,7 +278,8 @@ In the app:
   preparation can still be made. After a refusal about a lot the window keeps what was typed, reads the lots
   again and marks the refused ones; the choice also survives a refusal for the allergens, and is emptied when
   the form is closed, which asks first if lots are chosen. If the server ignored them (rolled back to a version
-  without lots, `ingredient_lots` missing from the answer) the window names them before opening the label. A lot that expired after the production day is not a warning.
+  without lots, `ingredient_lots` missing from the answer) the window names them before opening the label. A lot
+  that expired after the production day is not a warning.
 - **`/traceability`** (`src/pages/Traceability.tsx`, every role): the state is in the URL (`?q=`, `?lot=<id>`,
   `?preparation=<id>`), so Back works. Typing replaces the history entry, opening a result adds one. The view of a
   lot warns above the lists when there are `possible_preparations`, and always says what
