@@ -83,7 +83,7 @@ class RecipeOut(RecipeListItem):
 
 
 class PreparationIn(BaseModel):
-    produced_at: Optional[date] = Field(None, description="Data di produzione (default: oggi)")
+    produced_at: Optional[date] = Field(None, description="Data di produzione (default: oggi nel fuso del laboratorio)")
     produced_quantity: Quantity = Field(..., gt=0)
     produced_unit: Optional[str] = Field(None, min_length=1, max_length=20, description="Default: unità di resa della ricetta")
     net_quantity_label: Optional[str] = Field(None, max_length=100)

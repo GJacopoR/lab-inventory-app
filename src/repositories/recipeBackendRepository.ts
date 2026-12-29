@@ -59,6 +59,8 @@ export interface NewPreparationInput {
   shelfLifePreset: ShelfLifePreset;
   dateType: LabelDateType;
   storageCondition: StorageCondition;
+  /** Data di produzione mostrata nel modulo, AAAA-MM-GG (D43). */
+  producedAt: string;
 }
 
 export interface PreparationView {
@@ -169,6 +171,7 @@ export async function createPreparationBackend(recipeId: number, input: NewPrepa
     shelf_life_preset: input.shelfLifePreset,
     date_type: input.dateType,
     storage_condition: input.storageCondition,
+    produced_at: input.producedAt,
   });
   return mapPreparation(response.data);
 }

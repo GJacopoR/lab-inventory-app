@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.auth.security import hash_password
 from app.models import Product, RoleEnum, User
+from tests.lab_clock import stop_clock
 from tests.test_migration_012 import _alembic, _ok, _restore_head, _scalar, _sql
 
 ADMIN = {"username": "admin", "password": "adminpass123"}
@@ -135,7 +136,8 @@ class TestConfirm:
 
 
 class TestPreparationBlock:
-    async def test_refused_with_the_products_then_allowed(self, client: AsyncClient, test_user, db_session):
+    async def test_refused_with_the_products_then_allowed(self, client: AsyncClient, test_user, db_session, monkeypatch):
+        stop_clock(monkeypatch, "2026-12-27T11:00")
         await login(client, OPERATORE)
         farina = await new_product(client, "Farina 00", allergens=["cereals_containing_gluten"])
         sale = await new_product(client, "Sale")

@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
+from app.lab_time import lab_today
 from app.models import (
     ALLERGEN_CODES,
     CapabilityEnum,
@@ -44,6 +45,8 @@ preparations_router = APIRouter(prefix="/preparations", tags=["preparations"])
 
 # Tentativi massimi per trovare un codice lotto libero (collisioni solo con codici importati).
 MAX_LOT_CODE_ATTEMPTS = 1000
+# Data di produzione più vecchia ammessa: oltre è quasi sempre un errore nell'anno (D43).
+MAX_PRODUCTION_AGE_DAYS = 366
 
 
 def conflict(code: str, message: str) -> HTTPException:
@@ -149,7 +152,9 @@ async def _recipe_out(db: AsyncSession, recipe: Recipe) -> RecipeOut:
 
 
 def expiry_date(produced_at: date, preset: str) -> date:
-    """Scadenza dal preset, come nel frontend: +3 giorni, +7 giorni o +2 anni (29/2 → 28/2)."""
+    """Scadenza dal preset: +3 giorni, +7 giorni o +2 anni (29/2 → 28/2).
+
+    Stesse regole in src/util/labelDates.ts, che la mostra prima della conferma."""
     if preset == "3_days":
         return produced_at + timedelta(days=3)
     if preset == "7_days":
@@ -158,6 +163,26 @@ def expiry_date(produced_at: date, preset: str) -> date:
         return produced_at.replace(year=produced_at.year + 2)
     except ValueError:
         return produced_at.replace(year=produced_at.year + 2, day=28)
+
+
+def _label_expiry(produced_at: date, preset: str) -> date:
+    """Scadenza dell'etichetta; 422 se la data di produzione non è plausibile (D43)."""
+    def refuse(code: str, message: str) -> HTTPException:
+        return HTTPException(status_code=422, detail={"code": code, "message": message})
+
+    today = lab_today()
+    if produced_at > today:
+        raise refuse("production_date_in_future",
+                     f"La data di produzione ({produced_at:%d/%m/%Y}) è nel futuro: oggi è il {today:%d/%m/%Y}.")
+    if produced_at < today - timedelta(days=MAX_PRODUCTION_AGE_DAYS):
+        raise refuse("production_date_too_old",
+                     f"La data di produzione ({produced_at:%d/%m/%Y}) è di oltre un anno fa: controlla l'anno.")
+    expires_at = expiry_date(produced_at, preset)
+    if expires_at < today:
+        raise refuse("label_already_expired",
+                     f"L'etichetta sarebbe già scaduta il {expires_at:%d/%m/%Y}: "
+                     "controlla la data di produzione e la durata.")
+    return expires_at
 
 
 async def next_lot_code(db: AsyncSession, day: date) -> str:
@@ -556,7 +581,9 @@ async def create_preparation(
             },
         )
     now = datetime.now(timezone.utc)
-    produced_at = data.produced_at or now.date()
+    # Anche questi rifiuti vengono prima di next_lot_code.
+    produced_at = data.produced_at or lab_today()
+    expires_at = _label_expiry(produced_at, data.shelf_life_preset)
     prep = RecipePreparation(
         recipe_id=recipe.id,
         lot_code=await next_lot_code(db, produced_at),
@@ -567,7 +594,7 @@ async def create_preparation(
         shelf_life_preset=data.shelf_life_preset,
         date_type=data.date_type,
         storage_condition=data.storage_condition,
-        expires_at=expiry_date(produced_at, data.shelf_life_preset),
+        expires_at=expires_at,
         operator_user_id=current_user.id,
         operator_name=current_user.username,
         plant_code=settings.label_plant_code,

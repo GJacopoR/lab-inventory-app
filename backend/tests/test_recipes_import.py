@@ -5,6 +5,8 @@ from httpx import AsyncClient
 
 from app.models import Product
 
+from .lab_clock import stop_clock
+
 ADMIN = {"username": "admin", "password": "adminpass123"}
 OPERATORE = {"username": "testuser", "password": "testpass123"}
 URL = "/api/v1/recipes/import"
@@ -91,7 +93,8 @@ class TestRecipesImport:
         assert again["preparations_created"] == 0 and again["preparations_existing"] == 1
         assert len((await client.get("/api/v1/recipes")).json()) == 2
 
-    async def test_name_and_lot_code_conflicts(self, client: AsyncClient, admin_user, db_session):
+    async def test_name_and_lot_code_conflicts(self, client: AsyncClient, admin_user, db_session, monkeypatch):
+        stop_clock(monkeypatch, "2026-03-10T11:00")
         await seed_products(db_session)
         await login(client, ADMIN)
         farina = next(p for p in (await client.get("/api/v1/products")).json() if p["name"] == "Farina 00")

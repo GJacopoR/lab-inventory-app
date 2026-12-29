@@ -138,6 +138,14 @@ La **cartella di stato** (default `deploy/lan/state/`, esclusa da git; altriment
 | `backups/` | Backup locali (default di `LAN_BACKUP_DIR`, §8) | 700, file 600 |
 | `release.current`, `release.previous`, `releases.log` | Versione in esercizio, versione per il rollback, storico di update e rollback (§9); nessun segreto | 644 |
 
+**Fuso orario del laboratorio** (D43): la chiave facoltativa `LAN_LAB_TIMEZONE` di `lan.conf` (default
+`Europe/Rome`, passata al backend come `LAB_TIMEZONE`) decide che giorno è "oggi" per la data di
+produzione delle etichette, il codice lotto e i lotti scaduti. In Italia non serve aggiungerla. Si usa un
+nome come `Europe/Rome`. Dopo una modifica: `scripts/lan-compose.sh up -d backend`. Con un nome sbagliato si
+ferma il container `migrate` e il backend non si avvia: l'errore si legge con
+`scripts/lan-compose.sh logs migrate`. Nei fusi a ovest di Greenwich un lotto risulta scaduto già nel giorno
+della scadenza.
+
 I segreti sono generati con `openssl rand` (password del DB: 48 caratteri esadecimali;
 `JWT_SECRET`: 64) e non vengono mai stampati. Sono variabili d'ambiente dei container:
 chi può usare Docker sul server può leggerle con `docker inspect` (equivale ad avere i

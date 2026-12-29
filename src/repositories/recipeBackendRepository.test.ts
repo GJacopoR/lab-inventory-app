@@ -72,9 +72,11 @@ describe('preparazioni', () => {
     post.mockResolvedValue({ data: backendPreparation } as never);
     const prep = await createPreparationBackend(7, {
       producedQuantity: 5, producedUnit: 'kg', shelfLifePreset: '3_days', dateType: 'use_by', storageCondition: 'refrigerated',
+      producedAt: '2026-03-10',
     });
     expect(post).toHaveBeenCalledWith('/recipes/7/preparations', {
       produced_quantity: 5, produced_unit: 'kg', shelf_life_preset: '3_days', date_type: 'use_by', storage_condition: 'refrigerated',
+      produced_at: '2026-03-10',
     });
     expect(prep.id).toBe(42);
     expect(prep.label.lotCode).toBe('L20260310-01');
