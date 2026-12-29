@@ -510,7 +510,7 @@ export const MovementsPage: React.FC = () => {
                     <td className="p-3 text-gray-900 dark:text-white">
                       {m.product_name ?? `Prodotto #${m.product_id}`}
                     </td>
-                    <td className="p-3 text-gray-600 dark:text-gray-300">{m.lot_number ?? '-'}</td>
+                    <td className="p-3 min-w-[7rem] [overflow-wrap:anywhere] text-gray-600 dark:text-gray-300">{m.lot_number ?? '-'}</td>
                     <td className="p-3 text-gray-600 dark:text-gray-300">{m.supplier_name ?? '-'}</td>
                     <td className="p-3">
                       <TypeBadge type={m.type} />
