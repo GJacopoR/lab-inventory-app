@@ -92,7 +92,7 @@ const Quantity: React.FC<{ m: MovementListItem }> = ({ m }) => (m.voided_at ? <s
 
 const VoidedInfo: React.FC<{ m: MovementListItem }> = ({ m }) =>
   m.voided_at ? (
-    <p data-testid="movement-voided" className="mt-1 break-words text-red-700 dark:text-red-300">
+    <p data-testid="movement-voided" className="mt-1 [overflow-wrap:anywhere] text-red-700 dark:text-red-300">
       <span className="mr-1 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-200 text-gray-800 dark:bg-brand-600 dark:text-gray-100">
         Annullato
       </span>
@@ -516,9 +516,12 @@ export const MovementsPage: React.FC = () => {
                       <TypeBadge type={m.type} />
                     </td>
                     <td className="p-3 text-right whitespace-nowrap text-gray-900 dark:text-white"><Quantity m={m} /></td>
-                    <td className="p-3 whitespace-nowrap text-gray-600 dark:text-gray-300 text-sm">
-                      {fmtDateTime(m.created_at)}
-                      {m.created_by_name && <div className="text-xs">Registrato da {m.created_by_name}</div>}
+                    {/* I nomi utente sono spesso indirizzi lunghi: vanno a capo, o spingono "Azioni" fuori dallo schermo. */}
+                    <td className="p-3 text-gray-600 dark:text-gray-300 text-sm">
+                      <span className="whitespace-nowrap">{fmtDateTime(m.created_at)}</span>
+                      {m.created_by_name && (
+                        <div className="text-xs [overflow-wrap:anywhere]">Registrato da {m.created_by_name}</div>
+                      )}
                     </td>
                     <td className="p-3 text-gray-600 dark:text-gray-300 text-sm">
                       {m.note ?? '-'}
