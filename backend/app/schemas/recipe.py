@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 
 from app.schemas.quantity import Quantity
 
@@ -47,6 +47,12 @@ class RecipeIn(BaseModel):
         if not self.ingredients:
             raise ValueError("La ricetta deve avere almeno un ingrediente")
         return self
+
+
+class RecipeUpdateIn(RecipeIn):
+    """Modifica: con `expected_updated_at` (l'`updated_at` letto aprendo la ricetta) il server rifiuta
+    di sovrascrivere le modifiche fatte nel frattempo da altri (D53). Assente: nessun controllo."""
+    expected_updated_at: Optional[AwareDatetime] = None
 
 
 class RecipeIngredientOut(BaseModel):

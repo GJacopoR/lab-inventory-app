@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import {
   RecipeDetailView,
   RecipeSummary,
@@ -11,25 +11,29 @@ import {
 } from '../repositories/recipeBackendRepository';
 import { RecipePreparation } from '../domain/recipeTypes';
 
-/** Lista delle ricette e dettaglio di una ricetta, dal backend (PR-12b). */
-export function useRecipes() {
+/** Lista delle ricette (con `includeArchived` anche le archiviate) e dettaglio di una ricetta, dal backend (PR-12b). */
+export function useRecipes(includeArchived = false) {
   const [recipes, setRecipes] = useState<RecipeSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<RecipeDetailView | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
 
+  // Solo l'ultima richiesta conta: cambiando filtro in fretta una risposta vecchia può arrivare dopo.
+  const lastRequest = useRef(0);
   const loadRecipes = useCallback(async () => {
+    const request = ++lastRequest.current;
     setLoading(true);
     setError(null);
     try {
-      setRecipes(await listRecipesBackend());
+      const list = await listRecipesBackend(includeArchived);
+      if (request === lastRequest.current) setRecipes(list);
     } catch (err) {
-      setError(describeApiError(err, 'Impossibile caricare le ricette'));
+      if (request === lastRequest.current) setError(describeApiError(err, 'Impossibile caricare le ricette'));
     } finally {
-      setLoading(false);
+      if (request === lastRequest.current) setLoading(false);
     }
-  }, []);
+  }, [includeArchived]);
 
   useEffect(() => {
     loadRecipes();

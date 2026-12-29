@@ -5,13 +5,20 @@ import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { NumberStepper } from '../components/ui/NumberStepper';
 import { ProductSearchSelect } from '../components/ui/ProductSearchSelect';
-import { createRecipeBackend, describeApiError } from '../repositories/recipeBackendRepository';
+import {
+  RecipeDetailView,
+  createRecipeBackend,
+  describeApiError,
+  isRecipeChanged,
+  updateRecipeBackend,
+} from '../repositories/recipeBackendRepository';
 import { AnimatedPage } from '../components/ui/PageHeader';
 import { useCapabilities } from '../auth/AuthContext';
 
 /** Recipe list page with modal-based create form */
 const Recipes: React.FC = () => {
-  const { recipes, loading, error, refresh } = useRecipes();
+  const [showArchived, setShowArchived] = useState(false);
+  const { recipes, loading, error, refresh } = useRecipes(showArchived);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(null);
@@ -43,6 +50,10 @@ const Recipes: React.FC = () => {
           onChange={(e) => setSearch(e.target.value)}
           className="w-full max-w-md px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
         />
+        <label className="!mt-2 flex w-fit items-center gap-2 min-h-[44px] text-sm text-gray-700 dark:text-gray-300">
+          <input type="checkbox" className="h-5 w-5" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+          Mostra archiviate
+        </label>
 
         {loading ? (
           <p className="text-gray-600 dark:text-gray-400">Caricamento…</p>
@@ -64,6 +75,7 @@ const Recipes: React.FC = () => {
                 className="block bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 hover:shadow-md hover:-translate-y-1 transition-all"
               >
                 <h3 className="font-semibold text-gray-900 dark:text-white">{r.name}</h3>
+                {r.archivedAt && <p className="text-sm font-semibold text-amber-700 dark:text-amber-300">Archiviata</p>}
                 {r.description && (
                   <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">{r.description}</p>
                 )}
@@ -140,23 +152,57 @@ export function validateRecipeForm(
   return errors;
 }
 
-// Modal-based create recipe form
-function CreateRecipeModal({
+/** Unità proposte dal modulo; una ricetta importata può averne un'altra, che resta selezionabile. */
+const UNITS = ['kg', 'g', 'l', 'ml', 'pz'];
+
+/**
+ * Finestra di una ricetta: nuova oppure, con `recipe`, la modifica di quella esistente (D53).
+ * Le etichette già create hanno il loro snapshot e non cambiano. Con dati non salvati Esc, il tocco
+ * fuori, ✕ e "Annulla" chiedono conferma prima di chiudere.
+ */
+export function CreateRecipeModal({
   open,
+  recipe,
   onClose,
   onSaved,
+  onReload,
 }: {
   open: boolean;
+  /** Ricetta da modificare; assente = ricetta nuova. */
+  recipe?: RecipeDetailView;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (saved: RecipeDetailView) => void;
+  /** Solo in modifica: la ricetta è cambiata sul server, si chiude e si rilegge. */
+  onReload?: () => void;
 }) {
-  const [name, setName] = useState('');
-  const [expectedYield, setExpectedYield] = useState(0);
-  const [yieldUnit, setYieldUnit] = useState('');
-  const [ingredients, setIngredients] = useState<IngredientRow[]>([]);
+  const [name, setName] = useState(recipe?.name ?? '');
+  const [expectedYield, setExpectedYield] = useState(recipe?.expectedYield ?? 0);
+  const [yieldUnit, setYieldUnit] = useState(recipe?.yieldUnit ?? '');
+  const [ingredients, setIngredients] = useState<IngredientRow[]>(() =>
+    (recipe?.ingredients ?? []).map((i) => ({
+      productId: String(i.productId), productName: i.productName, query: '', quantity: i.quantity, unit: i.unit,
+    })),
+  );
+  // Versione dei dati copiati qui sopra: `recipe` può essere riletta mentre il modulo è aperto, e con la
+  // versione nuova il server accetterebbe i dati vecchi cancellando le modifiche degli altri.
+  const [openedVersion] = useState(recipe?.updatedAt);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<RecipeFormError[]>([]);
   const [saving, setSaving] = useState(false);
+  /** Il server ha rifiutato la modifica: ricetta cambiata da altri dopo l'apertura. */
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+
+  // Contenuto del modulo, senza le righe ancora del tutto vuote: chiudendo non si perde nulla.
+  const content = () =>
+    JSON.stringify([name, expectedYield, yieldUnit, ingredients.filter((i) => i.productId || i.query.trim() || i.quantity || i.unit)]);
+  const [initialContent] = useState(content);
+  const dirty = content() !== initialContent;
+  const requestClose = () => {
+    if (saving) return;
+    if (dirty) setConfirmClose(true);
+    else onClose();
+  };
 
   // Ingredienti = prodotti del magazzino, cercati nel backend riga per riga (D31): non si
   // scarica più l'intero catalogo all'apertura della finestra.
@@ -185,10 +231,13 @@ function CreateRecipeModal({
     const errors = validateRecipeForm(Number(expectedYield), ingredients);
     setFormErrors(errors);
     if (errors.length > 0) return;
+    if (recipe && !dirty) return onClose();
     setSaving(true);
     try {
-      await createRecipeBackend({
+      const input = {
         name,
+        // Il modulo non la mostra: si rimanda com'è, altrimenti la modifica la cancellerebbe.
+        description: recipe?.description,
         expectedYield: Number(expectedYield),
         yieldUnit,
         ingredients: ingredients.map((ing) => ({
@@ -196,18 +245,40 @@ function CreateRecipeModal({
           quantity: Number(ing.quantity),
           unit: ing.unit,
         })),
-      });
-      onSaved();
+      };
+      onSaved(recipe ? await updateRecipeBackend(recipe.id, input, openedVersion) : await createRecipeBackend(input));
     } catch (err) {
-      setSaveError(describeApiError(err, 'Impossibile creare la ricetta'));
+      setChangedElsewhere(isRecipeChanged(err));
+      setSaveError(describeApiError(err, recipe ? 'Impossibile salvare le modifiche' : 'Impossibile creare la ricetta'));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <Modal isOpen={open} onClose={onClose} title="Nuova ricetta" size="lg">
-      <form onSubmit={handleSubmit} className="space-y-4">
+    <Modal isOpen={open} onClose={requestClose} title={recipe ? 'Modifica ricetta' : 'Nuova ricetta'} size="lg">
+      {confirmClose && (
+        <div role="alertdialog" aria-label="Dati non salvati" data-testid="recipe-unsaved" className="space-y-4">
+          <p className="text-gray-900 dark:text-white">
+            Hai scritto dati non ancora salvati. Se chiudi adesso vanno persi.
+          </p>
+          <div className="flex flex-col gap-2 sm:flex-row-reverse">
+            <Button type="button" variant="primary" className="min-h-[44px]" autoFocus onClick={() => setConfirmClose(false)}>
+              Continua a modificare
+            </Button>
+            <Button type="button" variant="secondary" className="min-h-[44px]" onClick={onClose}>
+              Chiudi senza salvare
+            </Button>
+          </div>
+        </div>
+      )}
+      {/* Durante la domanda il modulo resta montato, solo nascosto: quanto scritto non si perde. */}
+      <form onSubmit={handleSubmit} className="space-y-4" hidden={confirmClose}>
+        {recipe && (
+          <p data-testid="recipe-edit-note" className="text-sm text-gray-600 dark:text-gray-400">
+            Le etichette già create non cambiano: le modifiche valgono per le prossime preparazioni.
+          </p>
+        )}
         <div>
           <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Nome</label>
           <input
@@ -236,6 +307,7 @@ function CreateRecipeModal({
               <option value="l">l</option>
               <option value="ml">ml</option>
               <option value="pz">pz</option>
+              {yieldUnit && !UNITS.includes(yieldUnit) && <option value={yieldUnit}>{yieldUnit}</option>}
             </select>
           </div>
         </div>
@@ -290,6 +362,7 @@ function CreateRecipeModal({
                     <option value="l">l</option>
                     <option value="ml">ml</option>
                     <option value="pz">pz</option>
+                    {ing.unit && !UNITS.includes(ing.unit) && <option value={ing.unit}>{ing.unit}</option>}
                   </select>
                   <Button
                     type="button"
@@ -314,13 +387,19 @@ function CreateRecipeModal({
           </div>
         )}
         {saveError && <p role="alert" data-testid="recipe-save-error" className="text-sm text-red-600 dark:text-red-400">{saveError}</p>}
+        {changedElsewhere && (
+          <div className="text-sm text-gray-700 dark:text-gray-300">
+            <p>Ricarica la ricetta per vedere la versione attuale, poi rifai le modifiche che servono. Quelle scritte qui vanno perse.</p>
+            <Button type="button" variant="secondary" className="mt-2 min-h-[44px]" onClick={onReload}>Ricarica la ricetta</Button>
+          </div>
+        )}
 
         <div className="flex justify-end gap-2 pt-2">
-          <Button type="button" variant="secondary" onClick={onClose}>
+          <Button type="button" variant="secondary" onClick={requestClose}>
             Annulla
           </Button>
-          <Button type="submit" variant="primary" disabled={saving}>
-            {saving ? 'Salvataggio…' : 'Crea'}
+          <Button type="submit" variant="primary" disabled={saving || changedElsewhere}>
+            {saving ? 'Salvataggio…' : recipe ? 'Salva modifiche' : 'Crea'}
           </Button>
         </div>
       </form>

@@ -9,6 +9,7 @@ import { AnimatedPage } from '../components/ui/PageHeader';
 import { RecipePreparation } from '../domain/recipeTypes';
 import { formatDecimal } from '../util/decimal';
 import { useCapabilities } from '../auth/AuthContext';
+import { RecipeActions } from '../components/RecipeActions';
 import { ProductLabelModal } from '../components/ProductLabelModal';
 import { describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
 import { allergenNames } from '../domain/allergens';
@@ -38,6 +39,12 @@ const RecipeDetail: React.FC = () => {
   const keepDate = useRef(false);
   const [showLabelModal, setShowLabelModal] = useState(false);
   const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<RecipePreparation | null>(null);
+
+  // Ricetta riletta con un'altra resa o unità (modificata qui o da altri): si propone la resa nuova (D53).
+  useEffect(() => {
+    if (detail) setPrepQuantity(detail.expectedYield);
+  }, [detail?.id, detail?.expectedYield, detail?.yieldUnit]);
+
   const { canCreate, canEdit } = useCapabilities();
 
   // Quantità proposta = resa, una volta per ricetta: un campo svuotato non si riempie da solo (D50).
@@ -193,6 +200,13 @@ const RecipeDetail: React.FC = () => {
           </button>
           <h1 className="text-3xl font-bold text-primary-800 dark:text-primary-300">{recipe.name}</h1>
         </div>
+        <RecipeActions
+          recipe={recipe}
+          onChanged={() => {
+            setRefusedFor([]); // i prodotti rifiutati prima possono non essere più nella ricetta
+            loadDetail(recipe.id);
+          }}
+        />
         {recipe.description && <p className="text-gray-600 dark:text-gray-300">{recipe.description}</p>}
         <section>
           <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Ingredienti</h2>
@@ -262,7 +276,7 @@ const RecipeDetail: React.FC = () => {
           </table>
         </section>
 
-        {canCreate && (
+        {canCreate && !recipe.archivedAt && (
         <section className="mt-6">
           <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Preparazione</h2>
           <p className="text-gray-600 dark:text-gray-300 text-sm mb-3">

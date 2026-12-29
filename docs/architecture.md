@@ -90,6 +90,15 @@ comparison test (`LabelPreviewModal.compare.test.tsx`) renders the label from th
 function and from the real backend serializer output and requires identical markup. No offline
 reprint: without the backend the Labels page shows an error.
 
+**Editing and archiving a recipe (D53)**: RecipeDetail has "Modifica ricetta" (`canEdit`) and "Archivia
+ricetta" (`canDelete`, with a confirmation) in `RecipeActions`. Editing reuses the "Nuova ricetta" form
+(`CreateRecipeModal` with `recipe`) and sends the `updated_at` of the version copied into the form when it was
+opened (never the page's latest one): if the recipe changed meanwhile nothing is overwritten and the user
+reloads it. The proposed preparation quantity follows yield and unit of the recipe read again. Labels already
+created never change. An archived recipe leaves the list, cannot be edited or prepared, and its labels stay reprintable; "Mostra archiviate" in
+Recipes shows it, "Ripristina ricetta" (`canDelete`) brings it back. With unsaved data the form asks before
+closing (Escape, outside tap, close button, "Annulla"); the browser Back button does not ask.
+
 **Import of local data (PR-12c)**: the Migration page (admin) has a "Ricette ed etichette" section
 (`src/repositories/recipeImportRepository.ts`). It reads the local `recipes`, `recipeIngredients`,
 `inventoryItems` and `recipePreparations` tables read-only and calls `POST /api/v1/recipes/import`
@@ -212,7 +221,7 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
 |---|---|
 | `GET /api/v1/recipes` (`include_archived`, `search`), `GET /api/v1/recipes/{id}` (lines with product names and informative stock) | `canRead` |
 | `POST /api/v1/recipes` | `canCreate` |
-| `PUT /api/v1/recipes/{id}` (fields and lines replaced; archived → 409) | `canEdit` |
+| `PUT /api/v1/recipes/{id}` (fields and lines replaced; archived → 409; optional `expected_updated_at`: 409 `recipe_changed` if the recipe was saved after that date) | `canEdit` |
 | `POST /api/v1/recipes/{id}/archive`, `POST /api/v1/recipes/{id}/restore`, `DELETE /api/v1/recipes/{id}` (only without preparations, else 409) | `canDelete` |
 | `POST /api/v1/recipes/{id}/preparations` (expiry, lot code, operator, plant code and label snapshot computed by the server) | `canCreate` |
 | `GET /api/v1/preparations` (newest first, `recipe_id`, `include_voided`), `GET /api/v1/preparations/{id}` | `canRead` |

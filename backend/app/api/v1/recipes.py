@@ -38,6 +38,7 @@ from app.schemas.recipe import (
     RecipeIngredientOut,
     RecipeListItem,
     RecipeOut,
+    RecipeUpdateIn,
 )
 
 router = APIRouter(prefix="/recipes", tags=["recipes"])
@@ -475,7 +476,7 @@ async def import_local_recipes(
 @router.put("/{recipe_id}", response_model=RecipeOut)
 async def update_recipe(
     recipe_id: int,
-    data: RecipeIn,
+    data: RecipeUpdateIn,
     current_user: User = Depends(require_capability(CapabilityEnum.CAN_EDIT)),
     db: AsyncSession = Depends(get_db),
 ) -> RecipeOut:
@@ -484,6 +485,13 @@ async def update_recipe(
     recipe = await _load_recipe(db, recipe_id, for_update=True)
     if recipe.archived_at is not None:
         raise conflict("recipe_archived", "La ricetta è archiviata: ripristinala prima di modificarla.")
+    # Riga già bloccata (FOR UPDATE): tra due salvataggi contemporanei il secondo vede la data nuova (D53).
+    if data.expected_updated_at is not None and data.expected_updated_at != recipe.updated_at:
+        raise conflict(
+            "recipe_changed",
+            "La ricetta è cambiata dopo che l'hai aperta, forse da un altro dispositivo: "
+            "questo salvataggio non è stato applicato.",
+        )
     await _check_products(db, [i.product_id for i in data.ingredients])
     await _check_name_free(db, data.name, exclude_id=recipe_id)
     recipe.name = data.name
