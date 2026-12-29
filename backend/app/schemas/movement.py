@@ -17,7 +17,8 @@ class MovementBase(BaseModel):
 
 
 class MovementCreate(MovementBase):
-    pass
+    # Unità vista a schermo accanto alla quantità (D70): si confronta con quella del prodotto, non si salva.
+    unit: Optional[str] = Field(None, min_length=1, max_length=20, description="Unità vista da chi scrive la quantità")
 
 
 class MovementUpdate(BaseModel):

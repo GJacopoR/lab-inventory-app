@@ -26,6 +26,7 @@ import {
   voidMovementBackend,
 } from '../repositories/movementRepository';
 import type { StockRow } from '../repositories/movementRepository';
+import { getProductFromBackend } from '../repositories/productRepository';
 import { describeApiError } from '../repositories/recipeBackendRepository';
 import type { MovementListItem, MovementCreateInput } from '../models';
 
@@ -60,6 +61,9 @@ const readError = (err: any, fallback: string) =>
 /** Salvataggio inviato ma senza conferma: riprovare alla cieca registrerebbe il movimento due volte. */
 const MAYBE_SAVED =
   "Il movimento potrebbe essere già registrato. Chiudi questa finestra e controlla l'elenco prima di riprovare.";
+
+/** Attesa dopo un cambio di unità (D70): un secondo Invio ravvicinato salverebbe il numero vecchio in quella nuova. */
+const UNIT_CHANGED_PAUSE_MS = 1000;
 
 const WIDE_QUERY = '(min-width: 768px)';
 /** Da `md` in su la tabella, sotto le schede: una sola delle due è nel DOM. */
@@ -309,6 +313,7 @@ export const MovementsPage: React.FC = () => {
       supplier_id: createSupplierId,
       type: createType,
       quantity: qty,
+      unit: createProductUnit || undefined,
       note: createNote || undefined,
     };
     try {
@@ -317,6 +322,15 @@ export const MovementsPage: React.FC = () => {
       if (err?.response && err.response.status < 500) {
         // detail può essere un oggetto (es. 409 insufficient_stock): mai renderizzarlo grezzo.
         setCreateError(describeApiError(err, 'Impossibile creare il movimento'));
+        if (err.response.data?.detail?.code === 'product_unit_changed') {
+          // Unità cambiata dal Catalogo a finestra aperta (D70): si mostra quella nuova e il resto rimane
+          // scritto. Se la rilettura non riesce resta la vecchia, e il server rifiuta di nuovo.
+          const product = await getProductFromBackend(createProductId).catch(() => undefined);
+          if (product) {
+            setCreateProductUnit(product.defaultUnit);
+            await new Promise((resolve) => setTimeout(resolve, UNIT_CHANGED_PAUSE_MS));
+          }
+        }
       } else {
         // Nessuna risposta (anche se intanto il telefono è uscito dalla rete) o 5xx: la richiesta è
         // partita e il server può averla registrata.
@@ -616,6 +630,7 @@ export const MovementsPage: React.FC = () => {
               testId="create-product"
               value={createProductId ?? null}
               selectedName={createProductName}
+              disabled={saving}
               onChange={(p) => {
                 setCreateProductId(p ? p.id : undefined);
                 setCreateProductName(p ? p.name : undefined);

@@ -109,6 +109,7 @@ describe('movementRepository backend', () => {
       lot_id: 5,
       type: 'IN',
       quantity: 5,
+      unit: 'kg',
     };
     mockPost.mockResolvedValue({ data: { ...movement1, id: 99, type: 'IN', quantity: 5 } } as any);
 
@@ -120,6 +121,7 @@ describe('movementRepository backend', () => {
       lot_id: 5,
       type: 'IN',
       quantity: 5,
+      unit: 'kg',
       note: undefined,
     });
     expect(movement.id).toBe(99);
