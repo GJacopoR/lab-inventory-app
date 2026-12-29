@@ -26,7 +26,7 @@ const OPERATORE = { canRead: true, canCreate: true, canEdit: true, canDelete: fa
 const LETTURA = { canRead: true, canCreate: false, canEdit: false, canDelete: false };
 
 const foundLot = (extra: object = {}) => ({
-  lot_id: 7, lot_number: 'F1-bis', product_id: 11, product_name: 'Farina 00', supplier_name: 'Molino Rossi',
+  lot_id: 7, lot_number: 'F1-bis', product_id: 11, product_name: 'Farina 00', supplier_names: ['Molino Rossi'],
   expiry_date: null, no_expiry: true, load_voided: false, recorded_lot_number: null, ...extra,
 });
 const traced = (id: number, extra: object = {}) => ({
@@ -35,15 +35,20 @@ const traced = (id: number, extra: object = {}) => ({
 });
 const load = (extra: object = {}) => ({
   movement_id: 5, created_at: '2026-12-27T09:10:00Z', quantity: 5, document_id: 4, document_name: 'ddt.pdf', created_by_name: 'anna',
+  supplier_name: 'Molino Rossi',
   voided_at: null, voided_by_name: null, void_reason: null, ...extra,
 });
 const lotTrace = (extra: object = {}) => ({
   lot: { ...foundLot(), expired: false, stock: 3.5, unit: 'kg' },
   loads: [load()], preparations: [], preparations_total: 0,
-  possible_since: '2026-12-27', possible_preparations: [], possible_preparations_total: 0, ...extra,
+  possible_since: '2026-12-27', possible_preparations: [], possible_preparations_total: 0,
+  removed_from: [], removed_from_total: 0, unloads: [], unloads_total: 0, ...extra,
+});
+const unload = (movement_id: number, extra: object = {}) => ({
+  movement_id, created_at: '2026-12-28T09:10:00Z', quantity: 6, note: null, created_by_name: 'anna', ...extra,
 });
 const usedLot = (product_id: number, lot_id: number, lot_number: string, extra: object = {}) => ({
-  product_id, product_name: 'x', lot_id, lot_number, recorded_lot_number: lot_number, supplier_name: 'Molino Rossi',
+  product_id, product_name: 'x', lot_id, lot_number, recorded_lot_number: lot_number, supplier_names: ['Molino Rossi'],
   expiry_date: null, no_expiry: true, expired_when_used: false, load_voided: false, added_by_name: 'anna',
   added_at: '2026-12-28T09:00:00Z', ...extra,
 });
@@ -109,9 +114,38 @@ describe('Ricerca per numero di lotto', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Nessun lotto e nessuna etichetta con «F12» nel numero.');
   });
 
+  it('niente trovato: non vuol dire mai arrivata, che cosa provare e dove guardare', async () => {
+    answers['/traceability/search'] = nothing;
+    open('?q=F12');
+    const help = await screen.findByTestId('not-found-help');
+    expect(help).toHaveTextContent('Non vuol dire che la merce non sia mai arrivata. Prova con una parte del numero.');
+    expect(help).toHaveTextContent('la merce caricata senza lotto e i numeri corretti prima di usare il lotto in una preparazione');
+    expect(within(help).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['/movements', '/documents']);
+    cleanup();
+    // Vale anche se per caso il numero è dentro quello di un'etichetta.
+    answers['/traceability/search'] = { ...nothing, preparations: [traced(1)] };
+    open('?q=F12');
+    await screen.findByTestId('traced-preparation');
+    expect(region('Lotti della merce').getByTestId('not-found-help')).toBeInTheDocument();
+    cleanup();
+    answers['/traceability/search'] = { ...nothing, lots: [foundLot()] };
+    open('?q=F12');
+    await screen.findByTestId('found-lot');
+    expect(screen.queryByTestId('not-found-help')).toBeNull();
+  });
+
+  it('solo trattini e barre, o una lettera sola con un trattino: troppo corto, non si cerca', async () => {
+    for (const q of ['--', ' - / . _ ', 'F-']) {
+      open(`?q=${encodeURIComponent(q)}`);
+      expect(screen.queryByRole('status')).toBeNull();
+      cleanup();
+    }
+    expect(http.get).not.toHaveBeenCalled();
+  });
+
   it('due gruppi, numero di prima della correzione, carico annullato, preparazione annullata, altri risultati', async () => {
     answers['/traceability/search'] = {
-      lots: [foundLot({ recorded_lot_number: 'F1' }), foundLot({ lot_id: 8, lot_number: 'F1-X', supplier_name: null, load_voided: true, no_expiry: false })],
+      lots: [foundLot({ recorded_lot_number: 'F1', supplier_names: ['Molino Rossi', 'Molino Bianchi'] }), foundLot({ lot_id: 8, lot_number: 'F1-X', supplier_names: [], load_voided: true, no_expiry: false })],
       more_lots: true,
       preparations: [traced(1), traced(2, { voided_at: '2026-12-29T08:00:00Z' })],
       more_preparations: false,
@@ -120,7 +154,7 @@ describe('Ricerca per numero di lotto', () => {
     expect(field()).toHaveValue('F1');
     const lots = await screen.findAllByTestId('found-lot');
     expect(lots.map((l) => l.textContent)).toEqual([
-      'F1-bisregistrato come F1Farina 00Molino Rossi · Senza scadenza',
+      'F1-bisregistrato come F1Farina 00Molino Rossi, Molino Bianchi · Senza scadenza',
       'F1-XFarina 00Fornitore non indicato · Scadenza non indicataCarico annullato',
     ]);
     expect(lots[0]).toHaveAttribute('href', '/traceability?q=F1&lot=7');
@@ -212,9 +246,13 @@ describe('Ricerca per numero di lotto', () => {
 describe('Un lotto', () => {
   it('dati, carichi con quelli annullati, preparazioni che lo indicano', async () => {
     answers['/traceability/lots/7'] = lotTrace({
-      lot: { ...foundLot({ expiry_date: '2026-12-20T00:00:00Z', no_expiry: false }), expired: true, stock: 3.5, unit: 'kg' },
+      lot: {
+        ...foundLot({ expiry_date: '2026-12-20T00:00:00Z', no_expiry: false, supplier_names: ['Molino Rossi', 'Molino Bianchi'] }),
+        expired: true, stock: 3.5, unit: 'kg',
+      },
       loads: [
-        load({ movement_id: 6, document_id: null, document_name: null, created_by_name: null, quantity: 0.125 }),
+        load({ movement_id: 6, document_id: null, document_name: null, created_by_name: null, quantity: 0.125, supplier_name: 'Molino Bianchi' }),
+        load({ movement_id: 5, supplier_name: null }),
         load({ voided_at: '2026-12-28T08:00:00Z', voided_by_name: 'luca', void_reason: 'quantità sbagliata' }),
       ],
       preparations: [traced(1, { recorded_lot_number: 'F1' }), traced(2, { recorded_lot_number: 'F1-bis', voided_at: '2026-12-29T08:00:00Z' })],
@@ -225,9 +263,12 @@ describe('Un lotto', () => {
     expect(lot.getByRole('heading')).toHaveTextContent('Lotto F1-bis');
     expect(lot.getByText('Scaduto il 20/12/2026')).toHaveClass('text-amber-700');
     expect(lot.getByText('3,5 kg')).toBeInTheDocument();
+    expect(lot.getByText('Fornitori').nextElementSibling).toHaveTextContent('Molino Rossi, Molino Bianchi');
+    expect(lot.getByRole('link', { name: 'Cerca questo numero in tutti i prodotti' })).toHaveAttribute('href', '/traceability?q=F1-bis');
     const loads = screen.getAllByTestId('lot-load').map((l) => l.textContent!);
-    expect(loads[0]).toBe('Carico senza documento27/12/2026 · 0,125 kg');
-    expect(loads[1]).toMatch(/^ddt\.pdf27\/12\/2026 · 5 kg · registrato da annaAnnullato da luca il 28\/12\/2026 alle \d{2}:\d{2}: quantità sbagliata$/);
+    expect(loads[0]).toBe('Carico senza documentoMolino Bianchi27/12/2026 · 0,125 kg');
+    expect(loads[1]).toBe('ddt.pdfFornitore non indicato27/12/2026 · 5 kg · registrato da anna');
+    expect(loads[2]).toMatch(/^ddt\.pdfMolino Rossi27\/12\/2026 · 5 kg · registrato da annaAnnullato da luca il 28\/12\/2026 alle \d{2}:\d{2}: quantità sbagliata$/);
     const used = region('Usato in').getAllByTestId('traced-preparation').map((l) => l.textContent!);
     expect(used[0]).toContain('Lotto registrato come F1');
     expect(used[1]).not.toContain('registrato come');
@@ -237,20 +278,72 @@ describe('Un lotto', () => {
   });
 
   it.each([
-    [1, 3, 'Altre 3 preparazioni con Farina 00 non hanno un lotto valido indicato: potrebbero averlo usato.'],
-    [0, 3, '3 preparazioni con Farina 00 non hanno un lotto valido indicato: potrebbero averlo usato.'],
-    [1, 1, "Un'altra preparazione con Farina 00 non ha un lotto valido indicato: potrebbe averlo usato."],
-    [0, 1, 'Una preparazione con Farina 00 non ha un lotto valido indicato: potrebbe averlo usato.'],
-  ])('%i preparazioni lo indicano e %i sono senza lotto: avviso in alto ed elenco', async (used, possible, warning) => {
+    [1, 3, 'Altre 3 preparazioni con Farina 00 potrebbero averlo usato'],
+    [0, 3, '3 preparazioni con Farina 00 potrebbero averlo usato'],
+    [1, 1, "Un'altra preparazione con Farina 00 potrebbe averlo usato"],
+    [0, 1, 'Una preparazione con Farina 00 potrebbe averlo usato'],
+  ])('%i preparazioni lo indicano e %i forse: avviso in alto ed elenco', async (used, possible, warning) => {
     answers['/traceability/lots/7'] = lotTrace({
       preparations: used ? [traced(1, { recorded_lot_number: 'F1-bis' })] : [], preparations_total: used,
       possible_preparations: Array.from({ length: possible }, (_, n) => traced(n + 2)), possible_preparations_total: possible,
     });
     open('?lot=7');
-    expect(await screen.findByTestId('possible-warning')).toHaveTextContent(new RegExp(`^${warning}`));
+    expect(await screen.findByTestId('possible-warning')).toHaveTextContent(
+      `${warning}: il lotto non è indicato, o uno di quelli indicati non risulta arrivato. L'elenco è in fondo alla pagina.`);
+    expect(screen.queryByTestId('removed-warning')).toBeNull();
     expect(region('Potrebbero averlo usato').getAllByTestId('traced-preparation')).toHaveLength(possible);
-    expect(region('Potrebbero averlo usato').getByText(/^Non hanno il lotto di Farina 00, oppure ne hanno uno con il carico annullato/)).toBeInTheDocument();
-    expect(screen.getByTestId('trace-limits')).toHaveTextContent(/^Le preparazioni fatte prima del 27\/12\/2026, giorno del primo carico, quelle annullate/);
+    expect(region('Potrebbero averlo usato').getByText(/^Non hanno il lotto di Farina 00, oppure ne indicano uno con il carico annullato/)).toBeInTheDocument();
+    expect(screen.getByTestId('trace-limits')).toHaveTextContent(
+      /^Non sono controllate le preparazioni senza lotto fatte prima del 27\/12\/2026, giorno del primo carico, quelle annullate/);
+  });
+
+  it('uscite registrate a mano: la nota dice dove è andata la merce', async () => {
+    answers['/traceability/lots/7'] = lotTrace({
+      unloads: [unload(9, { quantity: 0.5, note: '  ', created_by_name: null }), unload(8, { note: 'ceduti al ristorante Da Gino' })],
+      unloads_total: 230,
+    });
+    open('?lot=7');
+    await screen.findByTestId('lot-trace');
+    const out = region('Uscite registrate a mano');
+    expect(out.getAllByTestId('lot-unload').map((l) => l.textContent)).toEqual([
+      'Senza nota28/12/2026 · 0,5 kg',
+      'ceduti al ristorante Da Gino28/12/2026 · 6 kg · registrato da anna',
+    ]);
+    expect(out.getByText('Qui ci sono le 2 più recenti su 230.')).toBeInTheDocument();
+  });
+
+  it.each([
+    [1, 'Una preparazione indicava questo lotto, poi è stato tolto con una correzione: controllala più sotto.'],
+    [2, '2 preparazioni indicavano questo lotto, poi è stato tolto con una correzione: controllale più sotto.'],
+  ])('tolto con una correzione da %i preparazioni: avviso in alto, chi e quando', async (total, warning) => {
+    const rows = [
+      traced(1, { recorded_lot_number: 'F1', removed_by_name: 'luca', removed_at: '2026-12-29T08:00:00Z' }),
+      traced(2, { recorded_lot_number: 'F1-bis', removed_by_name: null, removed_at: '2026-12-29T08:00:00Z' }),
+    ];
+    answers['/traceability/lots/7'] = lotTrace({ removed_from: rows.slice(0, total), removed_from_total: total });
+    open('?lot=7');
+    expect(await screen.findByTestId('removed-warning')).toHaveTextContent(warning);
+    expect(screen.queryByTestId('possible-warning')).toBeNull();
+    const removed = region('Tolto con una correzione').getAllByTestId('traced-preparation');
+    expect(removed.map((l) => l.textContent)).toEqual([
+      'PaneEtichetta L20261228-01Prodotta il 28/12/2026 · 1,5 kgLotto registrato come F1Tolto da luca il 29/12/2026',
+      'PaneEtichetta L20261228-02Prodotta il 28/12/2026 · 1,5 kgTolto il 29/12/2026',
+    ].slice(0, total));
+    expect(removed[0]).toHaveAttribute('href', '/traceability?preparation=1');
+  });
+
+  it('dal lotto si cerca lo stesso numero negli altri prodotti; non se è troppo corto per cercare', async () => {
+    answers['/traceability/search'] = { lots: [foundLot(), foundLot({ lot_id: 8, product_name: 'Semola' })], more_lots: false, preparations: [], more_preparations: false };
+    answers['/traceability/lots/7'] = lotTrace();
+    open('?lot=7');
+    fireEvent.click(await screen.findByRole('link', { name: 'Cerca questo numero in tutti i prodotti' }));
+    expect(await screen.findAllByTestId('found-lot')).toHaveLength(2);
+    expect(field()).toHaveValue('F1-bis');
+    cleanup();
+    answers['/traceability/lots/7'] = lotTrace({ lot: { ...foundLot({ lot_number: '1-' }), expired: false, stock: 1, unit: 'kg' } });
+    open('?lot=7');
+    await screen.findByTestId('lot-trace');
+    expect(screen.queryByRole('link', { name: 'Cerca questo numero in tutti i prodotti' })).toBeNull();
   });
 
   it('elenchi vuoti: dice che cosa è stato controllato, mai che il lotto non è stato usato', async () => {
@@ -260,9 +353,11 @@ describe('Un lotto', () => {
     expect(screen.queryByTestId('possible-warning')).toBeNull();
     expect(region('Usato in').getByText('Nessuna preparazione indica questo lotto.')).toBeInTheDocument();
     expect(screen.getByTestId('trace-limits')).toHaveTextContent(
-      'Dal 27/12/2026, giorno del primo carico, nessuna preparazione con Farina 00 è senza un lotto valido indicato. Quelle fatte prima di ' +
-      'quel giorno, quelle annullate e quelle del vecchio archivio non sono controllate: se non indicano il lotto, qui non compaiono.',
+      'Dal 27/12/2026, giorno del primo carico, nessuna preparazione con Farina 00 è senza lotto o ne indica uno che non risulta arrivato. ' +
+      'Non sono controllate le preparazioni senza lotto fatte prima di quel giorno, quelle annullate e quelle del vecchio archivio: se non ' +
+      'indicano questo lotto, qui non compaiono. Se la stessa merce è registrata anche con un altro prodotto, cerca anche lì.',
     );
+    expect(screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))).toEqual(['Lotto', 'Arrivato con', 'Usato in']);
     expect(document.body.textContent).not.toMatch(/non è stato usato|mai usato/i);
   });
 
@@ -270,7 +365,8 @@ describe('Un lotto', () => {
     answers['/traceability/lots/7'] = lotTrace({ loads: [] });
     open('?lot=7');
     await screen.findByTestId('lot-trace');
-    expect(region('Arrivato con').getByText("Nessun carico registrato nell'app.")).toBeInTheDocument();
+    expect(region('Lotto').getByText("Nessun carico registrato nell'app.")).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Arrivato con' })).toBeNull();
     expect(screen.getByTestId('trace-limits')).toHaveTextContent("Dal 27/12/2026, giorno in cui il lotto è stato scritto nell'app,");
   });
 
@@ -291,17 +387,25 @@ describe('Una preparazione', () => {
   it('ogni ingrediente con i suoi lotti o «Lotto non indicato»; i lotti portano alla loro pagina', async () => {
     await show(preparation([
       usedLot(11, 7, 'F1-bis', { recorded_lot_number: 'F1', expiry_date: '2026-03-01T00:00:00Z', no_expiry: false, expired_when_used: true }),
-      usedLot(11, 8, 'F2', { supplier_name: null, load_voided: true }),
-      usedLot(12, 9, 'M1'),
-    ]));
+      usedLot(11, 8, 'F2', { supplier_names: [], load_voided: true }),
+      usedLot(12, 9, 'M1', { supplier_names: ['Latteria', 'Caseificio'], added_by_name: null }),
+    ], {
+      removed_lots: [
+        { product_id: 11, lot_id: 20, lot_number: 'F9-bis', recorded_lot_number: 'F9', removed_by_name: 'luca', removed_at: '2026-12-29T09:00:00Z' },
+        { product_id: 13, lot_id: 21, lot_number: 'S1', recorded_lot_number: 'S1', removed_by_name: null, removed_at: '2026-12-29T09:00:00Z' },
+      ],
+    }));
     expect(screen.getByRole('heading', { name: 'Etichetta L20260310-01' })).toBeInTheDocument();
     for (const text of ['Pane al latte', '10/03/2026', '5 kg', 'operatore@example.it']) expect(screen.getByText(text)).toBeInTheDocument();
     expect(ingredients()).toEqual([
       'Farina 00F1-bis registrato come F1 Molino Rossi · Scadenza 01/03/2026 Era già scaduto il giorno della produzione ' +
-        'F2 Fornitore non indicato · Senza scadenza Carico annullato',
-      'Latte interoM1 Molino Rossi · Senza scadenza',
-      'Sale finoLotto non indicato',
+        'Indicato da anna il 28/12/2026' +
+        'F2 Fornitore non indicato · Senza scadenza Carico annullato: quel giorno non risultava arrivato Indicato da anna il 28/12/2026' +
+        'Tolto: F9-bis (registrato come F9), da luca il 29/12/2026',
+      'Latte interoM1 Latteria, Caseificio · Senza scadenza Indicato il 28/12/2026',
+      'Sale finoLotto non indicatoTolto: S1, il 29/12/2026',
     ]);
+    expect(screen.getAllByTestId('removed-lot')[0]).toHaveAttribute('href', '/traceability?lot=20');
     expect(screen.getAllByRole('link')[0]).toHaveAttribute('href', '/traceability?lot=7');
   });
 

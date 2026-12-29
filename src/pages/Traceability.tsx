@@ -1,7 +1,9 @@
 /**
  * Tracciabilità per lotto (D69), in sola lettura per tutti; con canEdit si correggono i lotti di una preparazione.
  * - Ricerca di un numero di lotto, della merce o di un'etichetta (`?q=`).
- * - `?lot=<id>`: da dove è arrivato un lotto e quali preparazioni lo hanno usato, o potrebbero averlo usato.
+ * - `?lot=<id>`: da dove è arrivato un lotto e dove è finito: preparazioni che lo indicano, che potrebbero
+ *   averlo usato o da cui è stato tolto, e uscite registrate a mano. Ciò che non è controllato va scritto:
+ *   in un richiamo un elenco vuoto non deve rassicurare.
  * - `?preparation=<id>`: i lotti di ogni ingrediente. Mai da /labels?prep=, che stampa.
  */
 import React, { useEffect, useRef, useState } from 'react';
@@ -22,18 +24,21 @@ import {
 import { formatDecimal } from '../util/decimal';
 import { formatDay, toDay } from '../util/labelDates';
 import { expiryText } from '../util/lotExpiry';
-import { voidedText } from '../util/voidedText';
+import { LOT_SEARCH_MIN_CHARS, lotSearchLink } from '../util/lotNumber';
+import { byText, voidedText } from '../util/voidedText';
 
 /** Attesa dopo l'ultimo tasto prima di cercare. */
 const SEARCH_DEBOUNCE_MS = 300;
-const MIN_CHARS = 2;
 
 const CARD_CLASS = 'rounded-xl border border-gray-200 bg-white p-4 text-sm text-gray-600 dark:border-brand-700 dark:bg-brand-800 dark:text-gray-300 [overflow-wrap:anywhere]';
 const H2_CLASS = 'text-lg font-semibold text-gray-900 dark:text-white';
 const AMBER_CLASS = 'text-amber-700 dark:text-amber-300';
+const LINK_CLASS = 'inline-flex min-h-[44px] items-center text-sm font-medium text-primary-600 hover:underline dark:text-primary-400';
 
 /** Collegamento a un'altra vista della pagina, senza perdere la ricerca. */
 type LinkTo = (target: { lot: number } | { preparation: number }) => string;
+
+const suppliersText = (names: string[]) => names.join(', ') || 'Fornitore non indicato';
 
 const positiveId = (value: string | null) => (value && /^[1-9]\d{0,8}$/.test(value) ? Number(value) : null);
 
@@ -105,7 +110,8 @@ const Traceability: React.FC = () => {
                 className={`${FIELD_CLASS} sm:max-w-md`}
               />
               <p id="lot-number-hint" className={HINT_CLASS}>
-                Il lotto del fornitore o quello di una tua etichetta, anche solo una parte (almeno {MIN_CHARS} caratteri).
+                Il lotto del fornitore o quello di una tua etichetta, anche solo una parte (almeno {LOT_SEARCH_MIN_CHARS} lettere o
+                cifre). Spazi, trattini, barre e punti non contano.
               </p>
             </form>
             {open && (
@@ -124,7 +130,7 @@ const Traceability: React.FC = () => {
             ) : preparationId !== null ? (
               <PreparationLots key={`preparation-${preparationId}`} id={preparationId} linkTo={linkTo} />
             ) : (
-              q.length >= MIN_CHARS && <Results key={q} q={q} linkTo={linkTo} />
+              lotSearchLink(q) && <Results key={q} q={q} linkTo={linkTo} />
             )}
           </>
         )}
@@ -159,19 +165,44 @@ const useFromTop = () =>
     document.scrollingElement?.scrollTo?.(0, 0);
   }, []);
 
+/** Un numero non trovato non dice che la merce non sia arrivata: che cosa manca e dove guardare. */
+const NotFoundHelp: React.FC = () => (
+  <div data-testid="not-found-help" className="space-y-1 text-sm text-gray-900 dark:text-white">
+    <p>Non vuol dire che la merce non sia mai arrivata. Prova con una parte del numero.</p>
+    <p>
+      Qui non si trovano la merce caricata senza lotto e i numeri corretti prima di usare il lotto in una preparazione: guarda in
+      Movimenti e in Documenti.
+    </p>
+    <p className="flex gap-6">
+      <Link to="/movements" className={LINK_CLASS}>Vai a Movimenti</Link>
+      <Link to="/documents" className={LINK_CLASS}>Vai a Documenti</Link>
+    </p>
+  </div>
+);
+
 const Results: React.FC<{ q: string; linkTo: LinkTo }> = ({ q, linkTo }) => {
   const { data, waiting } = useAnswer(() => searchLotNumberBackend(q), 'Ricerca non riuscita');
   if (!data) return waiting;
   const { lots, moreLots, preparations, morePreparations } = data;
   if (lots.length === 0 && preparations.length === 0) {
-    return <p role="status" className="text-gray-600 dark:text-gray-400 [overflow-wrap:anywhere]">Nessun lotto e nessuna etichetta con «{q}» nel numero.</p>;
+    return (
+      <div className="space-y-2">
+        <p role="status" className="text-gray-600 dark:text-gray-400 [overflow-wrap:anywhere]">Nessun lotto e nessuna etichetta con «{q}» nel numero.</p>
+        <NotFoundHelp />
+      </div>
+    );
   }
   const more = <p className={HINT_CLASS}>Ce ne sono altri: scrivi una parte più lunga del numero.</p>;
   return (
     <div className="space-y-6">
       <section aria-label="Lotti della merce" className="space-y-2">
         <h2 className={H2_CLASS}>Lotti della merce</h2>
-        {lots.length === 0 && <p className={HINT_CLASS}>Nessuno con questo numero.</p>}
+        {lots.length === 0 && (
+          <>
+            <p className={HINT_CLASS}>Nessuno con questo numero.</p>
+            <NotFoundHelp />
+          </>
+        )}
         <ul className="space-y-2">
           {lots.map((lot) => (
             <li key={lot.id}>
@@ -179,7 +210,7 @@ const Results: React.FC<{ q: string; linkTo: LinkTo }> = ({ q, linkTo }) => {
                 <span className="block text-base font-semibold text-gray-900 dark:text-white">{lot.number}</span>
                 {lot.recordedNumber && <span className="block">registrato come {lot.recordedNumber}</span>}
                 <span className="block">{lot.productName}</span>
-                <span className="block">{lot.supplierName ?? 'Fornitore non indicato'} · {expiryText(lot)}</span>
+                <span className="block">{suppliersText(lot.supplierNames)} · {expiryText(lot)}</span>
                 {lot.loadVoided && <span className={`block ${AMBER_CLASS}`}>Carico annullato</span>}
               </Link>
             </li>
@@ -209,6 +240,7 @@ const Preparations: React.FC<{ rows: TracedPreparation[]; linkTo: LinkTo; lotNum
           {lotNumber && p.recordedNumber && p.recordedNumber !== lotNumber && (
             <span className="block">Lotto registrato come {p.recordedNumber}</span>
           )}
+          {p.removedAt && <span className={`block ${AMBER_CLASS}`}>Tolto {byText(p.removedByName, p.removedAt)}</span>}
           {p.voided && <span className="block font-semibold text-red-600 dark:text-red-400">Annullata</span>}
         </Link>
       </li>
@@ -232,7 +264,8 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
   useFromTop();
   const { data, waiting } = useAnswer(() => traceLotBackend(id), 'Impossibile leggere il lotto');
   if (!data) return waiting;
-  const { lot, loads, preparations, preparationsTotal, possible, possibleTotal, possibleSince } = data;
+  const { lot, loads, preparations, preparationsTotal, possible, possibleTotal, possibleSince, removed, removedTotal, unloads, unloadsTotal } = data;
+  const sameNumber = lotSearchLink(lot.number);
   const since = `${formatDay(possibleSince)}, ${loads.length > 0 ? 'giorno del primo carico' : "giorno in cui il lotto è stato scritto nell'app"}`;
   return (
     <div className="space-y-6" data-testid="lot-trace">
@@ -241,46 +274,60 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
         <div className={CARD_CLASS}>
           <dl className={DL_CLASS}>
             <Row term="Prodotto">{lot.productName}</Row>
-            <Row term="Fornitore">{lot.supplierName ?? 'Non indicato'}</Row>
+            <Row term={lot.supplierNames.length > 1 ? 'Fornitori' : 'Fornitore'}>{lot.supplierNames.join(', ') || 'Non indicato'}</Row>
             <Row term="Scadenza"><span className={lot.expired ? AMBER_CLASS : undefined}>{expiryText(lot)}</span></Row>
             <Row term="Giacenza">{formatDecimal(lot.stock)} {lot.unit}</Row>
           </dl>
           {lot.loadVoided && <p className={`mt-2 ${AMBER_CLASS}`}>Carico annullato: la merce non risulta arrivata.</p>}
+          {loads.length === 0 && <p className={`mt-2 ${AMBER_CLASS}`}>Nessun carico registrato nell&apos;app.</p>}
         </div>
-        {possibleTotal > 0 && (
-          <p
+        {(possibleTotal > 0 || removedTotal > 0) && (
+          <div
             role="note"
-            data-testid="possible-warning"
-            className="rounded-xl border border-amber-400 bg-amber-50 p-4 font-medium text-amber-900 dark:border-amber-600 dark:bg-amber-900/20 dark:text-amber-200 [overflow-wrap:anywhere]"
+            className="space-y-2 rounded-xl border border-amber-400 bg-amber-50 p-4 font-medium text-amber-900 dark:border-amber-600 dark:bg-amber-900/20 dark:text-amber-200 [overflow-wrap:anywhere]"
           >
-            {possibleTotal === 1
-              ? `${preparationsTotal > 0 ? "Un'altra" : 'Una'} preparazione con ${lot.productName} non ha un lotto valido indicato: potrebbe averlo usato.`
-              : `${preparationsTotal > 0 ? 'Altre ' : ''}${possibleTotal} preparazioni con ${lot.productName} non hanno un lotto valido indicato: potrebbero averlo usato.`}{' '}
-            L&apos;elenco è in fondo alla pagina.
-          </p>
+            {possibleTotal > 0 && (
+              <p data-testid="possible-warning">
+                {possibleTotal === 1
+                  ? `${preparationsTotal > 0 ? "Un'altra" : 'Una'} preparazione con ${lot.productName} potrebbe averlo usato`
+                  : `${preparationsTotal > 0 ? 'Altre ' : ''}${possibleTotal} preparazioni con ${lot.productName} potrebbero averlo usato`}
+                : il lotto non è indicato, o uno di quelli indicati non risulta arrivato. L&apos;elenco è in fondo alla pagina.
+              </p>
+            )}
+            {removedTotal > 0 && (
+              <p data-testid="removed-warning">
+                {removedTotal === 1
+                  ? 'Una preparazione indicava questo lotto, poi è stato tolto con una correzione: controllala più sotto.'
+                  : `${removedTotal} preparazioni indicavano questo lotto, poi è stato tolto con una correzione: controllale più sotto.`}
+              </p>
+            )}
+          </div>
         )}
+        {sameNumber && <Link to={sameNumber} className={LINK_CLASS}>Cerca questo numero in tutti i prodotti</Link>}
       </section>
 
-      <section className="space-y-2" aria-label="Arrivato con">
-        <h2 className={H2_CLASS}>Arrivato con</h2>
-        {loads.length === 0 && <p className={HINT_CLASS}>Nessun carico registrato nell&apos;app.</p>}
-        <ul className="space-y-2">
-          {loads.map((load) => (
-            <li key={load.id} data-testid="lot-load" className={CARD_CLASS}>
-              <span className="block font-medium text-gray-900 dark:text-white">{load.documentName ?? 'Carico senza documento'}</span>
-              <span className="block">
-                {formatDay(toDay(new Date(load.createdAt)))} · {load.voidedAt ? <s>{formatDecimal(load.quantity)} {lot.unit}</s> : `${formatDecimal(load.quantity)} ${lot.unit}`}
-                {load.createdByName && ` · registrato da ${load.createdByName}`}
-              </span>
-              {load.voidedAt && (
-                <span className="block text-red-600 dark:text-red-400">
-                  <span className="font-semibold">Annullato</span> {voidedText(load.voidedByName, load.voidedAt, load.voidReason)}
+      {loads.length > 0 && (
+        <section className="space-y-2" aria-label="Arrivato con">
+          <h2 className={H2_CLASS}>Arrivato con</h2>
+          <ul className="space-y-2">
+            {loads.map((load) => (
+              <li key={load.id} data-testid="lot-load" className={CARD_CLASS}>
+                <span className="block font-medium text-gray-900 dark:text-white">{load.documentName ?? 'Carico senza documento'}</span>
+                <span className="block">{load.supplierName ?? 'Fornitore non indicato'}</span>
+                <span className="block">
+                  {formatDay(toDay(new Date(load.createdAt)))} · {load.voidedAt ? <s>{formatDecimal(load.quantity)} {lot.unit}</s> : `${formatDecimal(load.quantity)} ${lot.unit}`}
+                  {load.createdByName && ` · registrato da ${load.createdByName}`}
                 </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      </section>
+                {load.voidedAt && (
+                  <span className="block text-red-600 dark:text-red-400">
+                    <span className="font-semibold">Annullato</span> {voidedText(load.voidedByName, load.voidedAt, load.voidReason)}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="space-y-2" aria-label="Usato in">
         <h2 className={H2_CLASS}>Usato in</h2>
@@ -288,19 +335,47 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
         <Preparations rows={preparations} linkTo={linkTo} lotNumber={lot.number} />
         <Shown shown={preparations.length} total={preparationsTotal} />
         <p data-testid="trace-limits" className={`${HINT_CLASS} [overflow-wrap:anywhere]`}>
-          {possibleTotal === 0
-            ? `Dal ${since}, nessuna preparazione con ${lot.productName} è senza un lotto valido indicato. Quelle fatte prima di quel giorno`
-            : `Le preparazioni fatte prima del ${since}`}
-          , quelle annullate e quelle del vecchio archivio non sono controllate: se non indicano il lotto, qui non compaiono.
+          {possibleTotal === 0 && `Dal ${since}, nessuna preparazione con ${lot.productName} è senza lotto o ne indica uno che non risulta arrivato. `}
+          Non sono controllate le preparazioni senza lotto fatte prima {possibleTotal === 0 ? 'di quel giorno' : `del ${since}`}, quelle
+          annullate e quelle del vecchio archivio: se non indicano questo lotto, qui non compaiono. Se la stessa merce è registrata
+          anche con un altro prodotto, cerca anche lì.
         </p>
       </section>
+
+      {unloadsTotal > 0 && (
+        <section className="space-y-2" aria-label="Uscite registrate a mano">
+          <h2 className={H2_CLASS}>Uscite registrate a mano</h2>
+          <p className={HINT_CLASS}>Scarichi fatti in Movimenti: merce usata, venduta, ceduta o buttata. Dov&apos;è andata lo dice solo la nota.</p>
+          <ul className="space-y-2">
+            {unloads.map((unload) => (
+              <li key={unload.id} data-testid="lot-unload" className={CARD_CLASS}>
+                <span className="block font-medium text-gray-900 dark:text-white">{unload.note?.trim() || 'Senza nota'}</span>
+                <span className="block">
+                  {formatDay(toDay(new Date(unload.createdAt)))} · {formatDecimal(unload.quantity)} {lot.unit}
+                  {unload.createdByName && ` · registrato da ${unload.createdByName}`}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <Shown shown={unloads.length} total={unloadsTotal} />
+        </section>
+      )}
+
+      {removedTotal > 0 && (
+        <section className="space-y-2" aria-label="Tolto con una correzione">
+          <h2 className={H2_CLASS}>Tolto con una correzione</h2>
+          <p className={HINT_CLASS}>Queste preparazioni indicavano il lotto e adesso no. Controlla che la correzione sia giusta.</p>
+          <Preparations rows={removed} linkTo={linkTo} lotNumber={lot.number} />
+          <Shown shown={removed.length} total={removedTotal} />
+        </section>
+      )}
 
       {possibleTotal > 0 && (
         <section className="space-y-2" aria-label="Potrebbero averlo usato">
           <h2 className={H2_CLASS}>Potrebbero averlo usato</h2>
           <p className={HINT_CLASS}>
-            Non hanno il lotto di {lot.productName}, oppure ne hanno uno con il carico annullato, che non risulta arrivato. Aprile e
-            controlla: se ricordi quello giusto, indicalo.
+            Non hanno il lotto di {lot.productName}, oppure ne indicano uno con il carico annullato, che quel giorno non risultava
+            arrivato. Aprile e controlla: se ricordi quello giusto, indicalo.
           </p>
           <Preparations rows={possible} linkTo={linkTo} />
           <Shown shown={possible.length} total={possibleTotal} />
@@ -316,7 +391,7 @@ const PreparationLots: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo 
   const { data: view, setData: setView, waiting } = useAnswer(() => getPreparationBackend(id), 'Impossibile leggere la preparazione');
   const [correcting, setCorrecting] = useState(false);
   if (!view) return waiting;
-  const { label, ingredientLots } = view;
+  const { label, ingredientLots, removedLots } = view;
   return (
     <div className="space-y-6" data-testid="preparation-lots">
       <section className="space-y-2" aria-label="Preparazione">
@@ -349,6 +424,7 @@ const PreparationLots: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo 
             <ul className="space-y-2">
               {label.ingredientSnapshot.map((ingredient) => {
                 const lots = ingredientLots.filter((l) => String(l.productId) === ingredient.itemId);
+                const removed = removedLots.filter((l) => String(l.productId) === ingredient.itemId);
                 return (
                   <li key={ingredient.itemId} data-testid="traced-ingredient" className={CARD_CLASS}>
                     <h3 className="font-semibold text-gray-900 dark:text-white">{ingredient.itemName}</h3>
@@ -357,9 +433,16 @@ const PreparationLots: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo 
                       <Link key={lot.id} to={linkTo({ lot: lot.id })} className="block min-h-[44px] py-2">
                         <span className="block font-medium text-primary-600 underline dark:text-primary-400">{lot.number}</span>{' '}
                         {lot.recordedNumber !== lot.number && <span className="block">registrato come {lot.recordedNumber}</span>}{' '}
-                        <span className="block">{lot.supplierName ?? 'Fornitore non indicato'} · {expiryText(lot)}</span>{' '}
+                        <span className="block">{suppliersText(lot.supplierNames)} · {expiryText(lot)}</span>{' '}
                         {lot.expiredWhenUsed && <span className={`block ${AMBER_CLASS}`}>Era già scaduto il giorno della produzione</span>}{' '}
-                        {lot.loadVoided && <span className={`block ${AMBER_CLASS}`}>Carico annullato</span>}
+                        {lot.loadVoided && <span className={`block ${AMBER_CLASS}`}>Carico annullato: quel giorno non risultava arrivato</span>}{' '}
+                        <span className="block text-xs">Indicato {byText(lot.addedByName, lot.addedAt)}</span>
+                      </Link>
+                    ))}
+                    {removed.map((lot) => (
+                      <Link key={lot.id} to={linkTo({ lot: lot.id })} data-testid="removed-lot" className="block min-h-[44px] py-2">
+                        Tolto: <span className="font-medium text-primary-600 underline dark:text-primary-400">{lot.number}</span>
+                        {lot.recordedNumber !== lot.number && ` (registrato come ${lot.recordedNumber})`}, {byText(lot.removedByName, lot.removedAt)}
                       </Link>
                     ))}
                   </li>

@@ -62,7 +62,7 @@ class PreparationWithoutLot(PreparationWithLot):
 
 
 class LotUnload(BaseModel):
-    """Uscita (movimento OUT) del lotto, mai annullata: merce venduta, ceduta o buttata."""
+    """Uscita (movimento OUT) del lotto, non annullata: dove è andata la merce lo dice solo la nota."""
     movement_id: int
     created_at: datetime
     quantity: float
@@ -112,6 +112,6 @@ class LotTrace(BaseModel):
     possible_since: date
     possible_preparations: List[TracedPreparation]
     possible_preparations_total: int
-    # Una preparazione non scarica: la merce uscita in altro modo si trova solo qui.
+    # Una preparazione non scarica il magazzino: la merce venduta o ceduta si trova solo qui.
     unloads: List[LotUnload]
     unloads_total: int

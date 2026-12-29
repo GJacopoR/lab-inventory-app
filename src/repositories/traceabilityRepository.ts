@@ -84,7 +84,8 @@ export interface TracedLot {
   id: number;
   number: string;
   productName: string;
-  supplierName: string | null;
+  /** Più di uno se la merce con questo numero è arrivata da fornitori diversi. */
+  supplierNames: string[];
   expiryDate: string | null;
   noExpiry: boolean;
   loadVoided: boolean;
@@ -101,14 +102,27 @@ export interface TracedPreparation {
   quantity: number;
   unit: string;
   voided: boolean;
-  /** Numero del lotto quando è stato indicato; solo tra le preparazioni che lo hanno usato. */
+  /** Numero del lotto quando è stato indicato; solo tra le preparazioni che lo indicano o lo indicavano. */
   recordedNumber: string | null;
+  /** Chi ha tolto il lotto e quando; solo tra le preparazioni che lo indicavano. */
+  removedByName: string | null;
+  removedAt: string | null;
+}
+
+/** Uscita registrata in Movimenti, non annullata. */
+export interface LotUnload {
+  id: number;
+  createdAt: string;
+  quantity: number;
+  note: string | null;
+  createdByName: string | null;
 }
 
 export interface LotLoad {
   id: number;
   createdAt: string;
   quantity: number;
+  supplierName: string | null;
   documentName: string | null;
   createdByName: string | null;
   voidedAt: string | null;
@@ -124,16 +138,25 @@ export interface LotTrace {
   preparationsTotal: number;
   /** Primo giorno di produzione controllato per `possible`, AAAA-MM-GG. */
   possibleSince: string;
-  /** Preparazioni con il prodotto e senza lotto, o con lotti mai arrivati (di qualunque giorno): potrebbero averlo usato. */
+  /**
+   * Preparazioni con il prodotto e senza lotto, o con almeno un lotto che quel giorno non risulta arrivato
+   * (di qualunque giorno): potrebbero averlo usato.
+   */
   possible: TracedPreparation[];
   possibleTotal: number;
+  /** Preparazioni da cui il lotto è stato tolto con una correzione. */
+  removed: TracedPreparation[];
+  removedTotal: number;
+  /** Uscite registrate a mano: dove è andata la merce lo dice solo la nota. */
+  unloads: LotUnload[];
+  unloadsTotal: number;
 }
 
 const mapLot = (d: any): TracedLot => ({
   id: d.lot_id,
   number: d.lot_number,
   productName: d.product_name,
-  supplierName: d.supplier_name ?? null,
+  supplierNames: d.supplier_names,
   expiryDate: d.expiry_date ?? null,
   noExpiry: d.no_expiry,
   loadVoided: d.load_voided,
@@ -149,9 +172,14 @@ const mapTraced = (d: any): TracedPreparation => ({
   unit: d.produced_unit,
   voided: d.voided_at !== null,
   recordedNumber: d.recorded_lot_number ?? null,
+  removedByName: d.removed_by_name ?? null,
+  removedAt: d.removed_at ?? null,
 });
 
-/** Lotti di merce ed etichette il cui numero contiene il testo (da 2 a 100 caratteri), 20 e 20 al massimo. */
+/**
+ * Lotti di merce ed etichette il cui numero contiene il testo, 20 e 20 al massimo. Da 2 a 100 caratteri;
+ * spazi, trattini, barre e punti non contano (`plainNumber`).
+ */
 export async function searchLotNumberBackend(q: string) {
   const { data } = await apiClient.get('/traceability/search', { params: { q } });
   return {
@@ -171,6 +199,7 @@ export async function traceLotBackend(lotId: number): Promise<LotTrace> {
       id: l.movement_id,
       createdAt: l.created_at,
       quantity: l.quantity,
+      supplierName: l.supplier_name ?? null,
       documentName: l.document_name ?? null,
       createdByName: l.created_by_name ?? null,
       voidedAt: l.voided_at ?? null,
@@ -182,5 +211,15 @@ export async function traceLotBackend(lotId: number): Promise<LotTrace> {
     possibleSince: data.possible_since,
     possible: data.possible_preparations.map(mapTraced),
     possibleTotal: data.possible_preparations_total,
+    removed: data.removed_from.map(mapTraced),
+    removedTotal: data.removed_from_total,
+    unloads: data.unloads.map((u: any): LotUnload => ({
+      id: u.movement_id,
+      createdAt: u.created_at,
+      quantity: u.quantity,
+      note: u.note ?? null,
+      createdByName: u.created_by_name ?? null,
+    })),
+    unloadsTotal: data.unloads_total,
   };
 }
