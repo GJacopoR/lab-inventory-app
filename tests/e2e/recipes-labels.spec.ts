@@ -436,6 +436,9 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     const second = await post(preparationsUrl, {
       produced_quantity: 1, shelf_life_preset: '3_days', date_type: 'use_by', storage_condition: 'refrigerated',
     });
+    // Una parte esce senza etichetta: dov'è andata è scritto solo nella nota.
+    const note = `ceduti al ristorante Da Gino ${stamp}`;
+    await post('/api/v1/movements', { product_id: flour, lot_id: lot.id, type: 'OUT', quantity: 1.5, note });
 
     // Menu su uno schermo basso: scorre fino in fondo.
     await page.setViewportSize({ width: 375, height: 480 });
@@ -446,12 +449,13 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await page.locator('nav.fixed').getByRole('link', { name: 'Tracciabilità' }).click();
     await page.setViewportSize({ width: 375, height: 667 });
 
-    await page.getByLabel('Numero di lotto').fill(`f${stamp}`);
+    // Come viene scritto al telefono: spazi al posto dei trattini.
+    await page.getByLabel('Numero di lotto').fill(`f${stamp} 0123456789 abc`);
     await expect(page.getByTestId('found-lot')).toHaveCount(1);
     await expectNoOverflow('risultati');
     await page.getByTestId('found-lot').click();
     const warning = page.getByTestId('possible-warning');
-    await expect(warning).toContainText(`Un'altra preparazione con ${flourName} non ha un lotto valido indicato: potrebbe averlo usato.`);
+    await expect(warning).toContainText(`Un'altra preparazione con ${flourName} potrebbe averlo usato`);
     await expect(warning).toBeInViewport();
     const used = page.getByRole('region', { name: 'Usato in' }).getByTestId('traced-preparation');
     const possible = page.getByRole('region', { name: 'Potrebbero averlo usato' }).getByTestId('traced-preparation');
@@ -459,6 +463,10 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(used).toContainText(first.lot_code);
     await expect(possible).toHaveCount(1);
     await expect(possible).toContainText(second.lot_code);
+    const unloads = page.getByRole('region', { name: 'Uscite registrate a mano' }).getByTestId('lot-unload');
+    await expect(unloads).toHaveCount(1);
+    await expect(unloads).toContainText(note);
+    await expect(unloads).toContainText('1,5 kg');
     await expectNoOverflow('pagina del lotto');
 
     // Il lotto dimenticato si aggiunge dopo: l'avviso sparisce.
@@ -479,8 +487,34 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expect(used).toHaveCount(2);
     await expect(warning).toHaveCount(0);
 
-    // Dall'archivio delle etichette: apre i lotti, non l'anteprima; le giacenze non sono cambiate.
+    // Tolto con una correzione: esce da «Usato in», ma la pagina del lotto lo dice.
+    await used.filter({ hasText: second.lot_code }).click();
+    await page.getByRole('button', { name: 'Correggi lotti' }).click();
+    await expect(row.getByRole('checkbox')).toBeChecked();
+    await row.click();
+    await expect(row.getByRole('checkbox')).not.toBeChecked();
+    await page.getByRole('button', { name: 'Salva lotti' }).click();
+    await expect(page.getByTestId('correct-lots')).toHaveCount(0);
+    await expect(ingredients.nth(0)).toContainText('Lotto non indicato');
+    await expect(ingredients.nth(0).getByTestId('removed-lot')).toContainText(`Tolto: ${lotNumber}, da `);
+    await expectNoOverflow('preparazione con un lotto tolto');
+    await page.getByRole('button', { name: 'Indietro' }).click();
+    await expect(used).toHaveCount(1);
+    await expect(page.getByTestId('removed-warning')).toBeVisible();
+    const removed = page.getByRole('region', { name: 'Tolto con una correzione' }).getByTestId('traced-preparation');
+    await expect(removed).toHaveCount(1);
+    await expect(removed).toContainText(second.lot_code);
+    await expect(removed).toContainText('Tolto da ');
+    await expect(possible).toContainText(second.lot_code);
+    await expectNoOverflow('lotto tolto con una correzione');
+
+    // Dall'archivio delle etichette: si trova anche con il lotto del fornitore e apre i lotti, non l'anteprima.
     await goTo(page, '/labels');
+    await page.getByPlaceholder('Nome prodotto o numero lotto...').fill(`f${stamp} 0123456789`);
+    await expect(page.getByTestId('preparation-card')).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByTestId('card-lot')).toHaveText(`Contiene il lotto ${lotNumber} di ${flourName}`);
+    await expect(page.getByRole('link', { name: 'Cerca questo numero in Tracciabilità' })).toBeVisible();
+    await expectNoOverflow('etichette con quel lotto');
     await page.getByPlaceholder('Nome prodotto o numero lotto...').fill(recipe.name);
     const link = page.getByRole('link', { name: `Lotti usati: ${first.lot_code}` });
     await expect(link).toBeVisible({ timeout: 15000 });
@@ -489,8 +523,9 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await link.click();
     await expect(page).toHaveURL(new RegExp(`/traceability\\?preparation=${first.id}$`));
     await expect(page.getByTestId('preparation-lots')).toContainText(lotNumber);
+    // Nelle giacenze manca solo la merce uscita a mano: le preparazioni non scaricano.
     const stock = await (await api(`/api/v1/movements/stock?product_id=${flour}`, { token: t })).json();
-    expect(stock.map((s: any) => s.quantity)).toEqual([5]);
+    expect(stock.map((s: any) => s.quantity)).toEqual([3.5]);
   });
 
   test('(c) ingrediente digitato e non scelto: errore bloccante, nessuna ricetta salvata', async ({ page }) => {

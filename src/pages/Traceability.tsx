@@ -110,8 +110,8 @@ const Traceability: React.FC = () => {
                 className={`${FIELD_CLASS} sm:max-w-md`}
               />
               <p id="lot-number-hint" className={HINT_CLASS}>
-                Il lotto del fornitore o quello di una tua etichetta, anche solo una parte (almeno {LOT_SEARCH_MIN_CHARS} lettere o
-                cifre). Spazi, trattini, barre e punti non contano.
+                Del fornitore o di una tua etichetta, anche solo una parte (almeno {LOT_SEARCH_MIN_CHARS} lettere o cifre). Spazi,
+                trattini, barre e punti non contano.
               </p>
             </form>
             {open && (
@@ -271,16 +271,6 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
     <div className="space-y-6" data-testid="lot-trace">
       <section className="space-y-2" aria-label="Lotto">
         <h2 className={`${H2_CLASS} [overflow-wrap:anywhere]`}>Lotto {lot.number}</h2>
-        <div className={CARD_CLASS}>
-          <dl className={DL_CLASS}>
-            <Row term="Prodotto">{lot.productName}</Row>
-            <Row term={lot.supplierNames.length > 1 ? 'Fornitori' : 'Fornitore'}>{lot.supplierNames.join(', ') || 'Non indicato'}</Row>
-            <Row term="Scadenza"><span className={lot.expired ? AMBER_CLASS : undefined}>{expiryText(lot)}</span></Row>
-            <Row term="Giacenza">{formatDecimal(lot.stock)} {lot.unit}</Row>
-          </dl>
-          {lot.loadVoided && <p className={`mt-2 ${AMBER_CLASS}`}>Carico annullato: la merce non risulta arrivata.</p>}
-          {loads.length === 0 && <p className={`mt-2 ${AMBER_CLASS}`}>Nessun carico registrato nell&apos;app.</p>}
-        </div>
         {(possibleTotal > 0 || removedTotal > 0) && (
           <div
             role="note"
@@ -303,6 +293,16 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
             )}
           </div>
         )}
+        <div className={CARD_CLASS}>
+          <dl className={DL_CLASS}>
+            <Row term="Prodotto">{lot.productName}</Row>
+            <Row term={lot.supplierNames.length > 1 ? 'Fornitori' : 'Fornitore'}>{lot.supplierNames.join(', ') || 'Non indicato'}</Row>
+            <Row term="Scadenza"><span className={lot.expired ? AMBER_CLASS : undefined}>{expiryText(lot)}</span></Row>
+            <Row term="Giacenza">{formatDecimal(lot.stock)} {lot.unit}</Row>
+          </dl>
+          {lot.loadVoided && <p className={`mt-2 ${AMBER_CLASS}`}>Carico annullato: la merce non risulta arrivata.</p>}
+          {loads.length === 0 && <p className={`mt-2 ${AMBER_CLASS}`}>Nessun carico registrato nell&apos;app.</p>}
+        </div>
         {sameNumber && <Link to={sameNumber} className={LINK_CLASS}>Cerca questo numero in tutti i prodotti</Link>}
       </section>
 
