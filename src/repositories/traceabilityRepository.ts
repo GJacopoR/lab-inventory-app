@@ -124,7 +124,7 @@ export interface LotTrace {
   preparationsTotal: number;
   /** Primo giorno di produzione controllato per `possible`, AAAA-MM-GG. */
   possibleSince: string;
-  /** Preparazioni con il prodotto e senza lotto indicato: potrebbero averlo usato. */
+  /** Preparazioni con il prodotto e senza lotto, o con lotti mai arrivati (di qualunque giorno): potrebbero averlo usato. */
   possible: TracedPreparation[];
   possibleTotal: number;
 }

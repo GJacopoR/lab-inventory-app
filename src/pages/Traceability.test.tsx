@@ -180,6 +180,26 @@ describe('Ricerca per numero di lotto', () => {
     expect(await screen.findByText('F1-1')).toBeInTheDocument();
   });
 
+  it('un risultato aperto subito dopo aver scritto resta aperto: la ricerca in attesa si lascia perdere', async () => {
+    answers['/traceability/search'] = { ...nothing, lots: [foundLot()] };
+    answers['/traceability/lots/7'] = lotTrace();
+    open('?q=F1');
+    await screen.findByTestId('found-lot');
+    vi.useFakeTimers();
+    type('F10');
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByTestId('found-lot'));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(window.location.search).toBe('?q=F1&lot=7');
+    expect(screen.getByTestId('lot-trace')).toBeInTheDocument();
+    expect(field()).toHaveValue('F1');
+    expect(searches()).toEqual(['F1']);
+    // Dal lotto aperto si cerca come sempre.
+    type('F10');
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(window.location.search).toBe('?q=F10');
+  });
+
   it('senza canRead: solo un avviso, nessuna lettura', () => {
     caps.current = {};
     open('?q=F1');
@@ -216,10 +236,10 @@ describe('Un lotto', () => {
   });
 
   it.each([
-    [1, 3, 'Altre 3 preparazioni con Farina 00 non hanno il lotto indicato: potrebbero averlo usato.'],
-    [0, 3, '3 preparazioni con Farina 00 non hanno il lotto indicato: potrebbero averlo usato.'],
-    [1, 1, "Un'altra preparazione con Farina 00 non ha il lotto indicato: potrebbe averlo usato."],
-    [0, 1, 'Una preparazione con Farina 00 non ha il lotto indicato: potrebbe averlo usato.'],
+    [1, 3, 'Altre 3 preparazioni con Farina 00 non hanno un lotto valido indicato: potrebbero averlo usato.'],
+    [0, 3, '3 preparazioni con Farina 00 non hanno un lotto valido indicato: potrebbero averlo usato.'],
+    [1, 1, "Un'altra preparazione con Farina 00 non ha un lotto valido indicato: potrebbe averlo usato."],
+    [0, 1, 'Una preparazione con Farina 00 non ha un lotto valido indicato: potrebbe averlo usato.'],
   ])('%i preparazioni lo indicano e %i sono senza lotto: avviso in alto ed elenco', async (used, possible, warning) => {
     answers['/traceability/lots/7'] = lotTrace({
       preparations: used ? [traced(1, { recorded_lot_number: 'F1-bis' })] : [], preparations_total: used,
@@ -228,6 +248,7 @@ describe('Un lotto', () => {
     open('?lot=7');
     expect(await screen.findByTestId('possible-warning')).toHaveTextContent(new RegExp(`^${warning}`));
     expect(region('Potrebbero averlo usato').getAllByTestId('traced-preparation')).toHaveLength(possible);
+    expect(region('Potrebbero averlo usato').getByText(/^Non hanno il lotto di Farina 00, oppure ne hanno uno con il carico annullato/)).toBeInTheDocument();
     expect(screen.getByTestId('trace-limits')).toHaveTextContent(/^Le preparazioni fatte prima del 27\/12\/2026, giorno del primo carico, quelle annullate/);
   });
 
@@ -238,7 +259,7 @@ describe('Un lotto', () => {
     expect(screen.queryByTestId('possible-warning')).toBeNull();
     expect(region('Usato in').getByText('Nessuna preparazione indica questo lotto.')).toBeInTheDocument();
     expect(screen.getByTestId('trace-limits')).toHaveTextContent(
-      'Dal 27/12/2026, giorno del primo carico, nessuna preparazione con Farina 00 è senza lotto indicato. Quelle fatte prima di ' +
+      'Dal 27/12/2026, giorno del primo carico, nessuna preparazione con Farina 00 è senza un lotto valido indicato. Quelle fatte prima di ' +
       'quel giorno, quelle annullate e quelle del vecchio archivio non sono controllate: se non indicano il lotto, qui non compaiono.',
     );
     expect(document.body.textContent).not.toMatch(/non è stato usato|mai usato/i);

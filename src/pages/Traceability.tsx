@@ -54,6 +54,10 @@ const Traceability: React.FC = () => {
     sent.current = q;
     setText(q);
   }, [q]);
+  // Chi apre un risultato mentre scrive ha già scelto: la ricerca in attesa lo richiuderebbe.
+  useEffect(() => {
+    if (open) setText(sent.current);
+  }, [lotId, preparationId]);
 
   const showResults = (term: string) => {
     sent.current = term;
@@ -250,8 +254,8 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
             className="rounded-xl border border-amber-400 bg-amber-50 p-4 font-medium text-amber-900 dark:border-amber-600 dark:bg-amber-900/20 dark:text-amber-200 [overflow-wrap:anywhere]"
           >
             {possibleTotal === 1
-              ? `${preparationsTotal > 0 ? "Un'altra" : 'Una'} preparazione con ${lot.productName} non ha il lotto indicato: potrebbe averlo usato.`
-              : `${preparationsTotal > 0 ? 'Altre ' : ''}${possibleTotal} preparazioni con ${lot.productName} non hanno il lotto indicato: potrebbero averlo usato.`}{' '}
+              ? `${preparationsTotal > 0 ? "Un'altra" : 'Una'} preparazione con ${lot.productName} non ha un lotto valido indicato: potrebbe averlo usato.`
+              : `${preparationsTotal > 0 ? 'Altre ' : ''}${possibleTotal} preparazioni con ${lot.productName} non hanno un lotto valido indicato: potrebbero averlo usato.`}{' '}
             L&apos;elenco è in fondo alla pagina.
           </p>
         )}
@@ -285,7 +289,7 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
         <Shown shown={preparations.length} total={preparationsTotal} />
         <p data-testid="trace-limits" className={`${HINT_CLASS} [overflow-wrap:anywhere]`}>
           {possibleTotal === 0
-            ? `Dal ${since}, nessuna preparazione con ${lot.productName} è senza lotto indicato. Quelle fatte prima di quel giorno`
+            ? `Dal ${since}, nessuna preparazione con ${lot.productName} è senza un lotto valido indicato. Quelle fatte prima di quel giorno`
             : `Le preparazioni fatte prima del ${since}`}
           , quelle annullate e quelle del vecchio archivio non sono controllate: se non indicano il lotto, qui non compaiono.
         </p>
@@ -294,7 +298,10 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
       {possibleTotal > 0 && (
         <section className="space-y-2" aria-label="Potrebbero averlo usato">
           <h2 className={H2_CLASS}>Potrebbero averlo usato</h2>
-          <p className={HINT_CLASS}>Aprile e controlla: se ricordi il lotto, indicalo.</p>
+          <p className={HINT_CLASS}>
+            Non hanno il lotto di {lot.productName}, oppure ne hanno uno con il carico annullato, che non risulta arrivato. Aprile e
+            controlla: se ricordi quello giusto, indicalo.
+          </p>
           <Preparations rows={possible} linkTo={linkTo} />
           <Shown shown={possible.length} total={possibleTotal} />
         </section>

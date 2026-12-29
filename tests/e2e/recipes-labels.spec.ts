@@ -440,7 +440,7 @@ test.describe('E2E PR-12b - Ricette ed Etichette dal backend', () => {
     await expectNoOverflow('risultati');
     await page.getByTestId('found-lot').click();
     const warning = page.getByTestId('possible-warning');
-    await expect(warning).toContainText(`Un'altra preparazione con ${flourName} non ha il lotto indicato: potrebbe averlo usato.`);
+    await expect(warning).toContainText(`Un'altra preparazione con ${flourName} non ha un lotto valido indicato: potrebbe averlo usato.`);
     await expect(warning).toBeInViewport();
     const used = page.getByRole('region', { name: 'Usato in' }).getByTestId('traced-preparation');
     const possible = page.getByRole('region', { name: 'Potrebbero averlo usato' }).getByTestId('traced-preparation');
