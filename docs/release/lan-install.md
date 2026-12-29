@@ -513,7 +513,32 @@ il DB in uso non viene mai sovrascritto: la modalità è obbligatoria.
 |---|---|
 | `--check` | Prova non distruttiva: ripristina in `restore_check_<data>` sullo stesso PostgreSQL, confronta revisione Alembic e numero di upload con il `MANIFEST`, stampa righe per tabella, poi cancella il database temporaneo |
 | `--target-db <nome> [--uploads-dir <cartella>]` | Ripristina in un **nuovo** database (non deve esistere, non può essere quello in uso) e lo lascia lì, per esempio per recuperare un dato cancellato; con `--uploads-dir` estrae anche gli upload sull'host |
-| `--replace-live` | Sostituisce DB e upload in uso. Prima esegue **sempre** un backup di sicurezza dello stato attuale (se il DB in uso non esiste più salva almeno gli upload in `safety-uploads-<data>.tar.gz`); se il backup di sicurezza fallisce non tocca nulla. Ferma `backend` e `web`, ricrea il DB, ripristina dump e upload, controlla revisione e numero di file, riavvia i servizi che erano attivi (`migrate` porta lo schema a head) |
+| `--replace-live` | Sostituisce DB e upload in uso. Prima esegue **sempre** un backup di sicurezza dello stato attuale (se il DB in uso non esiste più salva almeno gli upload in `safety-uploads-<data>.tar.gz`); se il backup di sicurezza fallisce non tocca nulla. Ferma `backend` e `web`, ricrea il DB, ripristina dump e upload, controlla revisione e numero di file, riavvia i servizi che erano attivi (`migrate` porta lo schema a head). La numerazione dei codici lotto non torna indietro (qui sotto) |
+
+**Codici lotto dopo `--replace-live`** (D61). I codici delle preparazioni (`L20261227-03`) vengono
+da un contatore giornaliero salvato nel database. Tornando a un backup più vecchio il contatore
+tornerebbe indietro, e un'etichetta nuova avrebbe lo stesso codice di una stampata dopo il backup.
+Lo script lo evita, e dice nell'output quale dei due casi vale:
+
+- **il database in uso c'è ed è il seguito del backup**: i contatori si leggono prima di cancellarlo
+  e dopo il restore si riportano almeno a quei valori. La numerazione prosegue da dove era arrivata;
+- **il database in uso è perso** (o è quello vuoto di un server appena reinstallato, o è rimasto a
+  metà per un restore interrotto, o è più vecchio del backup, come su un server di riserva
+  ripristinato tempo fa): gli ultimi numeri non si possono sapere, quindi la numerazione
+  **salta avanti di 50** per i giorni fino a domani, compreso l'anno prima del backup (preparazioni
+  registrate in ritardo). Un codice come `L20261227-54` è normale, e oltre 99 le cifre diventano tre.
+  Il margine non basta solo se dopo il backup sono state fatte più di 50 preparazioni con la stessa
+  data, o se si perde di nuovo il database e si riusa lo stesso backup: per questo, finito il
+  restore, conviene fare subito un backup nuovo.
+
+Un caso lo script non lo riconosce: un server di riserva che ha già una copia di uno o due giorni prima.
+Lì i contatori possono sembrare aggiornati anche se il server perso ha stampato altre etichette dopo il
+backup: prima di creare preparazioni va controllato l'ultimo codice stampato.
+
+Se alla fine compare `ERRORE: la numerazione dei codici lotto NON è stata riportata avanti`, dati e
+upload sono a posto e i servizi partono (esito 0), ma prima di creare preparazioni va ripetuto lo
+stesso restore con il comando indicato. Con un backup di una versione senza codici lotto automatici
+non c'è un contatore da correggere: la numerazione riparte da 01 e lo script avvisa.
 
 **Ripristino su un server nuovo** (server perso o disco guasto):
 
@@ -584,8 +609,10 @@ di esempio via API (utente, fornitore, prodotto, lotto, movimento, 2 documenti),
 verifica, `--check`, controlla i rifiuti (DB in uso, nessuna modalità, percorso esterno),
 `--replace-live` con il DB presente, poi **cancella DB e upload** e fa `--replace-live`.
 Alla fine confronta righe per tabella, revisione Alembic e sha256 di ogni upload con quelli di
-partenza, fa login e legge lotto e documenti via API. Rimuove container e volumi del solo
-progetto di prova e rifiuta di partire se esistono già. Gira anche nel job CI `lan-packaging`.
+partenza, fa login e legge lotto e documenti via API. Prima del backup, dopo il backup e dopo i due
+restore crea una preparazione: nessun codice lotto si deve ripetere (§8.6).
+Rimuove container e volumi del solo progetto di prova e rifiuta di partire se esistono già. Gira
+anche nel job CI `lan-packaging`.
 I test degli script (retention, lock, manifest, rifiuti, timer) sono in
 `scripts/lib/lanBackup.test.mjs` (`npm run test:scripts`).
 

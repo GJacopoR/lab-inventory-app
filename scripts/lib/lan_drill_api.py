@@ -8,6 +8,8 @@ dalla variabile DRILL_PASSWORD e non viene mai stampata.
                              con N > 0 anche N prodotti con lotto e movimento e N/50 documenti
                              da 1 MB di byte casuali (volume per misurare i tempi);
                              stampa un JSON con gli id e lo sha256 dei file caricati
+    python - prepare JSON    crea una preparazione (la prima volta anche la ricetta, con il prodotto
+                             di "seed") e stampa il codice lotto della sua etichetta
     python - verify JSON     login, lettura del lotto e download dei documenti: confronto con JSON
 """
 import asyncio
@@ -95,6 +97,24 @@ def seed(scale=0):
     print(json.dumps({"lot_id": lot["id"], "lot_number": lot_number, "documents": docs}))
 
 
+def prepare(expected):
+    login()
+    _, recipes = call("GET", "/recipes")
+    recipe = next((r for r in recipes if r["name"] == "DRILL Ricetta"), None)
+    if recipe is None:
+        _, lot = call("GET", f"/lots/{expected['lot_id']}")
+        product_id = lot["product_id"]
+        call("POST", f"/products/{product_id}/allergens/confirm", {"allergens": [], "may_contain": [], "no_allergens": True})
+        _, recipe = call("POST", "/recipes", {
+            "name": "DRILL Ricetta", "expected_yield": 1, "yield_unit": "kg",
+            "ingredients": [{"product_id": product_id, "quantity": 1, "unit": "kg"}],
+        })
+    _, prep = call("POST", f"/recipes/{recipe['id']}/preparations", {
+        "produced_quantity": 1, "shelf_life_preset": "3_days", "date_type": "use_by", "storage_condition": "refrigerated",
+    })
+    print(prep["lot_code"])
+
+
 def verify(expected):
     login()
     _, lot = call("GET", f"/lots/{expected['lot_id']}")
@@ -108,6 +128,8 @@ def verify(expected):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["seed"]:
         seed(int(sys.argv[2]) if len(sys.argv) > 2 else 0)
+    elif sys.argv[1:2] == ["prepare"]:
+        prepare(json.loads(sys.argv[2]))
     elif sys.argv[1:2] == ["verify"]:
         verify(json.loads(sys.argv[2]))
     else:
