@@ -153,7 +153,7 @@ function LotWindow({
       onSaved();
     } catch (err) {
       setError(
-        isDuplicate(err)
+        isDuplicate(err) && numberChanged
           ? `Questo prodotto ha già un lotto con il numero «${number.trim()}»: controlla il numero.`
           : readableError(err, 'Impossibile salvare il lotto'),
       );

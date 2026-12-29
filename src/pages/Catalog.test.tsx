@@ -473,6 +473,15 @@ describe('Catalogo: lotti di un prodotto', () => {
     expect(screen.getByTestId('product-form')).toBeInTheDocument();
   });
 
+  it('rifiuto con il numero non cambiato: vale il messaggio del server, il numero non c\'entra', async () => {
+    http.patch.mockRejectedValueOnce(duplicate());
+    const form = await openLot('L-NIENTE');
+    fireEvent.click(form.getByLabelText('Senza scadenza'));
+    click('Salva lotto', form);
+    expect((await form.findByRole('alert')).textContent).toBe('Operazione non consentita');
+    expect(form.getByLabelText('Senza scadenza')).toBeChecked();
+  });
+
   it('elenco dei lotti non letto: "Riprova", e il prodotto resta modificabile', async () => {
     http.get.mockImplementation(async (url: string, config?: any) => {
       if (url === '/lots') throw new Error('Network Error');
