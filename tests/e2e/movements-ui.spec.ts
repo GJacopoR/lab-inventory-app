@@ -21,6 +21,8 @@
  *     new movement at the top
  * 10. Phone width (D67): void a load with a reason → struck row, stock updated; refused when the
  *     goods were already used
+ * 11. Phone width (D70): unit of a new product changed while "Nuovo movimento" is open → refused
+ *     with a message, new unit shown, corrected and saved
  */
 
 import { test, expect } from '@playwright/test';
@@ -471,6 +473,49 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     await expect(rows.nth(2).getByTestId('movement-voided')).toContainText('Quantità sbagliata');
     const beyond = await page.locator('table').evaluate((t) => t.parentElement!.scrollWidth - t.parentElement!.clientWidth);
     expect(beyond).toBe(0);
+  });
+
+  test('E2E-MOV-UI-11. Unità cambiata a finestra aperta (D70): spiegata nella finestra, corretta e salvata', async ({ page }) => {
+    const productId = await createProduct(token);
+    const productName = (await (await apiFetch(`/api/v1/products/${productId}`, { token })).json()).name;
+
+    await login(page);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openMovementsFor(page, productId);
+    await page.getByRole('button', { name: '+ Nuovo movimento' }).click();
+    const form = page.locator('form').filter({ has: page.getByLabel('Quantità *') });
+    await form.getByLabel('Prodotto del movimento').fill(productName);
+    await form.getByRole('button', { name: productName }).click();
+    await expect(form.getByTestId('create-unit')).toHaveText('kg');
+    await form.getByLabel('Quantità *').fill('0.5');
+    await form.getByPlaceholder('Es. Ricevuta merce').fill('Bolla 12');
+
+    // Intanto un altro telefono corregge l'unità dal Catalogo.
+    const changed = await apiFetch(`/api/v1/products/${productId}`, { method: 'PATCH', token, body: { default_unit: 'g' } });
+    expect(changed.status).toBe(200);
+    const save = form.getByRole('button', { name: 'Crea movimento' });
+    await save.click();
+
+    // Niente di registrato: la finestra resta aperta con i dati, l'unità nuova e il motivo.
+    const error = form.getByTestId('create-error');
+    await expect(error).toContainText('è cambiata da kg a g');
+    await expect(error).toBeInViewport();
+    await expect(form.getByTestId('create-unit')).toHaveText('g');
+    await expect(form.getByTestId('create-product-selected')).toHaveText(productName);
+    await expect(form.getByLabel('Quantità *')).toHaveValue('0.5');
+    await expect(form.getByPlaceholder('Es. Ricevuta merce')).toHaveValue('Bolla 12');
+    expect(await (await apiFetch(`/api/v1/movements?product_id=${productId}`, { token })).json()).toEqual([]);
+    expect(await page.evaluate(() => document.scrollingElement!.scrollWidth)).toBeLessThanOrEqual(375);
+
+    // Il messaggio resta mentre si corregge; poi il movimento si salva nell'unità nuova.
+    await form.getByLabel('Quantità *').fill('500');
+    await expect(error).toContainText('è cambiata da kg a g');
+    await save.click();
+    await expect(form).toHaveCount(0);
+    const rows = page.getByTestId('movement-row');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('+500 g');
+    await expect(rows.first()).toContainText('Bolla 12');
   });
 
   test('E2E-MOV-UI-06. 401 per API non autenticate', async () => {
