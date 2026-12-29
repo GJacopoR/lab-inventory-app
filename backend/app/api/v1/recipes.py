@@ -5,33 +5,41 @@ immutabile dell'etichetta (forma di RecipePreparation del frontend) con un codic
 dal server, univoco per installazione. Le preparazioni non scaricano il magazzino (Q-R1).
 Ricette con preparazioni si archiviano invece di cancellarsi; le preparazioni si annullano.
 Una preparazione richiede che gli allergeni di ogni ingrediente siano stati confermati (D49).
+Può indicare i lotti usati per ogni ingrediente (D69, app/preparation_lots.py): fuori dall'etichetta.
 """
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, delete, func, select, text
+from sqlalchemy import and_, case, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.api.v1.inventory import _rounded, _stock_buckets
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
-from app.lab_time import lab_today
+from app.lab_time import lab_day_start, lab_today
 from app.models import (
     ALLERGEN_CODES,
     CapabilityEnum,
+    Lot,
     Movement,
+    PreparationLot,
     Product,
     Recipe,
     RecipeIngredient,
     RecipePreparation,
+    Supplier,
     User,
 )
+from app.preparation_lots import add_lots, lock_lots, lot_choices, read_lots
 from app.schemas.recipe import (
     ImportIn,
     ImportReport,
+    IngredientLotOut,
     PreparationIn,
+    PreparationLotsIn,
     PreparationOut,
     PreparationVoidIn,
     RecipeIn,
@@ -39,6 +47,8 @@ from app.schemas.recipe import (
     RecipeListItem,
     RecipeOut,
     RecipeUpdateIn,
+    UsableLotOut,
+    UsableLotsOut,
 )
 
 router = APIRouter(prefix="/recipes", tags=["recipes"])
@@ -283,7 +293,9 @@ def build_label_snapshot(
     return snapshot
 
 
-def _preparation_out(prep: RecipePreparation, voided_by_name: Optional[str] = None) -> PreparationOut:
+def _preparation_out(
+    prep: RecipePreparation, lots: List[IngredientLotOut], voided_by_name: Optional[str] = None
+) -> PreparationOut:
     return PreparationOut(
         id=prep.id,
         recipe_id=prep.recipe_id,
@@ -299,7 +311,16 @@ def _preparation_out(prep: RecipePreparation, voided_by_name: Optional[str] = No
         void_reason=prep.void_reason,
         created_at=prep.created_at,
         label=prep.snapshot,
+        ingredient_lots=lots,
+        lots_editable=prep.voided_at is None and prep.legacy_id is None,
+        imported=prep.legacy_id is not None,
     )
+
+
+async def _one_preparation_out(
+    db: AsyncSession, prep: RecipePreparation, voided_by_name: Optional[str] = None
+) -> PreparationOut:
+    return _preparation_out(prep, (await read_lots(db, [prep]))[prep.id], voided_by_name)
 
 
 # --- Ricette ------------------------------------------------------------------------------------
@@ -347,6 +368,54 @@ async def get_recipe(
     db: AsyncSession = Depends(get_db),
 ) -> RecipeOut:
     return await _recipe_out(db, await _load_recipe(db, recipe_id))
+
+
+@router.get("/{recipe_id}/usable-lots", response_model=List[UsableLotsOut])
+async def list_usable_lots(
+    recipe_id: int,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
+    db: AsyncSession = Depends(get_db),
+) -> List[UsableLotsOut]:
+    """Lotti con giacenza di ogni ingrediente, da indicare in una preparazione (D69).
+
+    Prima quelli non scaduti, dalla scadenza più vicina; poi senza scadenza o non indicata; in fondo gli
+    scaduti, dall'ultimo. A parità, per id. Un ingrediente senza lotti ha l'elenco vuoto.
+    """
+    recipe = await _load_recipe(db, recipe_id)
+    units = {i.product_id: i.product.default_unit for i in recipe.ingredients}
+    b = _stock_buckets()
+    rows = await db.execute(
+        select(
+            Lot.id, Lot.product_id, Lot.lot_number, Lot.expiry_date, Lot.no_expiry,
+            Supplier.name.label("supplier_name"), b.c.qty,
+        )
+        .join(b, and_(b.c.lot_id == Lot.id, b.c.product_id == Lot.product_id))
+        .outerjoin(Supplier, Supplier.id == Lot.supplier_id)
+        .where(b.c.product_id.in_(units), _rounded(b.c.qty) > 0)
+        .order_by(Lot.id)
+    )
+    # Scaduto dal giorno dopo la scadenza, nel fuso del laboratorio (D43), come in Inventario.
+    today = lab_day_start(lab_today())
+    lots: Dict[int, List[UsableLotOut]] = {product_id: [] for product_id in units}
+    for r in rows.all():
+        lots[r.product_id].append(UsableLotOut(
+            lot_id=r.id,
+            lot_number=r.lot_number,
+            supplier_name=r.supplier_name,
+            expiry_date=r.expiry_date,
+            no_expiry=r.no_expiry,
+            expired=r.expiry_date is not None and r.expiry_date < today,
+            stock=round(float(r.qty), 3),
+            unit=units[r.product_id],
+        ))
+
+    def order(lot: UsableLotOut) -> tuple:
+        if lot.expiry_date is None:
+            return (1, 0.0)
+        when = lot.expiry_date.timestamp()
+        return (2, -when) if lot.expired else (0, when)
+
+    return [UsableLotsOut(product_id=pid, lots=sorted(found, key=order)) for pid, found in lots.items()]
 
 
 @router.post("", response_model=RecipeOut, status_code=status.HTTP_201_CREATED)
@@ -593,6 +662,7 @@ async def create_preparation(
     # Anche questi rifiuti vengono prima di next_lot_code.
     produced_at = data.produced_at or lab_today()
     expires_at = _label_expiry(produced_at, data.shelf_life_preset)
+    lots = await lock_lots(db, lot_choices(data.ingredient_lots or [], {i.product_id for i in recipe.ingredients}))
     prep = RecipePreparation(
         recipe_id=recipe.id,
         lot_code=await next_lot_code(db, produced_at),
@@ -613,9 +683,10 @@ async def create_preparation(
     db.add(prep)
     await db.flush()
     prep.snapshot = build_label_snapshot(prep, recipe, data.nutrition, now)
+    add_lots(db, prep.id, lots, current_user, now)
     await db.commit()
     await db.refresh(prep)
-    return _preparation_out(prep)
+    return await _one_preparation_out(db, prep)
 
 
 # --- Preparazioni (archivio e ristampa delle etichette) -----------------------------------------
@@ -635,7 +706,8 @@ async def list_preparations(
     if not include_voided:
         stmt = stmt.where(RecipePreparation.voided_at.is_(None))
     rows = (await db.execute(stmt.order_by(RecipePreparation.id.desc()).offset(skip).limit(limit))).all()
-    return [_preparation_out(p, voided_by_name) for p, voided_by_name in rows]
+    lots = await read_lots(db, [p for p, _ in rows])
+    return [_preparation_out(p, lots[p.id], voided_by_name) for p, voided_by_name in rows]
 
 
 @preparations_router.get("/{preparation_id}", response_model=PreparationOut)
@@ -648,7 +720,59 @@ async def get_preparation(
     if prep is None:
         raise not_found("Preparazione")
     voider = await db.get(User, prep.voided_by) if prep.voided_by is not None else None
-    return _preparation_out(prep, voider.username if voider else None)
+    return await _one_preparation_out(db, prep, voider.username if voider else None)
+
+
+@preparations_router.put("/{preparation_id}/lots", response_model=PreparationOut)
+async def correct_preparation_lots(
+    preparation_id: int,
+    data: PreparationLotsIn,
+    current_user: User = Depends(require_capability(CapabilityEnum.CAN_EDIT)),
+    db: AsyncSession = Depends(get_db),
+) -> PreparationOut:
+    """Corregge i lotti indicati (D69): i lotti tolti restano registrati, con chi li ha tolti e quando.
+
+    Gli ingredienti sono quelli dell'etichetta, non della ricetta di oggi. Un lotto già indicato può
+    restare anche se il suo carico è stato annullato dopo. L'etichetta non cambia.
+    """
+    prep = (
+        await db.execute(select(RecipePreparation).where(RecipePreparation.id == preparation_id).with_for_update())
+    ).scalar_one_or_none()
+    if prep is None:
+        raise not_found("Preparazione")
+    if prep.voided_at is not None:
+        raise conflict("preparation_voided", "La preparazione è annullata: i suoi lotti non si correggono più.")
+    if prep.legacy_id is not None:
+        raise conflict(
+            "preparation_imported",
+            "La preparazione viene dal vecchio archivio: i lotti degli ingredienti non si possono indicare.",
+        )
+    # Riga della preparazione già bloccata: tra due correzioni contemporanee la seconda vede la prima.
+    active = (
+        await db.execute(
+            select(PreparationLot.id, PreparationLot.lot_id, PreparationLot.product_id)
+            .where(PreparationLot.preparation_id == preparation_id, PreparationLot.removed_at.is_(None))
+        )
+    ).all()
+    if set(data.seen_lot_ids) != {row.lot_id for row in active}:
+        raise conflict(
+            "lots_changed",
+            "I lotti di questa preparazione sono stati corretti nel frattempo, forse da un altro dispositivo: "
+            "questa correzione non è stata salvata.",
+        )
+    ingredients = {int(i["itemId"]) for i in prep.snapshot["ingredientSnapshot"]}
+    choices = lot_choices(data.ingredient_lots, ingredients)
+    lots = await lock_lots(db, choices - {(row.lot_id, row.product_id) for row in active})
+    now = datetime.now(timezone.utc)
+    removed = [row.id for row in active if (row.lot_id, row.product_id) not in choices]
+    if removed:
+        await db.execute(
+            update(PreparationLot).where(PreparationLot.id.in_(removed))
+            .values(removed_at=now, removed_by=current_user.id)
+        )
+    add_lots(db, prep.id, lots, current_user, now)
+    await db.commit()
+    return await _one_preparation_out(db, prep)
 
 
 @preparations_router.post("/{preparation_id}/void", response_model=PreparationOut)
@@ -671,4 +795,4 @@ async def void_preparation(
     prep.voided_by = current_user.id
     await db.commit()
     await db.refresh(prep)
-    return _preparation_out(prep, current_user.username)
+    return await _one_preparation_out(db, prep, current_user.username)

@@ -89,6 +89,30 @@ class RecipeOut(RecipeListItem):
     preparation_count: int
 
 
+class UsableLotOut(BaseModel):
+    lot_id: int
+    lot_number: str
+    supplier_name: Optional[str] = None
+    expiry_date: Optional[datetime] = None
+    # Senza data e False = scadenza non indicata (D66).
+    no_expiry: bool
+    expired: bool
+    # Giacenza del lotto (IN - OUT del ledger), nell'unità del prodotto.
+    stock: float
+    unit: str
+
+
+class UsableLotsOut(BaseModel):
+    """Lotti con giacenza di un ingrediente, nell'ordine in cui proporli (D69)."""
+    product_id: int
+    lots: List[UsableLotOut]
+
+
+class IngredientLotsIn(BaseModel):
+    product_id: int = Field(..., description="Ingrediente")
+    lot_ids: List[int] = Field(..., max_length=100, description="Lotti di magazzino usati, anche nessuno")
+
+
 class PreparationIn(BaseModel):
     produced_at: Optional[date] = Field(None, description="Data di produzione (default: oggi nel fuso del laboratorio)")
     produced_quantity: Quantity = Field(..., gt=0)
@@ -98,6 +122,9 @@ class PreparationIn(BaseModel):
     date_type: LabelDateType
     storage_condition: StorageCondition
     nutrition: Optional[Dict[str, float]] = Field(None, description="Valori nutrizionali facoltativi (Q-R9)")
+    ingredient_lots: Optional[List[IngredientLotsIn]] = Field(
+        None, max_length=200, description="Lotti usati (D69): un ingrediente assente non ha il lotto indicato"
+    )
 
     @field_validator("nutrition")
     @classmethod
@@ -116,6 +143,29 @@ class PreparationVoidIn(BaseModel):
     reason: VoidReason
 
 
+class PreparationLotsIn(BaseModel):
+    """Correzione dei lotti (D69): l'insieme nuovo intero e i lotti che chi corregge aveva davanti."""
+    ingredient_lots: List[IngredientLotsIn] = Field(..., max_length=200)
+    seen_lot_ids: List[int]
+
+
+class IngredientLotOut(BaseModel):
+    product_id: int
+    product_name: str
+    lot_id: int
+    # Numero attuale del lotto e numero che aveva quando è stato indicato.
+    lot_number: str
+    recorded_lot_number: str
+    supplier_name: Optional[str] = None
+    expiry_date: Optional[datetime] = None
+    no_expiry: bool
+    expired_when_used: bool
+    # Carico annullato dopo: il lotto ha solo movimenti annullati (D67).
+    load_voided: bool
+    added_by_name: Optional[str] = None
+    added_at: datetime
+
+
 class PreparationOut(BaseModel):
     id: int
     recipe_id: int
@@ -132,6 +182,11 @@ class PreparationOut(BaseModel):
     created_at: datetime
     # Dati dell'etichetta nella forma di RecipePreparation del frontend (immutabili).
     label: Dict[str, Any]
+    # Lotti degli ingredienti (D69), fuori dall'etichetta. Vuoto = non indicati, non "nessuno".
+    ingredient_lots: List[IngredientLotOut]
+    # False se annullata o importata dal vecchio archivio (`imported`), che non ha prodotti reali.
+    lots_editable: bool
+    imported: bool
 
 
 # --- Import una tantum dai browser (PR-12c, pagina Migrazione) -----------------------------------

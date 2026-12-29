@@ -15,9 +15,14 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def lab_date(moment: datetime) -> date:
+    """Il giorno di calendario del laboratorio in un istante."""
+    return moment.astimezone(ZoneInfo(settings.lab_timezone)).date()
+
+
 def lab_today() -> date:
     """Il giorno di oggi nel laboratorio."""
-    return utc_now().astimezone(ZoneInfo(settings.lab_timezone)).date()
+    return lab_date(utc_now())
 
 
 def lab_day_start(day: date) -> datetime:
