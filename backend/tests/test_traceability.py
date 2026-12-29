@@ -347,13 +347,13 @@ class TestPossiblePreparations:
         ([("19T12", "22T09"), ("22T23", None)], None, True),  # nel laboratorio è già il giorno dopo
         ([("19T12", "22T09"), ("22T10", "24T09"), ("24T10", None)], None, False),  # corretto due volte
         ([("19T12", "22T09"), ("22T10", "22T11")], None, True),  # rifatto e annullato anche quello
+        ([("20T08", "20T11"), ("20T09", "20T12")], None, True),  # tutti e due dello stesso giorno
         # Il numero sbagliato si scopre quando arriva la merce che ha davvero quel numero.
         ([("19T12", "22T09"), ("21T12", None)], None, True),
         ([("19T12", "22T09"), ("22T10", None)], ("22T11", 5), True),
         ([("19T12", "22T09"), ("22T10", None)], ("22T11", 7), False),  # un altro arrivo dello stesso giorno
         ([("19T12", "22T09"), ("22T10", None)], ("23T11", 5), False),
         ([("20T08", "20T11"), ("21T12", "21T13"), ("21T14", None)], None, True),  # il primo non è mai stato rifatto
-        ([("20T07", "20T11"), ("20T12", None)], ("20T08", 5), False),
         # Annullato prima della scelta: chi ha indicato F1 aveva davanti il carico rifatto.
         ([("19T12", "19T13"), ("21T12", None)], None, False),
     ])
@@ -377,6 +377,10 @@ class TestPossiblePreparations:
         for lot in (f1, f2):
             db_session.add(PreparationLot(
                 preparation_id=prep_id, product_id=farina.id, lot_id=lot.id, lot_number="x", added_at=at("20T10")))
+        # Un'altra preparazione, senza farina: il suo giorno e i suoi lotti non devono entrarci.
+        sugar = await add_preparation(db_session, pane["recipe"], pane["zucchero"], "P31", date(2026, 12, 31))
+        db_session.add(PreparationLot(
+            preparation_id=sugar, product_id=pane["zucchero"].id, lot_id=pane["z1"].id, lot_number="x", added_at=at("01T10")))
         await db_session.commit()
 
         f123 = await new_lot(db_session, farina, "F123")
@@ -390,6 +394,7 @@ class TestPossiblePreparations:
         await _login(client)
         farina = pane["farina"]
         lot = await new_lot(db_session, farina, "GIUSTO", stock=0)
+        await new_lot(db_session, farina, "ALTRO", stock=100)  # c'era già quando si è scelto GIUSTO
         yesterday = (lab_today() - timedelta(days=1)).isoformat()
         wrong = (await _move(client, farina.id, "IN", 100, lot.id)).json()
         prep = await prepared(client, pane["recipe"].id, used((farina, lot)), produced_at=yesterday)

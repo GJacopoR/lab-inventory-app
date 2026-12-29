@@ -44,26 +44,30 @@ def lot_not_there_on(produced_at):
     def day(moment):
         return cast(func.timezone(settings.lab_timezone, moment), Date)
 
+    def load(movement, *conditions):
+        return select(movement.id).where(movement.type == "IN", *conditions).correlate_except(movement).exists()
+
     valid, voided, again, other = [aliased(Movement) for _ in range(4)]
-    there = select(valid.id).where(
-        valid.lot_id == PreparationLot.lot_id, valid.type == "IN", valid.voided_at.is_(None),
-        day(valid.created_at) <= produced_at,
+    there = load(
+        valid,
+        valid.lot_id == PreparationLot.lot_id, valid.voided_at.is_(None), day(valid.created_at) <= produced_at,
     )
     # Anche se annullato a sua volta: decide l'ultimo della serie.
-    done_again = select(again.id).where(
-        again.lot_id == voided.lot_id, again.type == "IN", again.id > voided.id,
-        day(again.created_at) == day(voided.voided_at),
+    done_again = load(
+        again,
+        again.lot_id == voided.lot_id, again.id > voided.id, day(again.created_at) == day(voided.voided_at),
     )
-    other_number = select(other.id).where(
-        other.product_id == voided.product_id, other.lot_id != voided.lot_id, other.type == "IN",
-        other.quantity == voided.quantity, other.created_at > PreparationLot.added_at,
-        day(other.created_at) == day(voided.voided_at),
+    other_number = load(
+        other,
+        other.product_id == voided.product_id, other.lot_id != voided.lot_id, other.quantity == voided.quantity,
+        other.created_at > PreparationLot.added_at, day(other.created_at) == day(voided.voided_at),
     )
-    doubtful = select(voided.id).where(
-        voided.lot_id == PreparationLot.lot_id, voided.type == "IN", voided.voided_at > PreparationLot.added_at,
-        or_(~done_again.exists(), other_number.exists()),
+    doubtful = load(
+        voided,
+        voided.lot_id == PreparationLot.lot_id, voided.voided_at > PreparationLot.added_at,
+        or_(~done_again, other_number),
     )
-    return and_(doubtful.exists(), ~there.exists())
+    return and_(doubtful, ~there)
 
 
 def lot_supplier_names():
