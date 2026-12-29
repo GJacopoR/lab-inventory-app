@@ -116,7 +116,14 @@ come prodotti: va decisa con i report (Q4) e la normativa (Q11) dell'audit.
 | `recipes` | `id`, `name` (200), `description` (text null), `expected_yield` `numeric(14,3)` > 0, `yield_unit` (20), `archived_at` timestamptz null, `created_by` FK users, `created_at`, `updated_at` | `UNIQUE(lower(name))` tra le ricette non archiviate |
 | `recipe_ingredients` | `id`, `recipe_id` FK `ON DELETE CASCADE`, `product_id` FK `ON DELETE RESTRICT`, `quantity` `numeric(14,3)` > 0, `unit` (20), `position` int | `UNIQUE(recipe_id, product_id)`; un prodotto usato in una ricetta non si cancella (409, come per i lotti) |
 | `recipe_preparations` | `id`, `recipe_id` FK `RESTRICT`, `lot_code` (40) **UNIQUE**, `produced_at` date, `produced_quantity` `numeric(14,3)` > 0, `produced_unit`, `net_quantity_label` null, `shelf_life_preset`, `date_type`, `storage_condition` (CHECK sugli enum attuali), `expires_at` date, `operator_user_id` FK users, `operator_name` (snapshot), `plant_code` (snapshot), `snapshot` **jsonb** not null (ingredienti, allergeni, valori nutrizionali, nomi), `voided_at` null, `void_reason` null, `created_at` | Snapshot immutabile (nessun UPDATE salvo l'annullamento) |
+| `preparation_lots` | `id`, `preparation_id`, `product_id`, `lot_id` FK `RESTRICT`, `lot_number` (100, il numero di allora), `added_by`, `added_at`, `removed_by` null, `removed_at` null | Migrazione 017 (D69). Un lotto attivo una volta sola per preparazione; righe mai cancellate né riscritte |
 | `lot_code_counters` | `day` date PK, `last_value` int | Numerazione giornaliera atomica (`INSERT … ON CONFLICT DO UPDATE … RETURNING`) |
+
+**Lotti degli ingredienti (D69, decisione del 2026-12-26).** Una preparazione può indicare i lotti di magazzino
+usati per ogni ingrediente: si registrano, non si consumano. Nessuna quantità, nessun movimento, le giacenze
+restano quelle; senza lotto o con un lotto scaduto l'app avvisa e la preparazione si fa lo stesso. I lotti
+non entrano nello snapshot né nell'etichetta. Il consumo FEFO (PR-12d) resta fuori dal piano. Regole ed
+endpoint: `docs/architecture.md`, "Lots used in preparations and search by lot".
 
 Configurazione per installazione: variabili d'ambiente del backend, che nel rilascio LAN
 arrivano da `lan.conf` attraverso `compose.yaml` (non sono segreti):

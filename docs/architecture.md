@@ -202,7 +202,8 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
   transaction (row lock on the day counter, existing codes skipped); at least two digits, three
   after 99. `scripts/lan-restore.sh` never lets the counter go back (D61, `docs/release/lan-install.md`
   §8.6). Operator = authenticated
-  user; plant code = `LABEL_PLANT_CODE` of the installation. Preparations do not consume stock (Q-R1).
+  user; plant code = `LABEL_PLANT_CODE` of the installation. Preparations do not consume stock (Q-R1);
+  they may record which lots were used ("Lots used in preparations" below).
 - Business day (D43): "today" is the calendar day of the laboratory, `LAB_TIMEZONE` (default
   `Europe/Rome`, checked at start-up), through `lab_today()` in `backend/app/lab_time.py`, never the UTC
   day; timestamps stay in UTC. `produced_at` defaults to it and gives the day of the lot code. 422 with a
@@ -225,11 +226,42 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
 | `POST /api/v1/recipes` | `canCreate` |
 | `PUT /api/v1/recipes/{id}` (fields and lines replaced; archived → 409; optional `expected_updated_at`: 409 `recipe_changed` if the recipe was saved after that date) | `canEdit` |
 | `POST /api/v1/recipes/{id}/archive`, `POST /api/v1/recipes/{id}/restore`, `DELETE /api/v1/recipes/{id}` (only without preparations, else 409) | `canDelete` |
-| `POST /api/v1/recipes/{id}/preparations` (expiry, lot code, operator, plant code and label snapshot computed by the server) | `canCreate` |
-| `GET /api/v1/preparations` (newest first, `recipe_id`, `include_voided`), `GET /api/v1/preparations/{id}` | `canRead` |
+| `GET /api/v1/recipes/{id}/usable-lots` (lots with stock of each ingredient, in the order to propose them) | `canCreate` |
+| `POST /api/v1/recipes/{id}/preparations` (expiry, lot code, operator, plant code and label snapshot computed by the server; optional `ingredient_lots`) | `canCreate` |
+| `GET /api/v1/preparations` (newest first, `recipe_id`, `include_voided`), `GET /api/v1/preparations/{id}`; each with `ingredient_lots`, `lots_editable`, `imported` | `canRead` |
+| `PUT /api/v1/preparations/{id}/lots` (corrects the lots; `seen_lot_ids`: 409 `lots_changed` if someone else did it first) | `canEdit` |
+| `GET /api/v1/traceability/search?q=`, `GET /api/v1/traceability/lots/{id}` | `canRead` |
 | `POST /api/v1/preparations/{id}/void` (reason required; stays readable with `voided_at`, `voided_by_name`, `void_reason`) | `canDelete` |
 | `PATCH /api/v1/products/{id}` with `label_name`, `allergens`, `may_contain` (optional `seen_allergens`, `seen_may_contain`: 409 if the lists changed) | `canEdit` |
 | `POST /api/v1/products/{id}/allergens/confirm` (records date and user; 409 if the list changed, 422 without the explicit "no allergens" choice) | `canEdit` |
+
+### Lots used in preparations and search by lot (D69, migration 017)
+
+`preparation_lots` (`backend/app/preparation_lots.py`) records which warehouse lots went into a preparation, so
+that a supplier's recall can be followed to the labels. It is **not** consumption: no quantity, no movement, no
+stock changes, and the label snapshot and the printed label do not contain the lots.
+
+- **Rows** keep the number the lot had when it was recorded (`lot_number`; the Catalog can correct the lot
+  later), who added it and when. They are never deleted nor rewritten: a correction marks a row as removed
+  (`removed_by`, `removed_at`) and adds another. A lot is active once per preparation (partial unique index).
+- **Nothing is guessed**: an ingredient without lots means "not recorded". Preparations older than the
+  migration, imported ones and those sent by an app not yet updated have none, and are accepted.
+- **Checks**, before a label lot number is taken: 422 `lot_not_of_ingredient`, 422 `lot_not_found`, 409
+  `lot_load_voided` (every movement of the lot is voided: the goods never arrived). An expired lot is accepted
+  and reported by `expired_when_used` (compared with the production day in the laboratory). Products, then lots
+  are locked `FOR KEY SHARE`, the same order as voiding a load: a concurrent deletion or voiding is seen.
+- **Corrections** use the ingredients of the label snapshot, not of today's recipe. A lot already recorded may
+  stay after its load is voided. Voided (409 `preparation_voided`) and imported preparations (409
+  `preparation_imported`: their snapshot has no real product ids) are not corrected.
+- **Lots in use**: a lot recorded in a preparation, even if removed later, is never deleted, and the product of
+  a lot with movements or preparations never changes (409 `lot_in_use`). Its load can still be voided.
+- **Search** (`backend/app/api/v1/traceability.py`): part of a number, 2-100 characters, at most 20 lots and 20
+  preparations; a lot is found also by the number recorded before a correction. The trace of a lot lists its
+  loads (voided ones included), the preparations that recorded it (voided ones included, their labels may have
+  been printed) and `possible_preparations`: valid preparations with that product and no lot recorded for it,
+  produced from the day of the first load on. An empty list of uses alone does not prove that a lot was not used.
+- **Downgrade** keeps the rows in the snapshot of each preparation (key `ingredientLots`, ignored by the
+  previous version); the next upgrade moves them back, except those of lots deleted meanwhile.
 
 ## Backend-First: Suppliers and Products (M1B-B-SYNC-1)
 
@@ -292,7 +324,7 @@ Client UI  →  Repository (lotRepository)
 
 | Entity | Endpoints | Auth |
 |--------|-----------|------|
-| Lots | `GET /api/v1/lots`, `GET /api/v1/lots/{id}`, `POST /api/v1/lots`, `PATCH /api/v1/lots/{id}`, `DELETE /api/v1/lots/{id}` (409 `lot_in_use` with movements, voided included) | `canRead` / `canCreate` / `canEdit` / `canDelete` |
+| Lots | `GET /api/v1/lots`, `GET /api/v1/lots/{id}`, `POST /api/v1/lots`, `PATCH /api/v1/lots/{id}`, `DELETE /api/v1/lots/{id}` (409 `lot_in_use` with movements, voided included, or preparations) | `canRead` / `canCreate` / `canEdit` / `canDelete` |
 
 Backend model: `app/models.py` (`Lot`). Schemas: `app/schemas/lot.py`. Alembic migration: `004_lots`.
 
@@ -349,7 +381,7 @@ Rules:
 |----------|------------------------------------------------|
 | `GET /api/v1/products` | `order=name` (ignoring case, then id), `allergens_unverified=true`; each row has `default_supplier_name` |
 | `GET /api/v1/suppliers` | `order=name` |
-| `GET /api/v1/lots` | `order=newest` (id descending); each row has `supplier_name` |
+| `GET /api/v1/lots` | `order=newest` (id descending), `usable=true` (without the lots whose movements are all voided, D69); each row has `supplier_name` |
 
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 
