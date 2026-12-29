@@ -291,6 +291,8 @@ describe('Un lotto', () => {
     expect(await screen.findByTestId('possible-warning')).toHaveTextContent(
       `${warning}: il lotto non è indicato, o uno di quelli indicati non risulta arrivato. L'elenco è in fondo alla pagina.`);
     expect(screen.queryByTestId('removed-warning')).toBeNull();
+    const data = region('Lotto').getByText('Giacenza');
+    expect(screen.getByTestId('possible-warning').compareDocumentPosition(data), 'prima dei dati').toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(region('Potrebbero averlo usato').getAllByTestId('traced-preparation')).toHaveLength(possible);
     expect(region('Potrebbero averlo usato').getByText(/^Non hanno il lotto di Farina 00, oppure ne indicano uno con il carico annullato/)).toBeInTheDocument();
     expect(screen.getByTestId('trace-limits')).toHaveTextContent(
