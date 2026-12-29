@@ -10,7 +10,7 @@ vi.mock('../auth/AuthContext', () => ({
 }));
 vi.mock('../repositories/movementRepository', () => ({
   createMovementBackend: vi.fn(),
-  deleteMovementBackend: vi.fn(),
+  voidMovementBackend: vi.fn(),
   getStockFromBackend: vi.fn(),
   listMovementsFromBackend: vi.fn(),
 }));
@@ -30,12 +30,14 @@ vi.mock('../repositories/lotRepository', () => ({
   getLotFromBackend: vi.fn(),
 }));
 
+import { useCapabilities } from '../auth/AuthContext';
 import * as repo from '../repositories/movementRepository';
 import type { MovementListItem } from '../models';
 import { MovementsPage } from './Movements';
 
 const list = vi.mocked(repo.listMovementsFromBackend);
 const create = vi.mocked(repo.createMovementBackend);
+const voidMovement = vi.mocked(repo.voidMovementBackend);
 
 const mov = (id: number, extra: Partial<MovementListItem> = {}): MovementListItem => ({
   id, product_id: 7, type: 'IN', quantity: 1, created_at: '2026-12-24T09:05:00Z',
@@ -303,5 +305,92 @@ describe('Movimenti: nuovo movimento', () => {
     fireEvent.change(within(form()).getByDisplayValue('Entrata (IN)'), { target: { value: 'OUT' } });
     fireEvent.submit(form());
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ lot_id: 9, type: 'OUT' })));
+  });
+});
+
+describe('Movimenti: annullamento (D67)', () => {
+  const asAdmin = (canDelete: boolean) =>
+    vi.mocked(useCapabilities).mockReturnValue({ canRead: true, canCreate: true, canEdit: true, canDelete } as never);
+  beforeEach(() => {
+    asAdmin(true);
+    voidMovement.mockReset();
+  });
+  afterEach(() => {
+    asAdmin(false);
+  });
+
+  const at = '2026-12-29T13:03:00Z';
+  const voided = { voided_at: at, voided_by_name: 'anna', void_reason: 'carico doppio' };
+  const when = new Date(at);
+  const byAnna = `da anna il ${when.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' })} alle ${
+    when.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}: carico doppio`;
+  const openDialog = async (index = 0) =>
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Annulla movimento' }))[index]);
+  const confirm = (reason: string) => {
+    fireEvent.change(screen.getByLabelText('Motivo *'), { target: { value: reason } });
+    fireEvent.submit(screen.getByTestId('void-dialog'));
+  };
+
+  it.each([['telefono: schede', false], ['da md in su: tabella', true]])('%s: riga annullata riconoscibile, autore su ogni riga', async (_, wide) => {
+    setWidth(wide);
+    list.mockResolvedValue([mov(3, { ...voided, quantity: 50, created_by_name: 'luca' }), mov(2, { created_by_name: 'anna' }), mov(1)]);
+    renderPage();
+    const rows = await screen.findAllByTestId('movement-row');
+    expect(rows[0].querySelector('s')).toHaveTextContent('+50 kg');
+    expect(within(rows[0]).getByText('Annullato')).toBeInTheDocument();
+    expect(within(rows[0]).getByTestId('movement-voided')).toHaveTextContent(byAnna);
+    expect(rows[0]).toHaveTextContent('Registrato da luca');
+    expect(within(rows[0]).queryByRole('button')).toBeNull();
+    expect(rows[1]).toHaveTextContent('Registrato da anna');
+    expect(rows[1].querySelector('s')).toBeNull();
+    expect(within(rows[1]).queryByTestId('movement-voided')).toBeNull();
+    expect(rows[2]).not.toHaveTextContent('Registrato da');
+    expect(within(rows[2]).getByRole('button', { name: 'Annulla movimento' })).toBeEnabled();
+  });
+
+  it('solo chi può eliminare annulla', async () => {
+    asAdmin(false);
+    renderPage();
+    await screen.findByTestId('movement-row');
+    expect(screen.queryByRole('button', { name: 'Annulla movimento' })).toBeNull();
+  });
+
+  it('annullato: la riga cambia dov\'è, anche dopo "Carica altri", e la giacenza si rilegge', async () => {
+    list.mockResolvedValueOnce(fullPage(100)).mockResolvedValueOnce([mov(50, { quantity: 8, lot_number: 'L-77' })]);
+    voidMovement.mockResolvedValue(voided);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Carica altri' }));
+    await waitFor(() => expect(screen.getAllByTestId('movement-row')).toHaveLength(51));
+    vi.mocked(repo.getStockFromBackend).mockResolvedValue([{ product_id: 7, lot_id: null, quantity: 92, movements_count: 50, last_movement_at: null }]);
+
+    await openDialog(50);
+    const dialog = screen.getByTestId('void-dialog');
+    for (const value of ['Farina 00', '+8 kg', 'L-77']) expect(dialog).toHaveTextContent(value);
+    confirm('carico doppio');
+    await waitFor(() => expect(screen.queryByTestId('void-dialog')).toBeNull());
+
+    expect(voidMovement).toHaveBeenCalledWith(50, 'carico doppio');
+    const rows = screen.getAllByTestId('movement-row');
+    expect(rows).toHaveLength(51);
+    expect(rows[50].querySelector('s')).toHaveTextContent('+8 kg');
+    expect(rows[50]).toHaveTextContent('carico doppio');
+    expect(list).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.getByTestId('stock-total')).toHaveTextContent(/^92/));
+    expect(screen.getByText('Movimento annullato.')).toBeInTheDocument();
+  });
+
+  it('merce già usata: il rifiuto resta nella finestra; alla chiusura l\'elenco si rilegge', async () => {
+    voidMovement.mockRejectedValue(httpError(409, {
+      code: 'insufficient_stock', message: 'Impossibile annullare il carico: questa merce è già stata usata (ne restano 4, da togliere 10). Annulla prima gli scarichi.',
+    }));
+    renderPage();
+    await openDialog();
+    confirm('carico doppio');
+    expect(await screen.findByTestId('void-error')).toHaveTextContent('questa merce è già stata usata');
+    expect(screen.getByTestId('movement-row').querySelector('s')).toBeNull();
+    expect(list).toHaveBeenCalledTimes(1);
+    list.mockResolvedValue([mov(1, voided)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Non annullare' }));
+    expect(await screen.findByTestId('movement-voided')).toHaveTextContent('carico doppio');
   });
 });

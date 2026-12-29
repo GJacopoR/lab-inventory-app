@@ -19,6 +19,8 @@
  *  6. 401 for unauthenticated API calls
  *  9. Phone width (D52): cards inside the screen, refused OUT explained in the dialog,
  *     new movement at the top
+ * 10. Phone width (D67): void a load with a reason → struck row, stock updated; refused when the
+ *     goods were already used
  */
 
 import { test, expect } from '@playwright/test';
@@ -383,6 +385,73 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     await expect(rows).toHaveCount(2);
     await expect(rows.first()).toContainText('-0,005 kg');
     await expect(rows.first()).toContainText('Uscita');
+  });
+
+  test('E2E-MOV-UI-10. Annullamento (D67): riga barrata con autore e motivo, giacenza aggiornata; merce già usata rifiutata', async ({ page }) => {
+    const productId = await createProduct(token);
+    const add = async (type: 'IN' | 'OUT', quantity: number) => {
+      const res = await apiFetch('/api/v1/movements', {
+        method: 'POST',
+        token,
+        body: { product_id: productId, type, quantity },
+      });
+      expect(res.status).toBe(201);
+      return res.json();
+    };
+    await add('IN', 10);
+    const author = (await add('IN', 50)).created_by_name; // caricato per errore
+    expect(author).toBeTruthy();
+
+    await login(page);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openMovementsFor(page, productId);
+    const rows = page.getByTestId('movement-row');
+    await expect(rows).toHaveCount(2, { timeout: 10000 });
+    await expect(rows.first()).toContainText(`Registrato da ${author}`);
+    await expect(page.getByTestId('stock-total')).toHaveText(qty(60));
+
+    // La finestra dice che cosa si annulla, sta nello schermo e vuole un motivo.
+    const dialog = page.getByTestId('void-dialog');
+    const confirm = dialog.getByRole('button', { name: 'Annulla movimento' });
+    await rows.first().getByRole('button', { name: 'Annulla movimento' }).click();
+    await expect(dialog).toContainText('+50 kg');
+    await expect(confirm).toBeInViewport();
+    await expect.poll(async () => (await confirm.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const box = (await dialog.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+    await confirm.click();
+    await expect(dialog.getByTestId('void-error')).toContainText('Scrivi il motivo');
+    await dialog.getByLabel('Motivo *').fill('Quantità sbagliata');
+    await confirm.click();
+    await expect(dialog).toHaveCount(0);
+
+    // La riga resta al suo posto, riconoscibile; la giacenza non la conta più.
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first().locator('s')).toHaveText('+50 kg');
+    await expect(rows.first().getByTestId('movement-voided')).toContainText('Annullato');
+    await expect(rows.first().getByTestId('movement-voided')).toContainText(`da ${author} il`);
+    await expect(rows.first().getByTestId('movement-voided')).toContainText('Quantità sbagliata');
+    await expect(rows.first().getByRole('button')).toHaveCount(0);
+    await expect(page.getByTestId('stock-total')).toHaveText(qty(10));
+    expect(await page.evaluate(() => document.scrollingElement!.scrollWidth)).toBeLessThanOrEqual(375);
+
+    // Intanto un altro telefono scarica 4 kg: il carico da 10 non si può più annullare.
+    await add('OUT', 4);
+    await rows.nth(1).getByRole('button', { name: 'Annulla movimento' }).click();
+    await expect(dialog).toContainText('+10 kg');
+    await dialog.getByLabel('Motivo *').fill('Carico doppio');
+    await confirm.click();
+    await expect(dialog.getByTestId('void-error')).toContainText('già stata usata');
+    await expect(dialog.getByTestId('void-error')).toBeInViewport();
+    await expect(dialog.getByLabel('Motivo *')).toHaveValue('Carico doppio');
+    await dialog.getByRole('button', { name: 'Non annullare' }).click();
+
+    // Alla chiusura l'elenco si rilegge: c'è lo scarico e il carico è rimasto valido.
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(2)).toContainText('+10 kg');
+    await expect(rows.nth(2).locator('s')).toHaveCount(0);
+    await expect(page.getByTestId('stock-total')).toHaveText(qty(6));
   });
 
   test('E2E-MOV-UI-06. 401 per API non autenticate', async () => {

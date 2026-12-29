@@ -35,7 +35,7 @@ import {
   getMovementFromBackend,
   createMovementBackend,
   updateMovementBackend,
-  deleteMovementBackend,
+  voidMovementBackend,
   listMovementsFromCache,
   getMovementFromCache,
 } from './movementRepository';
@@ -43,7 +43,6 @@ import {
 const mockGet = vi.mocked(apiClient.get);
 const mockPost = vi.mocked(apiClient.post);
 const mockPatch = vi.mocked(apiClient.patch);
-const mockDelete = vi.mocked(apiClient.delete);
 const fakeDb = db as unknown as FakeDb;
 const cache = fakeDb.cache_movements as FakeTable;
 const legacy = fakeDb.movements as FakeTable;
@@ -156,13 +155,30 @@ describe('movementRepository backend', () => {
     expect(cache.bulkPut).toHaveBeenCalled();
   });
 
-  it('deleteMovementBackend deletes via API then cache', async () => {
-    mockDelete.mockResolvedValue({} as any);
+  it('voidMovementBackend voids via API; the cached row stays, marked as voided (D67)', async () => {
+    cache.seed([movement1]);
+    mockPost.mockResolvedValue({
+      data: { ...movement1, voided_at: '2026-01-03T10:00:00Z', voided_by_name: 'anna', void_reason: 'carico doppio' },
+    } as any);
 
-    await deleteMovementBackend(1);
+    const voided = await voidMovementBackend(1, 'carico doppio');
 
-    expect(mockDelete).toHaveBeenCalledWith('/movements/1');
-    expect(cache.delete).toHaveBeenCalledWith(1);
+    expect(mockPost).toHaveBeenCalledWith('/movements/1/void', { reason: 'carico doppio' });
+    expect(voided).toEqual({ voided_at: '2026-01-03T10:00:00Z', voided_by_name: 'anna', void_reason: 'carico doppio' });
+    expect(cache.rows.get(1)).toMatchObject({ quantity: 10.5, voided_at: '2026-01-03T10:00:00Z', void_reason: 'carico doppio' });
+    expect(cache.delete).not.toHaveBeenCalled();
+  });
+
+  it('list items carry author and voiding (D67)', async () => {
+    mockGet.mockResolvedValue({
+      data: [
+        { ...movement1, created_by_name: 'luca', voided_at: '2026-01-03T10:00:00Z', voided_by_name: 'anna', void_reason: 'carico doppio' },
+        { ...movement2, created_by_name: null, voided_at: null, voided_by_name: null, void_reason: null },
+      ],
+    } as any);
+    const [voided, valid] = await listMovementsFromBackend();
+    expect(voided).toMatchObject({ created_by_name: 'luca', voided_by_name: 'anna', void_reason: 'carico doppio' });
+    expect([valid.created_by_name, valid.voided_at]).toEqual([undefined, undefined]);
   });
 
   it('list items keep the date and the names joined by the backend; the cache keeps only the movement (D52)', async () => {

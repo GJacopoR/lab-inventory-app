@@ -42,6 +42,10 @@ function mapMovementListItem(data: any): MovementListItem {
     product_unit: data.product_unit,
     lot_number: data.lot_number ?? undefined,
     supplier_name: data.supplier_name ?? undefined,
+    created_by_name: data.created_by_name ?? undefined,
+    voided_at: data.voided_at ?? undefined,
+    voided_by_name: data.voided_by_name ?? undefined,
+    void_reason: data.void_reason ?? undefined,
   };
 }
 
@@ -56,6 +60,8 @@ function toCacheRow(movement: MovementListItem): MovementListItem {
     quantity: movement.quantity,
     note: movement.note,
     created_at: movement.created_at,
+    voided_at: movement.voided_at,
+    void_reason: movement.void_reason,
   };
 }
 
@@ -207,10 +213,15 @@ export async function updateMovementBackend(
   return movement;
 }
 
-/** Delete a movement via backend, then remove from local cache. */
-export async function deleteMovementBackend(id: number): Promise<void> {
-  await apiClient.delete(`${API_BASE}/${id}`);
-  await db.cache_movements.delete(id);
+/** Void a movement via backend (it stays in the list, D67), then update the local cache. Returns who, when and why. */
+export async function voidMovementBackend(
+  id: number,
+  reason: string,
+): Promise<Pick<MovementListItem, 'voided_at' | 'voided_by_name' | 'void_reason'>> {
+  const response = await apiClient.post(`${API_BASE}/${id}/void`, { reason });
+  const movement = mapMovementListItem(response.data);
+  await cacheMovement(movement);
+  return { voided_at: movement.voided_at, voided_by_name: movement.voided_by_name, void_reason: movement.void_reason };
 }
 
 /** Read movements from the IndexedDB cache (read-only, no backend call). */

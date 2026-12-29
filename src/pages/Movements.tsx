@@ -5,6 +5,7 @@
  * - List of movements, newest first, with filters (product, supplier, lot, type) and
  *   "Carica altri" (D52): cards below `md`, a table from `md` up.
  * - Create movement form (IN / OUT).
+ * - Void with a reason (admin, D67): the row stays in the list and no longer counts in the stock.
  * - Derived stock per product/lot (read-only, from backend /stock endpoint).
  * - Integrates with movementRepository (backend-first, IndexedDB cache).
  */
@@ -14,12 +15,15 @@ import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
 import { LotSearchSelect, ProductSearchSelect, SupplierSearchSelect } from '../components/ui/ProductSearchSelect';
 import { PageHeader, AnimatedPage } from '../components/ui/PageHeader';
+import { VoidDialog } from '../components/VoidDialog';
 import { useCapabilities } from '../auth/AuthContext';
-import { apiErrorMessage, isOffline } from '../util/online';
+import { isOffline } from '../util/online';
+import { voidedText } from '../util/voidedText';
 import {
   createMovementBackend,
   getStockFromBackend,
   listMovementsFromBackend,
+  voidMovementBackend,
 } from '../repositories/movementRepository';
 import type { StockRow } from '../repositories/movementRepository';
 import { describeApiError } from '../repositories/recipeBackendRepository';
@@ -83,6 +87,19 @@ const TypeBadge: React.FC<{ type: string }> = ({ type }) => (
   </span>
 );
 
+/** Quantità, barrata se il movimento è annullato (D67). */
+const Quantity: React.FC<{ m: MovementListItem }> = ({ m }) => (m.voided_at ? <s>{fmtQty(m)}</s> : <>{fmtQty(m)}</>);
+
+const VoidedInfo: React.FC<{ m: MovementListItem }> = ({ m }) =>
+  m.voided_at ? (
+    <p data-testid="movement-voided" className="mt-1 break-words text-red-700 dark:text-red-300">
+      <span className="mr-1 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-200 text-gray-800 dark:bg-brand-600 dark:text-gray-100">
+        Annullato
+      </span>
+      {voidedText(m.voided_by_name, m.voided_at, m.void_reason)}
+    </p>
+  ) : null;
+
 export const MovementsPage: React.FC = () => {
   const navigate = useNavigate();
   const { canCreate, canRead, canDelete } = useCapabilities();
@@ -123,6 +140,7 @@ export const MovementsPage: React.FC = () => {
   const savingRef = useRef(false);
   // Movimento inviato senza conferma del server: potrebbe esserci, l'elenco si rilegge alla chiusura.
   const unconfirmed = useRef<MovementCreateInput | null>(null);
+  const [voiding, setVoiding] = useState<MovementListItem | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Elenco non letto: le righe di prima (altro filtro, o non aggiornate) non si mostrano.
@@ -146,6 +164,20 @@ export const MovementsPage: React.FC = () => {
     [filterProduct, filterSupplier, filterLot, filterType],
   );
 
+  /** Giacenza derivata per il filtro corrente: via apiClient (token + refresh), errore visibile. */
+  const loadStock = useCallback(async () => {
+    const seq = requestSeq.current;
+    try {
+      setStockError(null);
+      const rows = await getStockFromBackend({ product_id: filterProduct, lot_id: filterLot });
+      if (seq === requestSeq.current) setStock(rows);
+    } catch (err: any) {
+      if (seq !== requestSeq.current) return;
+      setStock([]);
+      setStockError(readError(err, 'Impossibile caricare la giacenza'));
+    }
+  }, [filterProduct, filterLot]);
+
   /** Load the newest movements and the derived stock from the backend. */
   const loadData = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -164,20 +196,9 @@ export const MovementsPage: React.FC = () => {
       setListError(readError(err, 'Impossibile caricare i movimenti'));
     }
 
-    // Giacenza derivata per il filtro corrente: via apiClient (token + refresh), errore visibile.
-    try {
-      setStockError(null);
-      const rows = await getStockFromBackend({ product_id: filterProduct, lot_id: filterLot });
-      if (seq !== requestSeq.current) return;
-      setStock(rows);
-    } catch (err: any) {
-      if (seq !== requestSeq.current) return;
-      setStock([]);
-      setStockError(readError(err, 'Impossibile caricare la giacenza'));
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [fetchPage, filterProduct, filterLot]);
+    await loadStock();
+    if (seq === requestSeq.current) setLoading(false);
+  }, [fetchPage, loadStock]);
 
   /** Pagina successiva: i movimenti più vecchi dell'ultimo in elenco. */
   const loadMore = async () => {
@@ -313,20 +334,15 @@ export const MovementsPage: React.FC = () => {
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!canDelete) return;
-    if (!window.confirm('Sei sicuro di eliminare questo movimento?')) return;
-    const { deleteMovementBackend } = await import('../repositories/movementRepository');
-    setLoading(true);
-    try {
-      await deleteMovementBackend(id);
-      setSuccess('Movimento eliminato.');
-      await loadData();
-    } catch (err: any) {
-      setError(apiErrorMessage(err, 'Impossibile eliminare il movimento.'));
-    } finally {
-      setLoading(false);
-    }
+  /** Annulla il movimento scelto (D67). La riga cambia dov'è: dopo "Carica altri" non si perde il punto. */
+  const handleVoid = async (reason: string) => {
+    if (!voiding || !canDelete) return;
+    const { id } = voiding;
+    const voided = await voidMovementBackend(id, reason);
+    setMovements((prev) => prev.map((m) => (m.id === id ? { ...m, ...voided } : m)));
+    setVoiding(null);
+    setSuccess('Movimento annullato.');
+    loadStock();
   };
 
   const stockTotal = stock.reduce((sum, row) => sum + row.quantity, 0);
@@ -495,21 +511,26 @@ export const MovementsPage: React.FC = () => {
                     <td className="p-3">
                       <TypeBadge type={m.type} />
                     </td>
-                    <td className="p-3 text-right whitespace-nowrap text-gray-900 dark:text-white">{fmtQty(m)}</td>
+                    <td className="p-3 text-right whitespace-nowrap text-gray-900 dark:text-white"><Quantity m={m} /></td>
                     <td className="p-3 whitespace-nowrap text-gray-600 dark:text-gray-300 text-sm">
                       {fmtDateTime(m.created_at)}
+                      {m.created_by_name && <div className="text-xs">Registrato da {m.created_by_name}</div>}
                     </td>
-                    <td className="p-3 text-gray-600 dark:text-gray-300 text-sm">{m.note ?? '-'}</td>
+                    <td className="p-3 text-gray-600 dark:text-gray-300 text-sm">
+                      {m.note ?? '-'}
+                      <VoidedInfo m={m} />
+                    </td>
                     {canDelete && (
                       <td className="p-3 text-center">
-                        <Button
-                          variant="ghost"
-                          onClick={() => handleDelete(m.id)}
-                          className="text-xs py-1 px-2 text-red-600 hover:bg-red-50"
-                          aria-label="Elimina movimento"
-                        >
-                          Elimina
-                        </Button>
+                        {!m.voided_at && (
+                          <Button
+                            variant="ghost"
+                            onClick={() => setVoiding(m)}
+                            className="text-xs py-1 px-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
+                          >
+                            Annulla movimento
+                          </Button>
+                        )}
                       </td>
                     )}
                   </tr>
@@ -525,7 +546,7 @@ export const MovementsPage: React.FC = () => {
                   <span className="min-w-0 break-words font-medium">
                     {m.product_name ?? `Prodotto #${m.product_id}`}
                   </span>
-                  <span className="shrink-0 whitespace-nowrap font-semibold">{fmtQty(m)}</span>
+                  <span className="shrink-0 whitespace-nowrap font-semibold"><Quantity m={m} /></span>
                 </div>
                 <div className="mt-1 flex items-center gap-2">
                   <TypeBadge type={m.type} />
@@ -543,14 +564,15 @@ export const MovementsPage: React.FC = () => {
                     </>
                   )}
                 </dl>
-                {canDelete && (
+                {m.created_by_name && <p className="mt-1 break-words">Registrato da {m.created_by_name}</p>}
+                <VoidedInfo m={m} />
+                {canDelete && !m.voided_at && (
                   <Button
                     variant="ghost"
-                    onClick={() => handleDelete(m.id)}
-                    className="mt-1 -ml-4 h-11 text-red-600 hover:bg-red-50"
-                    aria-label="Elimina movimento"
+                    onClick={() => setVoiding(m)}
+                    className="mt-1 -ml-4 h-11 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
                   >
-                    Elimina
+                    Annulla movimento
                   </Button>
                 )}
               </li>
@@ -704,6 +726,23 @@ export const MovementsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      {voiding && (
+        <VoidDialog
+          what="movimento"
+          summary={[
+            ['Prodotto', voiding.product_name ?? `Prodotto #${voiding.product_id}`],
+            ['Quantità', fmtQty(voiding)],
+            ['Lotto', voiding.lot_number ?? '-'],
+            ['Data', fmtDateTime(voiding.created_at)],
+          ]}
+          onConfirm={handleVoid}
+          onClose={(failed) => {
+            setVoiding(null);
+            if (failed) loadData();
+          }}
+        />
+      )}
     </AnimatedPage>
   );
 };

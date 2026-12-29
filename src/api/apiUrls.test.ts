@@ -21,7 +21,7 @@ import {
   listMovementsFromBackend,
   getMovementFromBackend,
   createMovementBackend,
-  deleteMovementBackend,
+  voidMovementBackend,
   getStockFromBackend,
 } from '../repositories/movementRepository';
 import { listProductsFromBackend, getProductFromBackend } from '../repositories/productRepository';
@@ -65,7 +65,7 @@ async function exerciseAllRepositories() {
   await listMovementsFromBackend({ product_id: 2 });
   await getMovementFromBackend(1);
   await createMovementBackend({ product_id: 1, type: 'IN', quantity: 1 } as any);
-  await deleteMovementBackend(1);
+  await voidMovementBackend(1, 'errore');
   await getStockFromBackend({ product_id: 2 });
   await listProductsFromBackend();
   await getProductFromBackend(1);
@@ -115,7 +115,7 @@ describe.each([
       `GET ${base}/movements?product_id=2`,
       `GET ${base}/movements/1`,
       `POST ${base}/movements`,
-      `DELETE ${base}/movements/1`,
+      `POST ${base}/movements/1/void`,
       `GET ${base}/movements/stock?product_id=2`,
       `GET ${base}/products`,
       `GET ${base}/products/1`,
