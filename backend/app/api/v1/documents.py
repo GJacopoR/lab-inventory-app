@@ -47,6 +47,8 @@ REVIEW_BLOCKED_MESSAGES = {
     "linked": "Review non modificabile: i lotti di questo documento sono già stati creati.",
     "processing": "Review non modificabile: elaborazione OCR in corso per questo documento.",
 }
+# Carico annullato (D67): il documento resta "linked" e non si ricarica da qui.
+VOIDED_LOAD_MESSAGE = "Il carico di questo documento è stato annullato: per rifarlo carica di nuovo il documento."
 VALID_MIME_TYPES = {"application/pdf", "image/png", "image/jpeg"}
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
 # Limite ragionevole per il payload della review (circa 1 MB).
@@ -416,7 +418,11 @@ async def save_review(
     # 2. Stato: dopo "linked" (lotti creati) o durante "processing" la review è bloccata,
     # così un documento già caricato non può tornare "reviewed" ed essere ricaricato (D04).
     if document.status in REVIEW_BLOCKED_MESSAGES:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=REVIEW_BLOCKED_MESSAGES[document.status])
+        voided = document.status == "linked" and await _load_voided(db, document_id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=VOIDED_LOAD_MESSAGE if voided else REVIEW_BLOCKED_MESSAGES[document.status],
+        )
 
     # L'OCR deve essere completato prima di poter revisionare.
     # Lo status puo' essere "ocr_done" o gia' "reviewed":
@@ -507,15 +513,22 @@ async def get_review(
     )
 
 
+async def _load_voided(db: AsyncSession, document_id: int) -> bool:
+    """True se dal documento è stata caricata merce e tutti i suoi movimenti sono annullati (D67)."""
+    result = await db.execute(select(Movement.voided_at).where(Movement.document_id == document_id))
+    voided = result.scalars().all()
+    return bool(voided) and all(voided)
+
+
 async def _build_create_lots_response(
     db: AsyncSession, document_id: int
 ) -> CreateLotsResponse:
-    """Ricostruisce la risposta create-lots da movimenti esistenti (documento già linked)."""
+    """Ricostruisce la risposta create-lots dai movimenti validi esistenti (documento già linked)."""
     result = await db.execute(
         select(Movement, Lot, Product)
         .join(Lot, Movement.lot_id == Lot.id, isouter=True)
         .join(Product, Lot.product_id == Product.id, isouter=True)
-        .where(Movement.document_id == document_id)
+        .where(Movement.document_id == document_id, Movement.voided_at.is_(None))
         .order_by(Movement.id)
     )
     rows = result.all()
@@ -675,7 +688,8 @@ async def create_lots(
     transizione stato documento reviewed -> linked. Qualsiasi errore
     provoca rollback totale. L'idempotenza e' garantita dalla
     transizione atomica reviewed -> linked e da un documento gia'
-    collegato che restituisce 200 con il risultato esistente.
+    collegato che restituisce 200 con il risultato esistente, o 409
+    se nel frattempo il carico e' stato annullato (D67).
     """
     # --- Carica documento ------------------------------------------------
     result = await db.execute(select(Document).where(Document.id == document_id))
@@ -685,6 +699,12 @@ async def create_lots(
 
     # --- Se già collegato, restituisce esistente (idempotente) ---------
     if document.status == "linked":
+        # Risposta persa e carico annullato nel frattempo: "lotti creati" sarebbe falso.
+        if await _load_voided(db, document_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "load_voided", "message": VOIDED_LOAD_MESSAGE},
+            )
         response_data = await _build_create_lots_response(db, document_id)
         return JSONResponse(status_code=200, content=response_data.model_dump())
 

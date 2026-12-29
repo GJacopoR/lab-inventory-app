@@ -175,7 +175,7 @@ Record del documento aggiornato con:
 | Status | Condizione |
 |--------|------------|
 | 404 | Documento non trovato |
-| 409 | Documento in stato `linked` (lotti già creati: "Review non modificabile: i lotti di questo documento sono già stati creati.") o `processing` (OCR in corso). Nessun dato modificato (audit D04) |
+| 409 | Documento in stato `linked` (lotti già creati: "Review non modificabile: i lotti di questo documento sono già stati creati.") o `processing` (OCR in corso). Se il carico è stato annullato il messaggio dice di caricare di nuovo il documento (D67). Nessun dato modificato (audit D04) |
 | 409 | OCR non completato (`ocr_header_json` assente) oppure `version` obsoleta (versione corrente inclusa nel dettaglio) |
 | 403 | Utente senza capability `canCreate` |
 | 422 | Struttura request non valida |
@@ -390,7 +390,9 @@ lettura, 401 se non autenticato.
 
 ### Idempotenza
 - Un documento già `linked` restituisce **200** con i lotti/movimenti già
-  creati (recuperati dai movimenti con `document_id`), senza creare doppioni.
+  creati (recuperati dai movimenti non annullati con `document_id`), senza creare doppioni.
+- Se i suoi movimenti sono tutti annullati (D67): **409** `{"code": "load_voided", "message"}`, che dice di
+  caricare di nuovo il documento.
 - Due richieste simultanee sullo stesso documento `reviewed`: una crea i
   lotti (201), l'altra riceve 409 (transizione `reviewed` → `linked` persa
   in gara concorrente) senza creare doppioni.

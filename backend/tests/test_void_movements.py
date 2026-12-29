@@ -13,7 +13,9 @@ from app.auth.security import hash_password
 from app.models import Document, Lot, Movement, Product, RoleEnum, Supplier, User
 from app.storage import document_file_path
 
-from .integrity_helpers import _assert_insufficient, _document, _login, _lot, _move, _product, _stock, _uid
+from .integrity_helpers import (
+    REVIEW_BODY, _assert_insufficient, _document, _login, _lot, _move, _product, _stock, _uid,
+)
 from .test_migration_012 import _alembic, _ok, _restore_head, _scalar, _sql
 from .test_stock_integrity import _committed_stock_setup, live_client  # noqa: F401
 
@@ -221,6 +223,34 @@ class TestLoadAgain:
         rows = (await client.get(MOVEMENTS, params={"lot_id": lot_id})).json()
         assert [(x["quantity"], x["document_id"] == doc.id, bool(x["voided_at"])) for x in rows] == [
             (5, True, False), (50, False, True)]
+
+    async def test_retry_on_a_voided_load_does_not_say_created(self, client, admin_user, db_session):
+        """Risposta persa, carico annullato, "Crea lotti" toccato di nuovo: rifiuto con che cosa fare, non 200."""
+        await _login(client)
+        product_id = (await _product(db_session)).id
+        doc_id = (await _document(db_session, "reviewed")).id
+        url = f"/api/v1/documents/{doc_id}"
+        body = {"items": [{"lineIndex": i, "productId": product_id, "lotNumber": f"L{i}", "quantity": 50, "unit": "kg",
+                           "noExpiry": True} for i in range(2)]}
+        first, second = (await client.post(f"{url}/create-lots", json=body)).json()["createdMovements"]
+
+        # Annullata una riga su due: il documento ha ancora merce, la risposta elenca solo quella valida.
+        assert (await _void(client, first["movementId"])).status_code == 200
+        again = await client.post(f"{url}/create-lots", json=body)
+        assert again.status_code == 200, again.text
+        assert [m["movementId"] for m in again.json()["createdMovements"]] == [second["movementId"]]
+        assert [x["lotNumber"] for x in again.json()["createdLots"]] == ["L1"]
+        review = {**REVIEW_BODY, "version": 0}
+        assert "già stati creati" in (await client.put(f"{url}/review", json=review)).json()["detail"]
+
+        assert (await _void(client, second["movementId"])).status_code == 200
+        message = "è stato annullato: per rifarlo carica di nuovo il documento"
+        again = await client.post(f"{url}/create-lots", json=body)
+        assert _code(again) == "load_voided" and message in again.json()["detail"]["message"]
+        # Con una correzione nella revisione l'app salva prima quella: stessa spiegazione.
+        refused = await client.put(f"{url}/review", json=review)
+        assert refused.status_code == 409 and message in refused.json()["detail"]
+        assert await _stock(client, product_id) == 0
 
     @pytest.mark.parametrize("case", ["senza movimenti", "annullato solo in parte"])
     async def test_other_existing_lots_are_still_refused(self, client, admin_user, db_session, case):
