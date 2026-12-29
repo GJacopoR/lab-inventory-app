@@ -1,5 +1,5 @@
 """Lot CRUD API endpoints."""
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -28,19 +28,22 @@ async def list_lots(
     search: Optional[str] = Query(None, description="Cerca per numero di lotto"),
     product_id: Optional[int] = Query(None, description="Filtra per prodotto"),
     supplier_id: Optional[int] = Query(None, description="Filtra per fornitore"),
+    order: Literal["id", "newest"] = Query("id", description="newest: dal lotto creato per ultimo"),
 ) -> List[LotListItem]:
     """List lots with optional search, pagination, and filters."""
-    stmt = select(Lot)
+    stmt = select(Lot, Supplier.name).outerjoin(Supplier, Supplier.id == Lot.supplier_id)
     if search:
         stmt = stmt.where(Lot.lot_number.ilike(f"%{search}%"))
     if product_id is not None:
         stmt = stmt.where(Lot.product_id == product_id)
     if supplier_id is not None:
         stmt = stmt.where(Lot.supplier_id == supplier_id)
-    stmt = stmt.order_by(Lot.id).offset(skip).limit(limit)
+    stmt = stmt.order_by(Lot.id.desc() if order == "newest" else Lot.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
-    lots = result.scalars().all()
-    return [LotListItem.model_validate(lot) for lot in lots]
+    return [
+        LotListItem.model_validate(lot).model_copy(update={"supplier_name": supplier_name})
+        for lot, supplier_name in result.all()
+    ]
 
 
 @router.get("/{lot_id}", response_model=LotResponse)

@@ -37,6 +37,10 @@ def canonical_unit(unit: str) -> str:
     return _ALIASES.get(value, value)
 
 
+def is_known_unit(unit: str) -> bool:
+    return canonical_unit(unit) in _UNITS
+
+
 def convert_quantity(quantity: float, from_unit: str, to_unit: str) -> float:
     """`quantity` da `from_unit` a `to_unit`, con al massimo 3 decimali (numeric(14,3))."""
     source, target = canonical_unit(from_unit), canonical_unit(to_unit)
