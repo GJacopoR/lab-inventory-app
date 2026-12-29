@@ -17,7 +17,7 @@ See `README.md` for key commands and `docs/runbook.md` for the full command chec
 - **Repositories**: `src/repositories/` - productRepository, supplierRepository, lotRepository (backend-first write-through), backupRepository (export/import, validation)
 - **PWA config**: `vite.config.mts` - base path via GITHUB_PAGES env var
 - **Backup**: `src/repositories/backupRepository.ts` (export/import, validation)
-- **Pages**: `src/pages/` - Dashboard, Inventory, Recipes, Labels, Settings, Documents, Migration
+- **Pages**: `src/pages/` - Dashboard, Inventory, Movements, Catalog, Recipes, Labels, Settings, Documents, Migration
 
 **Key flows**: See `docs/architecture.md` for diagram of label preview flow.
 
@@ -116,6 +116,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 
 **Key enforcement points**:
 - Inventory (`/inventory`): read-only for every role (`GET /inventory` requires `canRead`); no `+ Lotto`, `Modifica`, `Elimina` since PR-6
+- Catalog (`/catalog`, D68): read for every role; "Nuovo prodotto"/"Nuovo fornitore" `canCreate`, corrections of products, suppliers and lots `canEdit`; no deletion. The unit of a product with lots or movements never changes (backend 409 `product_unit_locked`)
 - Documents "Carica documento" (upload → OCR → review → crea lotti, `DocumentReviewPanel`): `canCreate` required (invisible for lettura)
 - Recipes create button: `canCreate` required
 - Recipe preparation form: `canCreate` required
