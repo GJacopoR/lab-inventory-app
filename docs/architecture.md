@@ -70,7 +70,9 @@ and no result has that name. `QuickProductModal` asks name and unit, searches th
 in the line and opens `ProductLabelModal` on it (`canEdit`). Closing without confirming is allowed: the
 recipe can be saved, preparations stay blocked (D49). The backend has no unique product name: two devices
 creating the same name at the same moment still make a double. Stacked `Modal`s: Escape and outside click
-close only the top one. A product fills the unit of its line only when the line has none; "Cambia" clears
+close only the top one. A `Modal` that replaces its content (a question instead of the form, and back) passes
+`view`: for half a second after the change taps and closing are ignored (`src/hooks/useSettling.ts`), or the
+second tap of a double tap would press what has just appeared under the finger. A product fills the unit of its line only when the line has none; "Cambia" clears
 quantity and unit together with the product: with quantity 0 the recipe is not saved until it is typed again.
 
 **Allergen verification (migration 014, D49)**: `products.allergens_verified_at` NULL means "to verify".
@@ -258,10 +260,12 @@ stock changes, and the label snapshot and the printed label do not contain the l
 - **Lots in use**: a lot recorded in a preparation, even if removed later, is never deleted, and the product of
   a lot with movements or preparations never changes (409 `lot_in_use`). Its load can still be voided.
 - **Search** (`backend/app/api/v1/traceability.py`): part of a number, 2-100 characters, at most 20 lots and 20
-  preparations; a lot is found also by the number recorded before a correction. The trace of a lot lists its
+  preparations, those with exactly that number first; a lot is found also by the number recorded before a
+  correction. The trace of a lot lists its
   loads (voided ones included), the preparations that recorded it (voided ones included, their labels may have
   been printed) and `possible_preparations`: valid preparations with that product and no lot recorded for it,
-  produced from the day of the first load on. An empty list of uses alone does not prove that a lot was not used.
+  produced from the day of the first load on, and those, of any day, whose only lots of that product have a voided
+  load: the number was usually misread and the goods loaded again with the right one. An empty list of uses alone does not prove that a lot was not used.
 - **Downgrade** keeps the rows in the snapshot of each preparation (key `ingredientLots`, ignored by the
   previous version); the next upgrade moves them back, except those of lots deleted meanwhile.
 
@@ -273,10 +277,11 @@ In the app:
   consumed by preparations and a lot really used may have none on paper. If the lots cannot be read the
   preparation can still be made. After a refusal about a lot the window keeps what was typed, reads the lots
   again and marks the refused ones; the choice also survives a refusal for the allergens, and is emptied when
-  the form is closed. A lot that expired after the production day is not a warning.
+  the form is closed, which asks first if lots are chosen. If the server ignored them (rolled back to a version
+  without lots, `ingredient_lots` missing from the answer) the window names them before opening the label. A lot that expired after the production day is not a warning.
 - **`/traceability`** (`src/pages/Traceability.tsx`, every role): the state is in the URL (`?q=`, `?lot=<id>`,
   `?preparation=<id>`), so Back works. Typing replaces the history entry, opening a result adds one. The view of a
-  lot warns above the lists when valid preparations with that product have no lot recorded, and always says what
+  lot warns above the lists when there are `possible_preparations`, and always says what
   was not checked: it never states that a lot was not used. Lots in Inventory and Catalog ("Dove è stato usato") and
   preparations in Labels and RecipeDetail ("Lotti usati") link here, never through `/labels?prep=`, which prints.
 - **Correction** (`src/components/CorrectLots.tsx`, `canEdit`): sends the lots read when the window was opened. On
@@ -401,7 +406,7 @@ Rules:
 |----------|------------------------------------------------|
 | `GET /api/v1/products` | `order=name` (ignoring case, then id), `allergens_unverified=true`; each row has `default_supplier_name` |
 | `GET /api/v1/suppliers` | `order=name` |
-| `GET /api/v1/lots` | `order=newest` (id descending), `usable=true` (without the lots whose movements are all voided, D69); each row has `supplier_name` |
+| `GET /api/v1/lots` | `order=newest` (id descending; with `search`, the lot with exactly that number first), `usable=true` (without the lots whose movements are all voided, D69); each row has `supplier_name` |
 
 ## Migration: Dexie → PostgreSQL (M1B-B-SYNC-2)
 

@@ -707,6 +707,8 @@ preparazioni fatte prima dell'update non hanno lotti: si possono indicare a mano
 vecchio archivio. Un telefono con l'app non aggiornata prepara senza indicare lotti: va toccato "Aggiorna ora".
 Il rollback conserva i lotti indicati, che tornano visibili al prossimo update; intanto la versione precedente
 non li mostra e lascia eliminare un lotto senza movimenti anche se era indicato: in quel caso la sua riga si perde.
+Dopo un rollback i telefoni che hanno ancora l'app nuova possono scegliere dei lotti che il server non registra:
+l'app lo dice dopo aver creato l'etichetta, e quei lotti vanno segnati a parte.
 
 ### 9.3 Rollback
 
