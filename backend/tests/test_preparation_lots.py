@@ -133,8 +133,8 @@ class TestUsableLots:
         partly = await new_lot(db_session, farina, "usato in parte", expiry_date=day("2027-01-31"))
         db_session.add_all([Movement(product_id=farina.id, lot_id=lot.id, type="OUT", quantity=q)
                             for lot, q in ((finished, 5), (partly, 1.125))])
-        # Un movimento di un altro prodotto sul lotto non ne cambia la giacenza.
-        db_session.add(Movement(product_id=altro.id, lot_id=finished.id, type="IN", quantity=9))
+        # Un movimento di un altro prodotto sul lotto non ne cambia la giacenza, nemmeno di un altro ingrediente.
+        db_session.add_all([Movement(product_id=p.id, lot_id=finished.id, type="IN", quantity=9) for p in (altro, sale)])
         await new_lot(db_session, altro, "di un altro prodotto")
         recipe = await new_recipe(db_session, sale, farina)
 
