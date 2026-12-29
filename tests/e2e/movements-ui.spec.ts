@@ -452,6 +452,13 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     await expect(rows.nth(2)).toContainText('+10 kg');
     await expect(rows.nth(2).locator('s')).toHaveCount(0);
     await expect(page.getByTestId('stock-total')).toHaveText(qty(6));
+
+    // Sul computer la tabella sta nello schermo: "Annulla movimento", ultima colonna, si vede senza scorrere di lato.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.locator('table')).toBeVisible();
+    await expect(rows.nth(1).getByTestId('movement-voided')).toContainText('Quantità sbagliata');
+    const beyond = await page.locator('table').evaluate((t) => t.parentElement!.scrollWidth - t.parentElement!.clientWidth);
+    expect(beyond).toBe(0);
   });
 
   test('E2E-MOV-UI-06. 401 per API non autenticate', async () => {
