@@ -313,6 +313,10 @@ describe('Movimenti: nuovo movimento', () => {
     message: "L'unità di questo prodotto è cambiata da kg a g mentre la finestra era aperta: controlla la quantità e salva di nuovo.",
   });
 
+  /** Dopo il rifiuto il pulsante torna attivo con una pausa, più lunga dell'attesa normale di `waitFor`. */
+  const saveEnabled = () => waitFor(
+    () => expect(within(form()).getByRole('button', { name: 'Crea movimento' })).toBeEnabled(), { timeout: 3000 });
+
   it('unità cambiata da un altro telefono (D70): finestra aperta con i dati, unità nuova accanto, messaggio fino al nuovo salvataggio', async () => {
     create.mockRejectedValueOnce(unitChanged);
     vi.mocked(products.getProductFromBackend).mockResolvedValueOnce({ id: 7, name: 'Farina 00', defaultUnit: 'g' });
@@ -332,12 +336,48 @@ describe('Movimenti: nuovo movimento', () => {
 
     fireEvent.change(screen.getByLabelText('Quantità *'), { target: { value: '2125' } });
     expect(within(form()).getByRole('alert')).toHaveTextContent('è cambiata da kg a g');
-    await waitFor(() => expect(within(form()).getByRole('button', { name: 'Crea movimento' })).toBeEnabled());
+    await saveEnabled();
     fireEvent.submit(form());
     await waitFor(() => expect(screen.queryByLabelText('Quantità *')).toBeNull());
     expect(create).toHaveBeenLastCalledWith(
       expect.objectContaining({ product_id: 7, lot_id: 10, type: 'OUT', quantity: 2125, unit: 'g', note: 'Bolla 12' }));
     expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("Invio premuto due volte (D70): il secondo non registra il numero vecchio nell'unità appena cambiata", async () => {
+    create.mockRejectedValueOnce(unitChanged);
+    vi.mocked(products.getProductFromBackend).mockResolvedValueOnce({ id: 7, name: 'Farina 00', defaultUnit: 'g' });
+    renderPage();
+    await fillOut();
+    fireEvent.submit(form());
+    await waitFor(() => expect(screen.getByTestId('create-unit')).toHaveTextContent(/^g$/));
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+    fireEvent.submit(form());
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(within(form()).getByRole('alert')).toHaveTextContent('è cambiata da kg a g');
+
+    await saveEnabled(); // il tempo di vedere il messaggio, poi si salva
+    fireEvent.submit(form());
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+  });
+
+  it("mentre si rilegge l'unità (D70) il prodotto non si cambia: quella nuova non finisce accanto a un altro", async () => {
+    create.mockRejectedValueOnce(unitChanged);
+    let answer: (p: { id: number; name: string; defaultUnit: string }) => void = () => undefined;
+    vi.mocked(products.getProductFromBackend).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    renderPage();
+    await fillOut();
+    fireEvent.submit(form());
+    await within(form()).findByRole('alert');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Cambia' }));
+    expect(within(form()).getByTestId('create-product-selected')).toHaveTextContent('Farina 00');
+    await act(async () => answer({ id: 7, name: 'Farina 00', defaultUnit: 'g' }));
+    expect(screen.getByTestId('create-unit')).toHaveTextContent(/^g$/);
+
+    await saveEnabled(); // da qui si può scegliere un altro prodotto
+    fireEvent.click(within(form()).getByRole('button', { name: 'Cambia' }));
+    expect(within(form()).queryByTestId('create-product-selected')).toBeNull();
+    expect(screen.queryByTestId('create-unit')).toBeNull();
   });
 
   it('unità cambiata ma prodotto non riletto: il messaggio resta e il server ricontrolla al salvataggio dopo', async () => {
