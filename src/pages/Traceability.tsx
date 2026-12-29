@@ -197,12 +197,7 @@ const Results: React.FC<{ q: string; linkTo: LinkTo }> = ({ q, linkTo }) => {
     <div className="space-y-6">
       <section aria-label="Lotti della merce" className="space-y-2">
         <h2 className={H2_CLASS}>Lotti della merce</h2>
-        {lots.length === 0 && (
-          <>
-            <p className={HINT_CLASS}>Nessuno con questo numero.</p>
-            <NotFoundHelp />
-          </>
-        )}
+        {lots.length === 0 && <p className={HINT_CLASS}>Nessuno con questo numero.</p>}
         <ul className="space-y-2">
           {lots.map((lot) => (
             <li key={lot.id}>
@@ -224,6 +219,8 @@ const Results: React.FC<{ q: string; linkTo: LinkTo }> = ({ q, linkTo }) => {
         <Preparations rows={preparations} linkTo={linkTo} />
         {morePreparations && more}
       </section>
+      {/* In fondo: chi cerca una sua etichetta la trova subito. */}
+      {lots.length === 0 && <NotFoundHelp />}
     </div>
   );
 };

@@ -125,8 +125,8 @@ describe('Ricerca per numero di lotto', () => {
     // Vale anche se per caso il numero è dentro quello di un'etichetta.
     answers['/traceability/search'] = { ...nothing, preparations: [traced(1)] };
     open('?q=F12');
-    await screen.findByTestId('traced-preparation');
-    expect(region('Lotti della merce').getByTestId('not-found-help')).toBeInTheDocument();
+    const label = await screen.findByTestId('traced-preparation');
+    expect(label.compareDocumentPosition(screen.getByTestId('not-found-help')), 'sotto l\'etichetta').toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     cleanup();
     answers['/traceability/search'] = { ...nothing, lots: [foundLot()] };
     open('?q=F12');
