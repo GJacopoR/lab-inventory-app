@@ -108,6 +108,30 @@ class TestSearch:
         assert [x["lot_code"] for x in preparations["preparations"]] == [f"ETI-{n:02d}" for n in range(19, -1, -1)]
         assert preparations["more_preparations"] is True, "la produzione più vecchia resta fuori anche se inserita per ultima"
 
+    async def test_the_whole_number_comes_before_the_newer_ones_that_contain_it(  # noqa: F811
+        self, client, admin_user, db_session, pane
+    ):
+        """Un fornitore che numera per settimana: "26" è anche dentro ogni numero con la data del 2026."""
+        await _login(client)
+        await new_lot(db_session, pane["sale"], "a26", stock=0)
+        corrected = await new_lot(db_session, pane["farina"], "26")
+        await prepared(client, pane["recipe"].id, used((pane["farina"], corrected)))
+        # Indicato come "26" e poi, corretto il numero, come "026": oggi si chiama "NUOVO".
+        await client.patch(f"/api/v1/lots/{corrected.id}", json={"lot_number": "026"})
+        await prepared(client, pane["recipe"].id, used((pane["farina"], corrected)))
+        await client.patch(f"/api/v1/lots/{corrected.id}", json={"lot_number": "NUOVO"})
+        await new_lot(db_session, pane["sale"], "A26", stock=0)
+        await add_preparation(db_session, pane["recipe"], pane["farina"], "e26", date(2025, 1, 1))
+        for n in range(21):
+            await new_lot(db_session, pane["sale"], f"A26-{n:02d}", stock=0)
+            await add_preparation(db_session, pane["recipe"], pane["farina"], f"E26{n:02d}", date(2026, 1, 1 + n))
+        assert (await found(client, "a26"))[:3] == ["A26", "a26", "A26-20"], "maiuscole a parte, il più nuovo per primo"
+        result = await search(client, "26")
+        assert [(x["lot_number"], x["recorded_lot_number"]) for x in result["lots"]][:2] == [
+            ("NUOVO", "26"), ("A26-20", None)]
+        assert result["more_lots"] is True
+        assert [x["lot_code"] for x in (await search(client, "E26"))["preparations"]][:2] == ["e26", "E2620"]
+
     async def test_imported_archive_is_found_and_marked(self, client, admin_user, db_session):
         await _login(client)
         await seed_products(db_session)
@@ -193,6 +217,32 @@ class TestPossiblePreparations:
         assert [x["id"] for x in body["possible_preparations"]] == [taken_off["id"], only_salt["id"], without["id"]]
         assert body["possible_preparations_total"] == 3 and body["possible_since"] == today.isoformat()
         assert body["preparations_total"] == 1
+
+    @pytest.mark.parametrize("reloaded", ["2026-12-27", "2026-12-28"])
+    async def test_a_recorded_lot_whose_load_was_voided_does_not_count(  # noqa: F811
+        self, client, admin_user, db_session, pane, reloaded
+    ):
+        """Numero letto male: caricato come F1, annullato e ricaricato come F123, lo stesso giorno o dopo."""
+        await _login(client)
+        recipe, farina, f1 = pane["recipe"], pane["farina"], pane["f1"]
+        wrong = await prepared(client, recipe.id, used((farina, f1)))
+        right = await prepared(client, recipe.id, used((farina, f1, pane["f2"])))
+        prep = await db_session.get(RecipePreparation, wrong["id"])
+        prep.produced_at = date(2026, 12, 27)
+        load = (await db_session.execute(select(Movement).where(Movement.lot_id == f1.id))).scalar_one()
+        await db_session.commit()
+        assert (await _void(client, load.id)).status_code == 200
+        f123 = await new_lot(db_session, farina, "F123", stock=0)
+        db_session.add(Movement(product_id=farina.id, lot_id=f123.id, type="IN", quantity=5,
+                                created_at=datetime.fromisoformat(f"{reloaded}T12:00").replace(tzinfo=timezone.utc)))
+        await db_session.commit()
+
+        body = await trace(client, f123)
+        assert (body["preparations_total"], body["possible_since"]) == (0, reloaded)
+        assert [x["id"] for x in body["possible_preparations"]] == [wrong["id"]], "l'altra ha anche F2, che è arrivato"
+        body = await trace(client, f1)
+        assert {x["id"] for x in body["preparations"]} == {wrong["id"], right["id"]}
+        assert body["possible_preparations"] == [], "chi indica proprio questo lotto è già in «Usato in»"
 
     async def test_from_the_day_of_the_first_load_in_the_laboratory(self, client, admin_user, db_session, pane):  # noqa: F811
         """Caricato alle 23:30 UTC del 26: nel laboratorio è il 27, e il 26 il lotto non c'era."""

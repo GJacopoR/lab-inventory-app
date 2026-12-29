@@ -2,7 +2,7 @@
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_capability
@@ -45,7 +45,7 @@ async def list_lots(
     search: Optional[str] = Query(None, description="Cerca per numero di lotto"),
     product_id: Optional[int] = Query(None, description="Filtra per prodotto"),
     supplier_id: Optional[int] = Query(None, description="Filtra per fornitore"),
-    order: Literal["id", "newest"] = Query("id", description="newest: dal lotto creato per ultimo"),
+    order: Literal["id", "newest"] = Query("id", description="newest: dal lotto creato per ultimo; cercando, prima il numero intero"),
     usable: bool = Query(False, description="true = senza i lotti mai arrivati: tutti i movimenti annullati (D67)"),
 ) -> List[LotListItem]:
     """List lots with optional search, pagination, and filters."""
@@ -58,6 +58,9 @@ async def list_lots(
         stmt = stmt.where(Lot.supplier_id == supplier_id)
     if usable:
         stmt = stmt.where(~lot_load_voided())
+    if order == "newest" and search:
+        # Altrimenti i lotti più nuovi che contengono un numero corto lo spingono fuori dall'elenco (D69).
+        stmt = stmt.order_by((func.lower(Lot.lot_number) == func.lower(search)).desc())
     stmt = stmt.order_by(Lot.id.desc() if order == "newest" else Lot.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     return [

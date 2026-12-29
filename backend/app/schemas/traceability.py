@@ -82,8 +82,8 @@ class LotTrace(BaseModel):
     # Elenchi di al massimo 200 righe; i totali contano tutto.
     preparations: List[PreparationWithLot]
     preparations_total: int
-    # Preparazioni con il prodotto ma senza lotto indicato, prodotte da `possible_since` in poi:
-    # potrebbero averlo usato. Un elenco vuoto qui sopra non basta a dire che il lotto non è stato usato.
+    # Preparazioni con il prodotto ma senza lotto indicato, prodotte da `possible_since` in poi, o che di
+    # quel prodotto indicano solo lotti con il carico annullato, di qualunque giorno: potrebbero averlo usato. Un elenco vuoto qui sopra non basta a dire che il lotto non è stato usato.
     possible_since: date
     possible_preparations: List[TracedPreparation]
     possible_preparations_total: int

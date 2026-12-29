@@ -2,7 +2,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -43,7 +43,7 @@ def _lots(*columns):
     )
 
 
-def _preparations(*columns):
+def _preparations(*columns, first=()):
     """Preparazioni dalla produzione più recente, con il totale (`total`) senza contare il limite."""
     return select(
         RecipePreparation.id,
@@ -59,7 +59,12 @@ def _preparations(*columns):
         RecipePreparation.legacy_id.isnot(None).label("imported"),
         func.count().over().label("total"),
         *columns,
-    ).order_by(RecipePreparation.produced_at.desc(), RecipePreparation.id.desc())
+    ).order_by(*first, RecipePreparation.produced_at.desc(), RecipePreparation.id.desc())
+
+
+def _whole_number_first(term: str, *numbers):
+    """Prima chi ha proprio quel numero: con venti più nuovi che lo contengono non si troverebbe mai."""
+    return case((or_(*(func.lower(number) == func.lower(term) for number in numbers)), 0), else_=1)
 
 
 @router.get("/search", response_model=TraceabilitySearch)
@@ -79,13 +84,15 @@ async def search_lot_number(
             detail={"code": "search_length", "message": f"Scrivi da {SEARCH_MIN} a {SEARCH_MAX} caratteri."},
         )
     recorded = (
-        select(func.min(PreparationLot.lot_number))
+        select(PreparationLot.lot_number)
         .where(
             PreparationLot.lot_id == Lot.id,
             PreparationLot.removed_at.is_(None),
             PreparationLot.lot_number != Lot.lot_number,
             PreparationLot.lot_number.icontains(term, autoescape=True),
         )
+        .order_by(_whole_number_first(term, PreparationLot.lot_number), PreparationLot.lot_number)
+        .limit(1)
         .correlate(Lot)
         .scalar_subquery()
     )
@@ -93,13 +100,13 @@ async def search_lot_number(
         await db.execute(
             _lots(recorded.label("recorded_lot_number"))
             .where(or_(Lot.lot_number.icontains(term, autoescape=True), recorded.isnot(None)))
-            .order_by(Lot.id.desc())
+            .order_by(_whole_number_first(term, Lot.lot_number, recorded), Lot.id.desc())
             .limit(SEARCH_RESULTS + 1)
         )
     ).all()
     preparations = (
         await db.execute(
-            _preparations()
+            _preparations(first=[_whole_number_first(term, RecipePreparation.lot_code)])
             .where(RecipePreparation.lot_code.icontains(term, autoescape=True))
             .limit(SEARCH_RESULTS + 1)
         )
@@ -162,16 +169,20 @@ async def trace_lot(
         PreparationLot.preparation_id == RecipePreparation.id,
         PreparationLot.product_id == lot.product_id,
         PreparationLot.removed_at.is_(None),
+        PreparationLot.lot_id == Lot.id,
     )
+    # Un lotto con il carico annullato non è mai arrivato: di solito il numero era sbagliato e la merce è
+    # stata ricaricata con quello giusto, forse questo e forse giorni dopo la preparazione.
+    arrived_or_this = lot_of_product.where(or_(Lot.id == lot_id, ~lot_load_voided()))
     possible = (
         await db.execute(
             _preparations()
             .where(
                 RecipePreparation.voided_at.is_(None),
                 RecipePreparation.legacy_id.is_(None),
-                RecipePreparation.produced_at >= since,
+                or_(RecipePreparation.produced_at >= since, lot_of_product),
                 RecipePreparation.snapshot.contains({"ingredientSnapshot": [{"itemId": str(lot.product_id)}]}),
-                ~lot_of_product,
+                ~arrived_or_this,
             )
             .limit(TRACE_RESULTS)
         )

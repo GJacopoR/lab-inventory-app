@@ -182,6 +182,9 @@ class TestUsableLots:
         assert await lots() == ["A-senza movimenti", "A-annullato", "A-rifatto", "A-finito"], "senza parametro nulla cambia"
         assert await lots(usable=True, order="newest") == ["A-finito", "A-rifatto", "A-senza movimenti"]
         assert await lots(usable=True, search="a-r") == ["A-rifatto"]
+        await new_lot(db_session, farina, "2026-A-finito")
+        assert await lots(order="newest", search="a-FINITO") == ["A-finito", "2026-A-finito"], "il numero intero per primo"
+        assert await lots(order="newest", search="finito") == ["2026-A-finito", "A-finito"]
 
 
 class TestPrepare:
