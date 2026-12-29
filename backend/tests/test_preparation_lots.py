@@ -185,6 +185,8 @@ class TestUsableLots:
         await new_lot(db_session, farina, "2026-A-finito")
         assert await lots(order="newest", search="a-FINITO") == ["A-finito", "2026-A-finito"], "il numero intero per primo"
         assert await lots(order="newest", search="finito") == ["2026-A-finito", "A-finito"]
+        assert await lots(order="newest", search="a FI.nito") == ["A-finito", "2026-A-finito"], "spazi e trattini non contano"
+        assert await lots(search="a finito") == [], "senza order=newest nulla cambia"
 
 
 class TestPrepare:

@@ -2,7 +2,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, exists, func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -10,6 +10,7 @@ from app.api.v1.movements import _bucket_stock
 from app.auth.dependencies import require_capability
 from app.database import get_db
 from app.lab_time import lab_date, lab_day_start, lab_today
+from app.lot_numbers import number_contains, plain_number, whole_number_first
 from app.models import (
     CapabilityEnum, Document, Lot, Movement, PreparationLot, Product, RecipePreparation, Supplier, User,
 )
@@ -62,36 +63,31 @@ def _preparations(*columns, first=()):
     ).order_by(*first, RecipePreparation.produced_at.desc(), RecipePreparation.id.desc())
 
 
-def _whole_number_first(term: str, *numbers):
-    """Prima chi ha proprio quel numero: con venti più nuovi che lo contengono non si troverebbe mai."""
-    return case((or_(*(func.lower(number) == func.lower(term) for number in numbers)), 0), else_=1)
-
-
 @router.get("/search", response_model=TraceabilitySearch)
 async def search_lot_number(
     current_user: User = Depends(require_capability(CapabilityEnum.CAN_READ)),
     db: AsyncSession = Depends(get_db),
     q: str = Query(..., description="Parte di un numero di lotto, del fornitore o di un'etichetta"),
 ) -> TraceabilitySearch:
-    """Lotti di magazzino e preparazioni il cui numero contiene il testo, senza badare alle maiuscole.
+    """Lotti di magazzino e preparazioni il cui numero contiene il testo.
 
-    Un lotto si trova anche con il numero che aveva quando è stato indicato in una preparazione.
+    Non contano maiuscole, spazi, trattini, barre e punti. Un lotto si trova anche con il numero che aveva
+    quando è stato indicato in una preparazione, anche se poi è stato tolto con una correzione.
     """
     term = q.strip()
-    if not SEARCH_MIN <= len(term) <= SEARCH_MAX:
+    if len(plain_number(term)) < SEARCH_MIN or len(term) > SEARCH_MAX:
         raise HTTPException(
             status_code=422,
-            detail={"code": "search_length", "message": f"Scrivi da {SEARCH_MIN} a {SEARCH_MAX} caratteri."},
+            detail={"code": "search_length", "message": f"Scrivi da {SEARCH_MIN} a {SEARCH_MAX} caratteri, senza contare spazi e trattini."},
         )
     recorded = (
         select(PreparationLot.lot_number)
         .where(
             PreparationLot.lot_id == Lot.id,
-            PreparationLot.removed_at.is_(None),
             PreparationLot.lot_number != Lot.lot_number,
-            PreparationLot.lot_number.icontains(term, autoescape=True),
+            number_contains(PreparationLot.lot_number, term),
         )
-        .order_by(_whole_number_first(term, PreparationLot.lot_number), PreparationLot.lot_number)
+        .order_by(whole_number_first(term, PreparationLot.lot_number), PreparationLot.lot_number)
         .limit(1)
         .correlate(Lot)
         .scalar_subquery()
@@ -99,15 +95,15 @@ async def search_lot_number(
     lots = (
         await db.execute(
             _lots(recorded.label("recorded_lot_number"))
-            .where(or_(Lot.lot_number.icontains(term, autoescape=True), recorded.isnot(None)))
-            .order_by(_whole_number_first(term, Lot.lot_number, recorded), Lot.id.desc())
+            .where(or_(number_contains(Lot.lot_number, term), recorded.isnot(None)))
+            .order_by(whole_number_first(term, Lot.lot_number, recorded), Lot.id.desc())
             .limit(SEARCH_RESULTS + 1)
         )
     ).all()
     preparations = (
         await db.execute(
-            _preparations(first=[_whole_number_first(term, RecipePreparation.lot_code)])
-            .where(RecipePreparation.lot_code.icontains(term, autoescape=True))
+            _preparations(first=[whole_number_first(term, RecipePreparation.lot_code)])
+            .where(number_contains(RecipePreparation.lot_code, term))
             .limit(SEARCH_RESULTS + 1)
         )
     ).all()

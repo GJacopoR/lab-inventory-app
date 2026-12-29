@@ -2,13 +2,14 @@
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_capability
 from app.config import settings
 from app.database import get_db
 from app.models import CapabilityEnum, Lot, Movement, PreparationLot, Product, Supplier
+from app.lot_numbers import number_contains, whole_number_first
 from app.preparation_lots import lot_load_voided
 from app.schemas.lot import (
     LotCreate,
@@ -45,12 +46,17 @@ async def list_lots(
     search: Optional[str] = Query(None, description="Cerca per numero di lotto"),
     product_id: Optional[int] = Query(None, description="Filtra per prodotto"),
     supplier_id: Optional[int] = Query(None, description="Filtra per fornitore"),
-    order: Literal["id", "newest"] = Query("id", description="newest: dal lotto creato per ultimo; cercando, prima il numero intero"),
+    order: Literal["id", "newest"] = Query("id", description=(
+        "newest: dal lotto creato per ultimo; cercando, prima il numero intero, e spazi, trattini, barre e punti non contano"
+    )),
     usable: bool = Query(False, description="true = senza i lotti mai arrivati: tutti i movimenti annullati (D67)"),
 ) -> List[LotListItem]:
     """List lots with optional search, pagination, and filters."""
     stmt = select(Lot, Supplier.name).outerjoin(Supplier, Supplier.id == Lot.supplier_id)
-    if search:
+    by_number = order == "newest" and bool(search)
+    if by_number:
+        stmt = stmt.where(number_contains(Lot.lot_number, search))
+    elif search:
         stmt = stmt.where(Lot.lot_number.ilike(f"%{search}%"))
     if product_id is not None:
         stmt = stmt.where(Lot.product_id == product_id)
@@ -58,9 +64,8 @@ async def list_lots(
         stmt = stmt.where(Lot.supplier_id == supplier_id)
     if usable:
         stmt = stmt.where(~lot_load_voided())
-    if order == "newest" and search:
-        # Altrimenti i lotti più nuovi che contengono un numero corto lo spingono fuori dall'elenco (D69).
-        stmt = stmt.order_by((func.lower(Lot.lot_number) == func.lower(search)).desc())
+    if by_number:
+        stmt = stmt.order_by(whole_number_first(search, Lot.lot_number))
     stmt = stmt.order_by(Lot.id.desc() if order == "newest" else Lot.id).offset(skip).limit(limit)
     result = await db.execute(stmt)
     return [

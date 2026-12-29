@@ -72,22 +72,45 @@ class TestSearch:
         assert (await correct(client, prep["id"], used((pane["farina"], f1)), [f1.id, f2.id])).status_code == 200
         [lot] = (await search(client, "f1"))["lots"]
         assert (lot["lot_number"], lot["recorded_lot_number"]) == ("NUOVO-1", "F1")
-        assert await found(client, "F2") == [], "tolto con una correzione: non è più indicato"
+        [lot] = (await search(client, "f2"))["lots"]
+        assert (lot["lot_number"], lot["recorded_lot_number"]) == ("NUOVO-2", "F2"), "anche se poi tolto con una correzione"
         [lot] = (await search(client, "nuovo-1"))["lots"]
         assert lot["recorded_lot_number"] is None, "il numero vecchio si dice solo se è quello cercato"
 
     async def test_wildcards_are_plain_characters(self, client, admin_user, db_session, pane):  # noqa: F811
         await _login(client)
-        texts = {"0%": "10%A", "0_": "10_A", "0/": "10/A", "0\\": "10\\A"}
+        texts = {"0%": "10%A", "0\\": "10\\A"}
         for number in (*texts.values(), "10XA"):
             await new_lot(db_session, pane["sale"], number)
         for q, number in texts.items():
             assert await found(client, q) == [number], q
         assert await found(client, "%%") == []
 
+    async def test_spaces_dashes_slashes_and_dots_do_not_count(self, client, admin_user, db_session, pane):  # noqa: F811
+        """Il fornitore stampa "AB-1234/5", chi cerca scrive come capita: contano le lettere e le cifre."""
+        await _login(client)
+        lot = await new_lot(db_session, pane["farina"], "AB-1234/5")
+        await new_lot(db_session, pane["sale"], "xAB_12.34 5\u201377")
+        for q in ("AB1234", "ab 1234", "b.12_34", "AB\u20131234", "1234 5"):
+            assert await found(client, q) == ["xAB_12.34 5\u201377", "AB-1234/5"], q
+        assert await found(client, "ab12345") == ["AB-1234/5", "xAB_12.34 5\u201377"], "il numero intero per primo"
+        assert await found(client, "AB1235") == []
+        same = await new_lot(db_session, pane["zucchero"], "AB12345")
+        assert (await found(client, "ab-1234/5"))[:2] == ["AB-1234/5", "AB12345"], "prima quello scritto uguale"
+        assert (await found(client, "AB12345"))[:2] == ["AB12345", "AB-1234/5"]
+
+        # Anche il numero registrato in una preparazione e quello dell'etichetta.
+        prep = await prepared(client, pane["recipe"].id, used((pane["farina"], lot)))
+        for x, number in ((lot, "NUOVO"), (same, "ALTRO")):
+            assert (await client.patch(f"/api/v1/lots/{x.id}", json={"lot_number": number})).status_code == 200
+        first = (await search(client, "ab12345"))["lots"][0]
+        assert (first["lot_number"], first["recorded_lot_number"]) == ("NUOVO", "AB-1234/5")
+        [label] = (await search(client, prep["lot_code"].replace("-", " ")))["preparations"]
+        assert label["id"] == prep["id"]
+
     async def test_length_of_the_text(self, client, admin_user):
         await _login(client)
-        for q in ("", "a", "  a  ", "x" * 101):
+        for q in ("", "a", "  a  ", "--", " - / . _ ", "a-", "x" * 101):
             r = await client.get(f"{URL}/search", params={"q": q})
             assert r.status_code == 422 and r.json()["detail"]["code"] == "search_length", q
         assert (await search(client, f" {'x' * 100} "))["lots"] == []
