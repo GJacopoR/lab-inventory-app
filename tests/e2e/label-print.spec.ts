@@ -8,7 +8,9 @@
  *  - D40: il PDF dell'etichetta è di 1 sola pagina in A6 e in A4, anche con un archivio lungo
  *    dietro la modale (page.pdf solo in Chromium: chromium-e2e e mobile-android);
  *  - contenuto stampato (tutti i dispositivi): "Può contenere", testi italiani, ingredienti in
- *    ordine di peso anche con unità diverse, nessuna email dell'operatore.
+ *    ordine di peso anche con unità diverse, nessuna email dell'operatore;
+ *  - D62: con una versione nuova dell'app in attesa non si stampa; dopo "Aggiorna ora" la pagina si
+ *    ricarica sulla stessa etichetta e la stampa parte.
  *
  * Stack E2E isolato (PostgreSQL 55433, backend 8010, frontend 5174). Credenziali dell'admin E2E
  * lette a runtime da .env.e2e (mai stampate), come negli altri spec.
@@ -127,6 +129,34 @@ test.describe('E2E D39/D40 - Anteprima e stampa dell\'etichetta', () => {
     await page.waitForTimeout(1500);
     await expect(title).toBeHidden();
     expect(await page.evaluate(() => (window as any).__prints)).toBe(1);
+  });
+
+  test('D62: versione nuova in attesa: nessuna stampa; "Aggiorna ora" ricarica la stessa etichetta e stampa', async ({ page }) => {
+    const prepId = await makePreparation();
+    // Lo stack E2E non ha un service worker: se ne simula uno con un aggiornamento in attesa. Dopo la
+    // ricarica torna quello vero (assente), come con la versione nuova già in uso.
+    await page.evaluate(() => {
+      const container = new EventTarget() as any;
+      const reg = new EventTarget() as any;
+      reg.update = async () => undefined;
+      reg.waiting = { postMessage: () => container.dispatchEvent(new Event('controllerchange')) };
+      container.controller = reg.active = {};
+      container.getRegistration = async () => reg;
+      Object.defineProperty(navigator, 'serviceWorker', { value: container, configurable: true });
+    });
+    await goTo(page, `/labels?prep=${prepId}`);
+    const notice = page.getByTestId('label-update-needed');
+    await expect(notice).toContainText('aggiorna prima di stampare', { timeout: 15000 });
+    await expect(notice).toBeInViewport();
+    await expect(page.getByRole('button', { name: 'Stampa etichetta' })).toBeDisabled();
+    await page.waitForTimeout(1500);
+    expect(await page.evaluate(() => (window as any).__prints)).toBe(0);
+
+    await Promise.all([page.waitForEvent('load'), notice.getByRole('button', { name: 'Aggiorna ora' }).click()]);
+    await expect(page.getByRole('heading', { name: 'Anteprima etichetta' })).toBeVisible({ timeout: 15000 });
+    expect(new URL(page.url()).search).toBe(`?prep=${prepId}`);
+    await expect.poll(() => page.evaluate(() => (window as any).__prints)).toBe(1);
+    await expect(notice).toHaveCount(0);
   });
 
   test('contenuto stampato: può contenere, testi italiani, ordine di peso, nessun operatore', async ({ page }) => {

@@ -75,6 +75,28 @@ aspetta il consenso dell'utente.
 3. Se il banner non compare: chiudi tutte le schede dell'app (e l'app installata sulla
    schermata Home), riaprila e attendi qualche secondo; se serve, ricarica una volta.
 
+### Controllo automatico e stampa delle etichette (D62)
+
+`src/util/appUpdate.ts` chiede al browser se c'è una versione nuova (`registration.update()`, attesa
+massima 1,5 s, nessun errore se il server non risponde):
+
+- all'avvio e ogni volta che l'app torna in primo piano, al massimo ogni 5 minuti: il banner compare
+  senza chiudere e riaprire l'app;
+- all'apertura dell'anteprima di un'etichetta. Se una versione nuova è in attesa o si sta scaricando,
+  né "Stampa etichetta" né la stampa automatica partono: l'anteprima mostra "C'è una versione nuova
+  dell'app: aggiorna prima di stampare" con "Aggiorna ora". La pagina si ricarica sullo stesso indirizzo:
+  arrivando da una ricetta (`?prep=`) l'etichetta si riapre e si stampa, altrimenti si sceglie di nuovo
+  dall'archivio o dalla ricetta.
+
+Se l'app è aperta in due schede e "Aggiorna ora" si tocca in una, l'altra non si ricarica da sola: banner e
+avviso restano finché si tocca "Aggiorna ora" anche lì, perché continua a girare la versione vecchia. Il
+controllo vale anche nella prima sessione dopo l'installazione, quando la pagina non ha ancora un controller.
+
+Senza service worker (sviluppo, certificato non attendibile), offline o se il server non risponde in tempo
+la stampa parte come sempre. Se l'installazione della versione nuova fallisce, l'avviso sparisce e si
+stampa con quella in uso. Un telefono con una versione precedente a D62 non ha questo controllo: serve
+"Aggiorna ora" una volta.
+
 ### Se un telefono resta bloccato su una versione vecchia
 
 Sintomi: il banner non compare mai, oppure un difetto già corretto (es. "Apri file") si

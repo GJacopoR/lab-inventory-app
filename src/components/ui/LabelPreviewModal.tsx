@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Modal } from './Modal';
 import { Button } from './Button';
 import { formatDecimal } from '../../util/decimal';
 import { RecipePreparation, StorageCondition } from '../../domain/recipeTypes';
 import { allergenNames } from '../../domain/allergens';
+import { applyAppUpdate, checkForAppUpdate, printIfCurrent, useAppUpdate } from '../../util/appUpdate';
 
 interface LabelPreviewModalProps {
   isOpen: boolean;
@@ -35,11 +36,39 @@ const weightOf = (i: { quantity: number; unit: string }): number | undefined => 
   return factor === undefined ? undefined : i.quantity * factor;
 };
 
+// In cima all'anteprima: se compare dopo che si è scorsi fino al pulsante, ci si torna.
+const showNotice = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' });
+
 export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   isOpen,
   onClose,
   preparation,
 }) => {
+  // D62: con una versione nuova dell'app in attesa non si stampa con il modello vecchio. Il controllo
+  // parte all'apertura, così al tocco di "Stampa etichetta" la risposta di solito c'è già.
+  const outdated = useAppUpdate() !== 'none';
+  const [updating, setUpdating] = useState(false);
+  // Download fallito: l'avviso sparisce e al prossimo tentativo si riparte da "Aggiorna ora".
+  useEffect(() => {
+    if (!outdated) setUpdating(false);
+  }, [outdated]);
+  // Una per apertura: una stampa in attesa del controllo non parte se intanto l'anteprima si chiude.
+  const preview = useRef({ open: false });
+  useEffect(() => {
+    if (!isOpen) return;
+    const current = { open: true };
+    preview.current = current;
+    checkForAppUpdate();
+    return () => {
+      current.open = false;
+    };
+  }, [isOpen]);
+
+  const handlePrint = () => {
+    const current = preview.current;
+    printIfCurrent(() => current.open);
+  };
+
   const formatDate = (date?: string | null): string => {
     if (!date) return 'N/A';
     return new Date(date).toLocaleDateString('it-IT');
@@ -77,6 +106,21 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     <>
       {/* Modal preview - not printed */}
       <Modal isOpen={isOpen} onClose={onClose} title="Anteprima etichetta" size="sm">
+        {outdated && (
+          <div ref={showNotice} role="alert" data-testid="label-update-needed" className="mb-3 p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200 text-center print-none">
+            <p>C'è una versione nuova dell'app: aggiorna prima di stampare.</p>
+            <Button
+              variant="primary"
+              className="mt-2 h-11"
+              onClick={() => {
+                setUpdating(true);
+                applyAppUpdate();
+              }}
+            >
+              {updating ? 'Aggiornamento in corso…' : 'Aggiorna ora'}
+            </Button>
+          </div>
+        )}
         <div className="border-2 border-black p-6 text-center print-none">
           {/* Food Name - PRIMARY */}
           <h2 className="text-2xl font-bold mb-3 text-gray-900 dark:text-white print-title">
@@ -160,7 +204,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         </div>
 
         <div className="p-4 flex justify-center gap-3 print-none">
-          <Button variant="primary" onClick={() => window.print()}>Stampa etichetta</Button>
+          <Button variant="primary" disabled={outdated} onClick={handlePrint}>Stampa etichetta</Button>
           <Button variant="secondary" onClick={onClose}>Chiudi</Button>
         </div>
       </Modal>
