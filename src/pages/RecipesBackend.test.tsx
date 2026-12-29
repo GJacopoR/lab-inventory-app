@@ -20,6 +20,7 @@ vi.mock('../repositories/recipeBackendRepository', async (importOriginal) => {
     listPreparationsBackend: vi.fn(),
     getPreparationBackend: vi.fn(),
     createPreparationBackend: vi.fn(),
+    voidPreparationBackend: vi.fn(),
     getProductLabelBackend: vi.fn(),
     confirmProductAllergensBackend: vi.fn(),
   };
@@ -28,6 +29,7 @@ vi.mock('../repositories/productRepository', () => ({
   listProductsFromBackend: vi.fn(async () => [{ id: 11, name: 'Farina 00', defaultUnit: 'kg' }]),
 }));
 
+import { useCapabilities } from '../auth/AuthContext';
 import * as repo from '../repositories/recipeBackendRepository';
 import Recipes, { validateRecipeForm } from './Recipes';
 import RecipeDetail from './RecipeDetail';
@@ -307,5 +309,75 @@ describe('Etichette', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' })).toBeNull());
     print.mockRestore();
+  });
+});
+
+describe('Preparazioni annullate (D67)', () => {
+  const caps = { canRead: true, canCreate: true, canEdit: true, canDelete: false, canAccessSettings: false, canPrintLabels: true };
+  const voidFields = { voidedAt: '2026-03-11T08:00:00Z', voidedByName: 'anna', voidReason: 'etichetta errata' };
+  const views = async () => {
+    const valid = repo.mapPreparation((await import('../test/fixtures/backendPreparation.json')).default);
+    return { valid, voided: { ...valid, ...voidFields } };
+  };
+  const renderLabels = (url = '/labels') => render(<MemoryRouter initialEntries={[url]}><Labels /></MemoryRouter>);
+  const byAnna = /da anna il 11\/03\/2026 alle \d{2}:\d{2}: etichetta errata/;
+
+  beforeEach(() => {
+    vi.mocked(useCapabilities).mockReturnValue(caps);
+  });
+
+  it('un amministratore annulla dalla lista: stessa finestra, poi la scheda dice chi, quando e perché', async () => {
+    const { valid, voided } = await views();
+    vi.mocked(useCapabilities).mockReturnValue({ ...caps, canDelete: true });
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([valid]);
+    vi.mocked(repo.voidPreparationBackend).mockReset().mockResolvedValue(voided);
+    renderLabels();
+    fireEvent.click(await screen.findByRole('button', { name: 'Annulla preparazione' }));
+    expect(screen.queryByRole('heading', { name: 'Anteprima etichetta' }), 'il tocco non apre anche l\'anteprima').toBeNull();
+    for (const text of [/Pane al latte/, /L20260310-01/, /5 kg/, /10\/0?3\/2026/]) {
+      expect(screen.getByTestId('void-dialog')).toHaveTextContent(text);
+    }
+    fireEvent.change(screen.getByLabelText('Motivo *'), { target: { value: 'etichetta errata' } });
+    fireEvent.submit(screen.getByTestId('void-dialog'));
+    await waitFor(() => expect(screen.queryByTestId('void-dialog')).toBeNull());
+    expect(repo.voidPreparationBackend).toHaveBeenCalledWith(42, 'etichetta errata');
+    expect(screen.getByTestId('preparation-card')).toHaveTextContent(byAnna);
+    expect(screen.queryByRole('button', { name: 'Annulla preparazione' })).toBeNull();
+  });
+
+  it('chi non può eliminare non vede il pulsante', async () => {
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([(await views()).valid]);
+    renderLabels();
+    await screen.findByTestId('preparation-card');
+    expect(screen.queryByRole('button', { name: 'Annulla preparazione' })).toBeNull();
+  });
+
+  it('?prep= di una preparazione annullata: avviso, nessuna stampa automatica, pulsante disattivato', async () => {
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([(await views()).voided]);
+    const print = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+    renderLabels('/labels?prep=42');
+    const notice = await screen.findByTestId('label-voided');
+    expect(notice).toHaveTextContent('non usare questa etichetta');
+    expect(notice).toHaveTextContent(byAnna);
+    expect(screen.getByRole('button', { name: 'Stampa etichetta' })).toBeDisabled();
+    await new Promise((r) => setTimeout(r, 900));
+    expect(print).not.toHaveBeenCalled();
+    print.mockRestore();
+  });
+
+  it('dal dettaglio della ricetta: riga segnalata e stesso avviso in anteprima', async () => {
+    vi.mocked(repo.getRecipeBackend).mockResolvedValue({
+      id: 7, name: 'Pane al latte', expectedYield: 5, yieldUnit: 'kg', ingredientCount: 0, preparationCount: 1, ingredients: [],
+    });
+    vi.mocked(repo.listPreparationsBackend).mockResolvedValue([(await views()).voided]);
+    render(
+      <MemoryRouter initialEntries={['/recipes/7']}>
+        <Routes><Route path="/recipes/:id" element={<RecipeDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(byAnna)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Lotto L20260310-01'));
+    expect(await screen.findByTestId('label-voided')).toHaveTextContent(byAnna);
+    expect(screen.getByRole('button', { name: 'Stampa etichetta' })).toBeDisabled();
   });
 });

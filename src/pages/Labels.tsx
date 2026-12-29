@@ -1,23 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { RecipePreparation } from '../domain/recipeTypes';
 import { formatDecimal } from '../util/decimal';
+import { voidedText } from '../util/voidedText';
+import { useCapabilities } from '../auth/AuthContext';
 import {
   PreparationView,
   describeApiError,
   getPreparationBackend,
   listPreparationsBackend,
+  voidPreparationBackend,
 } from '../repositories/recipeBackendRepository';
 import { LabelPreviewModal } from '../components/ui/LabelPreviewModal';
 import { AnimatedPage } from '../components/ui/PageHeader';
+import { Button } from '../components/ui/Button';
+import { VoidDialog } from '../components/VoidDialog';
 import { printIfCurrent } from '../util/appUpdate';
 
 /**
- * Labels page – archive and reprint preparation labels.
+ * Labels page – archive and reprint preparation labels. An admin can void a preparation (D67).
  */
 const Labels: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const { canDelete } = useCapabilities();
   // Preparazione di ?prep= già aperta e già stampata automaticamente (D39): una volta sola.
   const autoOpenedFor = useRef<string | null>(null);
   const autoPrintedFor = useRef<string | null>(null);
@@ -31,7 +36,8 @@ const Labels: React.FC = () => {
   const prepId = searchParams.get('prep');
 
   const [preparations, setPreparations] = useState<PreparationView[]>([]);
-  const [selectedPreparation, setSelectedPreparation] = useState<RecipePreparation | null>(null);
+  const [selectedPreparation, setSelectedPreparation] = useState<PreparationView | null>(null);
+  const [voiding, setVoiding] = useState<PreparationView | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -61,13 +67,13 @@ const Labels: React.FC = () => {
       // First check if already in loaded preparations
       const existing = preparations.find(p => String(p.id) === prepId);
       if (existing) {
-        setSelectedPreparation(existing.label);
+        setSelectedPreparation(existing);
         setShowPreview(true);
       } else if (/^\d+$/.test(prepId)) {
         // Not in the list (e.g. list failed): load it directly
         getPreparationBackend(Number(prepId))
           .then(prep => {
-            setSelectedPreparation(prep.label);
+            setSelectedPreparation(prep);
             setShowPreview(true);
           })
           .catch(err => setError(describeApiError(err, 'Impossibile caricare l\'etichetta')));
@@ -77,9 +83,9 @@ const Labels: React.FC = () => {
 
   // Auto-trigger print when preview opens via URL param (direct from recipe).
   // Con una versione nuova dell'app in attesa non parte (D62): dopo "Aggiorna ora" la pagina si
-  // ricarica con lo stesso ?prep= e stampa la versione nuova.
+  // ricarica con lo stesso ?prep= e stampa la versione nuova. Una preparazione annullata non si stampa (D67).
   useEffect(() => {
-    if (showPreview && prepId && autoPrintedFor.current !== prepId) {
+    if (showPreview && prepId && !selectedPreparation?.voidedAt && autoPrintedFor.current !== prepId) {
       let open = true;
       const timer = setTimeout(() => {
         autoPrintedFor.current = prepId;
@@ -90,16 +96,23 @@ const Labels: React.FC = () => {
         clearTimeout(timer);
       };
     }
-  }, [showPreview, prepId]);
+  }, [showPreview, prepId, selectedPreparation]);
 
   const filteredPreparations = preparations.filter(p =>
     p.label.foodNameSnapshot.toLowerCase().includes(search.toLowerCase()) ||
     p.lotCode.toLowerCase().includes(search.toLowerCase())
   );
 
-  const handlePreparationSelect = (prep: RecipePreparation) => {
+  const handlePreparationSelect = (prep: PreparationView) => {
     setSelectedPreparation(prep);
     setShowPreview(true);
+  };
+
+  const handleVoid = async (reason: string) => {
+    if (!voiding) return;
+    const voided = await voidPreparationBackend(voiding.id, reason);
+    setPreparations((prev) => prev.map((p) => (p.id === voided.id ? voided : p)));
+    setVoiding(null);
   };
 
   const closePreview = () => {
@@ -147,10 +160,13 @@ const Labels: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredPreparations.map(({ id, label: prep, voidedAt }) => (
+            {filteredPreparations.map((view) => {
+              const prep = view.label;
+              return (
               <div
-                key={id}
-                onClick={() => handlePreparationSelect(prep)}
+                key={view.id}
+                data-testid="preparation-card"
+                onClick={() => handlePreparationSelect(view)}
                 className="border border-gray-200 dark:border-brand-600 rounded-xl p-4 hover:shadow-md cursor-pointer bg-white dark:bg-brand-800 transition-shadow"
               >
                 <div className="flex flex-col gap-1">
@@ -163,10 +179,28 @@ const Labels: React.FC = () => {
                   <div className="text-sm text-gray-600 dark:text-gray-400">
                     {formatDecimal(prep.producedQuantity)} {prep.producedUnit} • {formatDate(prep.producedAt)}
                   </div>
-                  {voidedAt && <div className="text-sm font-semibold text-red-600 dark:text-red-400">Annullata</div>}
+                  {view.voidedAt && (
+                    <div className="break-words text-sm text-red-600 dark:text-red-400">
+                      <span className="font-semibold">Annullata</span>{' '}
+                      {voidedText(view.voidedByName, view.voidedAt, view.voidReason)}
+                    </div>
+                  )}
                 </div>
+                {canDelete && !view.voidedAt && (
+                  <Button
+                    variant="ghost"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setVoiding(view);
+                    }}
+                    className="mt-1 -ml-4 h-11 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
+                  >
+                    Annulla preparazione
+                  </Button>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -174,8 +208,30 @@ const Labels: React.FC = () => {
         <LabelPreviewModal
           isOpen={showPreview}
           onClose={closePreview}
-          preparation={selectedPreparation}
+          preparation={selectedPreparation?.label ?? null}
+          voided={
+            selectedPreparation?.voidedAt
+              ? voidedText(selectedPreparation.voidedByName, selectedPreparation.voidedAt, selectedPreparation.voidReason)
+              : null
+          }
         />
+
+        {voiding && (
+          <VoidDialog
+            what="preparazione"
+            summary={[
+              ['Prodotto', voiding.label.foodNameSnapshot],
+              ['Lotto', voiding.lotCode],
+              ['Quantità', `${formatDecimal(voiding.label.producedQuantity)} ${voiding.label.producedUnit}`],
+              ['Prodotta il', formatDate(voiding.label.producedAt)],
+            ]}
+            onConfirm={handleVoid}
+            onClose={(failed) => {
+              setVoiding(null);
+              if (failed) load();
+            }}
+          />
+        )}
       </div>
     </AnimatedPage>
   );

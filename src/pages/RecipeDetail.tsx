@@ -6,12 +6,12 @@ import { LabelPreviewModal } from '../components/ui/LabelPreviewModal';
 import { Modal } from '../components/ui/Modal';
 import { NumberStepper } from '../components/ui/NumberStepper';
 import { AnimatedPage } from '../components/ui/PageHeader';
-import { RecipePreparation } from '../domain/recipeTypes';
 import { formatDecimal } from '../util/decimal';
+import { voidedText } from '../util/voidedText';
 import { useCapabilities } from '../auth/AuthContext';
 import { RecipeActions } from '../components/RecipeActions';
 import { ProductLabelModal } from '../components/ProductLabelModal';
-import { describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
+import { PreparationView, describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
 import { allergenNames } from '../domain/allergens';
 import { formatDay, labelExpiry, localToday, oldestProductionDay, productionDateError } from '../util/labelDates';
 
@@ -38,7 +38,7 @@ const RecipeDetail: React.FC = () => {
   /** Data diversa da oggi in un modulo chiuso dal rifiuto per gli allergeni: riaprendolo resta. */
   const keepDate = useRef(false);
   const [showLabelModal, setShowLabelModal] = useState(false);
-  const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<RecipePreparation | null>(null);
+  const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<PreparationView | null>(null);
 
   // Ricetta riletta con un'altra resa o unità (modificata qui o da altri): si propone la resa nuova (D53).
   useEffect(() => {
@@ -123,7 +123,7 @@ const RecipeDetail: React.FC = () => {
     }
   };
 
-  const handleViewLabel = (prep: RecipePreparation) => {
+  const handleViewLabel = (prep: PreparationView) => {
     setSelectedPrepForLabel(prep);
     setShowLabelModal(true);
   };
@@ -328,8 +328,10 @@ const RecipeDetail: React.FC = () => {
             <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Preparazioni effettuate</h2>
             <p className="text-gray-600 dark:text-gray-400 text-sm mb-3">Clicca su una preparazione per vedere o stampare l'etichetta</p>
             <div className="mt-3 space-y-2">
-              {preparations.map((prep) => (
-                <div key={prep.id} onClick={() => handleViewLabel(prep)} className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 hover:shadow-md transition-shadow cursor-pointer">
+              {preparations.map((view) => {
+                const prep = view.label;
+                return (
+                <div key={view.id} onClick={() => handleViewLabel(view)} className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 hover:shadow-md transition-shadow cursor-pointer">
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="font-semibold text-gray-900 dark:text-white text-lg">{prep.foodNameSnapshot}</h3>
@@ -340,8 +342,15 @@ const RecipeDetail: React.FC = () => {
                       <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">{new Date(prep.producedAt).toLocaleDateString('it-IT')}</div>
                     </div>
                   </div>
+                  {view.voidedAt && (
+                    <p className="mt-2 break-words text-sm text-red-600 dark:text-red-400">
+                      <span className="font-semibold">Annullata</span>{' '}
+                      {voidedText(view.voidedByName, view.voidedAt, view.voidReason)}
+                    </p>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -460,7 +469,12 @@ const RecipeDetail: React.FC = () => {
         <LabelPreviewModal
           isOpen={showLabelModal}
           onClose={closeLabelModal}
-          preparation={selectedPrepForLabel}
+          preparation={selectedPrepForLabel?.label ?? null}
+          voided={
+            selectedPrepForLabel?.voidedAt
+              ? voidedText(selectedPrepForLabel.voidedByName, selectedPrepForLabel.voidedAt, selectedPrepForLabel.voidReason)
+              : null
+          }
         />
       </div>
     </AnimatedPage>

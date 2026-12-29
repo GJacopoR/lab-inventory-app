@@ -11,6 +11,8 @@ interface LabelPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   preparation: RecipePreparation | null;
+  /** Preparazione annullata (D67): chi, quando e perché (`voidedText`). Avviso solo a schermo, niente stampa. */
+  voided?: string | null;
 }
 
 // Stampa dell'etichetta (D40). A schermo il blocco .print-label è nascosto; in stampa ogni altro
@@ -43,6 +45,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   isOpen,
   onClose,
   preparation,
+  voided,
 }) => {
   // D62: con una versione nuova dell'app in attesa non si stampa con il modello vecchio. Il controllo
   // parte all'apertura, così al tocco di "Stampa etichetta" la risposta di solito c'è già.
@@ -119,6 +122,12 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
             >
               {updating ? 'Aggiornamento in corso…' : 'Aggiorna ora'}
             </Button>
+          </div>
+        )}
+        {voided && (
+          <div role="alert" data-testid="label-voided" className="mb-3 p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-sm text-red-800 dark:text-red-200 print-none">
+            <p className="font-semibold">Preparazione annullata: non usare questa etichetta.</p>
+            <p className="mt-1 break-words">Annullata {voided}</p>
           </div>
         )}
         <div className="border-2 border-black p-6 text-center print-none">
@@ -204,7 +213,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         </div>
 
         <div className="p-4 flex justify-center gap-3 print-none">
-          <Button variant="primary" disabled={outdated} onClick={handlePrint}>Stampa etichetta</Button>
+          <Button variant="primary" disabled={outdated || !!voided} onClick={handlePrint}>Stampa etichetta</Button>
           <Button variant="secondary" onClick={onClose}>Chiudi</Button>
         </div>
       </Modal>

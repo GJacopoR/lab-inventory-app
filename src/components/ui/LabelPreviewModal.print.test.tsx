@@ -132,3 +132,23 @@ describe('LabelPreviewModal: stampa (D40)', () => {
     expect(document.querySelectorAll('.print-label')).toHaveLength(0);
   });
 });
+
+describe('LabelPreviewModal: preparazione annullata (D67)', () => {
+  it('avviso solo a schermo: anteprima e blocco di stampa restano identici', () => {
+    const markup = () => [document.querySelector('.print-none.border-2')!.outerHTML, document.querySelector('.print-label')!.outerHTML];
+    render(<LabelPreviewModal isOpen onClose={() => undefined} preparation={prep} />);
+    const normal = markup();
+    expect(screen.queryByTestId('label-voided')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Stampa etichetta' })).toBeEnabled();
+    cleanup();
+
+    render(<LabelPreviewModal isOpen onClose={() => undefined} preparation={prep} voided="da anna il 11/03/2026 alle 09:00: errata" />);
+    expect(markup()).toEqual(normal);
+    const notice = screen.getByTestId('label-voided');
+    expect(notice).toHaveTextContent('Preparazione annullata: non usare questa etichetta.');
+    expect(notice).toHaveTextContent('Annullata da anna il 11/03/2026 alle 09:00: errata');
+    expect(notice).toHaveClass('print-none');
+    expect(notice.closest('.print-label')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Stampa etichetta' })).toBeDisabled();
+  });
+});

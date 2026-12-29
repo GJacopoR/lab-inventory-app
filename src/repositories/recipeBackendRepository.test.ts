@@ -18,6 +18,7 @@ import {
   updateProductLabelBackend,
   confirmProductAllergensBackend,
   unverifiedProductsOf,
+  voidPreparationBackend,
 } from './recipeBackendRepository';
 
 const get = vi.mocked(apiClient.get);
@@ -82,6 +83,16 @@ describe('preparazioni', () => {
     expect(prep.label.lotCode).toBe('L20260310-01');
     expect(prep.label.expiresAt).toBe('2026-03-13T12:00:00');
     expect(prep.label.operatorName).toBe('operatore@example.it');
+  });
+
+  it('annullamento: motivo inviato, autore e motivo mappati (D67)', async () => {
+    post.mockResolvedValue({
+      data: { ...backendPreparation, voided_at: '2026-03-11T08:00:00Z', voided_by_name: 'anna', void_reason: 'etichetta errata' },
+    } as never);
+    expect(await voidPreparationBackend(42, 'etichetta errata')).toMatchObject({
+      id: 42, voidedAt: '2026-03-11T08:00:00Z', voidedByName: 'anna', voidReason: 'etichetta errata',
+    });
+    expect(post).toHaveBeenCalledWith('/preparations/42/void', { reason: 'etichetta errata' });
   });
 
   it('lista per ricetta e dettaglio', async () => {
