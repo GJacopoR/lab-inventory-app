@@ -494,7 +494,10 @@ test.describe('E2E Environment - Movements UI (M1B-B-SYNC-6)', () => {
     const changed = await apiFetch(`/api/v1/products/${productId}`, { method: 'PATCH', token, body: { default_unit: 'g' } });
     expect(changed.status).toBe(200);
     const save = form.getByRole('button', { name: 'Crea movimento' });
-    await save.click();
+    // Invio premuto due volte: il secondo non salva 0,5 nell'unità appena cambiata.
+    await form.getByLabel('Quantità *').press('Enter');
+    await page.waitForTimeout(250);
+    await form.getByLabel('Quantità *').press('Enter');
 
     // Niente di registrato: la finestra resta aperta con i dati, l'unità nuova e il motivo.
     const error = form.getByTestId('create-error');
