@@ -77,5 +77,9 @@ export function usePreparations() {
     return preparation;
   };
 
-  return { preparations, loading, error, loadPreparations, createPreparation, refresh: loadPreparations };
+  /** Preparazione riletta dal server (es. annullata da un altro telefono, D67): cambia la riga dov'è. */
+  const replacePreparation = (fresh: PreparationView) =>
+    setPreparations((prev) => prev.map((p) => (p.id === fresh.id ? fresh : p)));
+
+  return { preparations, loading, error, loadPreparations, createPreparation, replacePreparation, refresh: loadPreparations };
 }

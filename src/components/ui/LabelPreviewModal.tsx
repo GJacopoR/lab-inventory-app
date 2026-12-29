@@ -6,6 +6,7 @@ import { formatDecimal } from '../../util/decimal';
 import { RecipePreparation, StorageCondition } from '../../domain/recipeTypes';
 import { allergenNames } from '../../domain/allergens';
 import { applyAppUpdate, checkForAppUpdate, printIfCurrent, useAppUpdate } from '../../util/appUpdate';
+import type { LabelCheck } from '../../hooks/useLabelPreview';
 
 interface LabelPreviewModalProps {
   isOpen: boolean;
@@ -13,6 +14,8 @@ interface LabelPreviewModalProps {
   preparation: RecipePreparation | null;
   /** Preparazione annullata (D67): chi, quando e perché (`voidedText`). Avviso solo a schermo, niente stampa. */
   voided?: string | null;
+  /** Rilettura dal server (D67, `useLabelPreview`): finché non riesce non si stampa. */
+  check?: LabelCheck;
 }
 
 // Stampa dell'etichetta (D40). A schermo il blocco .print-label è nascosto; in stampa ogni altro
@@ -46,6 +49,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   onClose,
   preparation,
   voided,
+  check,
 }) => {
   // D62: con una versione nuova dell'app in attesa non si stampa con il modello vecchio. Il controllo
   // parte all'apertura, così al tocco di "Stampa etichetta" la risposta di solito c'è già.
@@ -67,8 +71,10 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     };
   }, [isOpen]);
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     const current = preview.current;
+    // Un altro telefono può averla annullata: con una lettura recente si stampa dentro il tocco, altrimenti si rilegge.
+    if (check && !check.isFresh() && !((await check.read()) && current.open)) return;
     printIfCurrent(() => current.open);
   };
 
@@ -125,7 +131,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
           </div>
         )}
         {voided && (
-          <div role="alert" data-testid="label-voided" className="mb-3 p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-sm text-red-800 dark:text-red-200 print-none">
+          <div ref={showNotice} role="alert" data-testid="label-voided" className="mb-3 p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-sm text-red-800 dark:text-red-200 print-none">
             <p className="font-semibold">Preparazione annullata: non usare questa etichetta.</p>
             <p className="mt-1 break-words">Annullata {voided}</p>
           </div>
@@ -213,9 +219,20 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         </div>
 
         <div className="p-4 flex justify-center gap-3 print-none">
-          <Button variant="primary" disabled={outdated || !!voided} onClick={handlePrint}>Stampa etichetta</Button>
+          <Button variant="primary" disabled={outdated || !!voided || !!check?.reading} onClick={handlePrint}>Stampa etichetta</Button>
           <Button variant="secondary" onClick={onClose}>Chiudi</Button>
         </div>
+        {/* Sotto i pulsanti: comparendo e sparendo non li sposta mentre si tocca. */}
+        {check?.reading && (
+          <p role="status" className="text-center text-sm text-gray-600 dark:text-gray-400 print-none">
+            Controllo che l'etichetta sia ancora valida…
+          </p>
+        )}
+        {check?.error && (
+          <p ref={showNotice} role="alert" data-testid="label-check-failed" className="p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200 print-none">
+            {check.error}
+          </p>
+        )}
       </Modal>
 
       {/* Blocco di sola stampa (D40): in un portal su <body>, fuori da #root. A schermo è

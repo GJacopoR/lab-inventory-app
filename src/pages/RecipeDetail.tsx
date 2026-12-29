@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRecipes, usePreparations } from '../hooks/useRecipes';
+import { useLabelPreview } from '../hooks/useLabelPreview';
 import { Button } from '../components/ui/Button';
 import { LabelPreviewModal } from '../components/ui/LabelPreviewModal';
 import { Modal } from '../components/ui/Modal';
@@ -11,7 +12,7 @@ import { voidedText } from '../util/voidedText';
 import { useCapabilities } from '../auth/AuthContext';
 import { RecipeActions } from '../components/RecipeActions';
 import { ProductLabelModal } from '../components/ProductLabelModal';
-import { PreparationView, describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
+import { describeApiError, unverifiedProductsOf } from '../repositories/recipeBackendRepository';
 import { allergenNames } from '../domain/allergens';
 import { formatDay, labelExpiry, localToday, oldestProductionDay, productionDateError } from '../util/labelDates';
 
@@ -20,7 +21,7 @@ const RecipeDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { loadDetail, detail, detailError } = useRecipes();
-  const { preparations, loadPreparations, createPreparation, error: preparationsError } = usePreparations();
+  const { preparations, loadPreparations, createPreparation, replacePreparation, error: preparationsError } = usePreparations();
   const [labelProductId, setLabelProductId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,8 +38,7 @@ const RecipeDetail: React.FC = () => {
   const [producedAt, setProducedAt] = useState(localToday);
   /** Data diversa da oggi in un modulo chiuso dal rifiuto per gli allergeni: riaprendolo resta. */
   const keepDate = useRef(false);
-  const [showLabelModal, setShowLabelModal] = useState(false);
-  const [selectedPrepForLabel, setSelectedPrepForLabel] = useState<PreparationView | null>(null);
+  const labelPreview = useLabelPreview(replacePreparation);
 
   // Ricetta riletta con un'altra resa o unità (modificata qui o da altri): si propone la resa nuova (D53).
   useEffect(() => {
@@ -121,16 +121,6 @@ const RecipeDetail: React.FC = () => {
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const handleViewLabel = (prep: PreparationView) => {
-    setSelectedPrepForLabel(prep);
-    setShowLabelModal(true);
-  };
-
-  const closeLabelModal = () => {
-    setShowLabelModal(false);
-    setSelectedPrepForLabel(null);
   };
 
   // Back button handler: try navigate(-1), fall back to recipes list
@@ -331,7 +321,7 @@ const RecipeDetail: React.FC = () => {
               {preparations.map((view) => {
                 const prep = view.label;
                 return (
-                <div key={view.id} onClick={() => handleViewLabel(view)} className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 hover:shadow-md transition-shadow cursor-pointer">
+                <div key={view.id} onClick={() => labelPreview.open(view)} className="bg-white dark:bg-brand-800 rounded-xl border border-gray-200 dark:border-brand-700 p-4 hover:shadow-md transition-shadow cursor-pointer">
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="font-semibold text-gray-900 dark:text-white text-lg">{prep.foodNameSnapshot}</h3>
@@ -466,16 +456,7 @@ const RecipeDetail: React.FC = () => {
         )}
 
         {/* Shared Label Preview Modal for past preparations */}
-        <LabelPreviewModal
-          isOpen={showLabelModal}
-          onClose={closeLabelModal}
-          preparation={selectedPrepForLabel?.label ?? null}
-          voided={
-            selectedPrepForLabel?.voidedAt
-              ? voidedText(selectedPrepForLabel.voidedByName, selectedPrepForLabel.voidedAt, selectedPrepForLabel.voidReason)
-              : null
-          }
-        />
+        <LabelPreviewModal {...labelPreview.modal} onClose={labelPreview.close} />
       </div>
     </AnimatedPage>
   );

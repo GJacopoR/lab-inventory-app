@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { formatDecimal } from '../util/decimal';
 import { voidedText } from '../util/voidedText';
+import { useLabelPreview } from '../hooks/useLabelPreview';
 import { useCapabilities } from '../auth/AuthContext';
 import {
   PreparationView,
@@ -36,12 +37,16 @@ const Labels: React.FC = () => {
   const prepId = searchParams.get('prep');
 
   const [preparations, setPreparations] = useState<PreparationView[]>([]);
-  const [selectedPreparation, setSelectedPreparation] = useState<PreparationView | null>(null);
   const [voiding, setVoiding] = useState<PreparationView | null>(null);
-  const [showPreview, setShowPreview] = useState(false);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  /** Preparazione riletta o annullata: cambia la scheda dov'è. */
+  const replacePreparation = (fresh: PreparationView) =>
+    setPreparations((prev) => prev.map((p) => (p.id === fresh.id ? fresh : p)));
+  const preview = useLabelPreview(replacePreparation);
+  const { preparation: selectedPreparation, check } = preview;
 
   // Archivio delle preparazioni dal backend (PR-12b), dalla più recente.
   const load = async () => {
@@ -67,15 +72,11 @@ const Labels: React.FC = () => {
       // First check if already in loaded preparations
       const existing = preparations.find(p => String(p.id) === prepId);
       if (existing) {
-        setSelectedPreparation(existing);
-        setShowPreview(true);
+        preview.open(existing);
       } else if (/^\d+$/.test(prepId)) {
         // Not in the list (e.g. list failed): load it directly
         getPreparationBackend(Number(prepId))
-          .then(prep => {
-            setSelectedPreparation(prep);
-            setShowPreview(true);
-          })
+          .then(preview.open)
           .catch(err => setError(describeApiError(err, 'Impossibile caricare l\'etichetta')));
       }
     }
@@ -83,9 +84,11 @@ const Labels: React.FC = () => {
 
   // Auto-trigger print when preview opens via URL param (direct from recipe).
   // Con una versione nuova dell'app in attesa non parte (D62): dopo "Aggiorna ora" la pagina si
-  // ricarica con lo stesso ?prep= e stampa la versione nuova. Una preparazione annullata non si stampa (D67).
+  // ricarica con lo stesso ?prep= e stampa la versione nuova. Aspetta la rilettura dal server: una
+  // preparazione annullata non si stampa (D67) e senza risposta decide il tocco, non la stampa automatica.
   useEffect(() => {
-    if (showPreview && prepId && !selectedPreparation?.voidedAt && autoPrintedFor.current !== prepId) {
+    if (check.error && prepId) autoPrintedFor.current = prepId;
+    if (selectedPreparation && !check.reading && prepId && !selectedPreparation.voidedAt && autoPrintedFor.current !== prepId) {
       let open = true;
       const timer = setTimeout(() => {
         autoPrintedFor.current = prepId;
@@ -96,28 +99,21 @@ const Labels: React.FC = () => {
         clearTimeout(timer);
       };
     }
-  }, [showPreview, prepId, selectedPreparation]);
+  }, [prepId, selectedPreparation, check.reading, check.error]);
 
   const filteredPreparations = preparations.filter(p =>
     p.label.foodNameSnapshot.toLowerCase().includes(search.toLowerCase()) ||
     p.lotCode.toLowerCase().includes(search.toLowerCase())
   );
 
-  const handlePreparationSelect = (prep: PreparationView) => {
-    setSelectedPreparation(prep);
-    setShowPreview(true);
-  };
-
   const handleVoid = async (reason: string) => {
     if (!voiding) return;
-    const voided = await voidPreparationBackend(voiding.id, reason);
-    setPreparations((prev) => prev.map((p) => (p.id === voided.id ? voided : p)));
+    replacePreparation(await voidPreparationBackend(voiding.id, reason));
     setVoiding(null);
   };
 
   const closePreview = () => {
-    setShowPreview(false);
-    setSelectedPreparation(null);
+    preview.close();
     // Senza togliere ?prep= l'effetto sopra riapriva la modale e rilanciava la stampa (D39).
     // replace: "indietro" non riporta alla modale.
     if (prepId) navigate('/labels', { replace: true });
@@ -166,7 +162,7 @@ const Labels: React.FC = () => {
               <div
                 key={view.id}
                 data-testid="preparation-card"
-                onClick={() => handlePreparationSelect(view)}
+                onClick={() => preview.open(view)}
                 className="border border-gray-200 dark:border-brand-600 rounded-xl p-4 hover:shadow-md cursor-pointer bg-white dark:bg-brand-800 transition-shadow"
               >
                 <div className="flex flex-col gap-1">
@@ -205,16 +201,7 @@ const Labels: React.FC = () => {
         )}
 
         {/* Shared Label Preview Modal */}
-        <LabelPreviewModal
-          isOpen={showPreview}
-          onClose={closePreview}
-          preparation={selectedPreparation?.label ?? null}
-          voided={
-            selectedPreparation?.voidedAt
-              ? voidedText(selectedPreparation.voidedByName, selectedPreparation.voidedAt, selectedPreparation.voidReason)
-              : null
-          }
-        />
+        <LabelPreviewModal {...preview.modal} onClose={closePreview} />
 
         {voiding && (
           <VoidDialog

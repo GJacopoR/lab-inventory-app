@@ -11,7 +11,8 @@
  *    ordine di peso anche con unità diverse, nessuna email dell'operatore;
  *  - D62: con una versione nuova dell'app in attesa non si stampa; dopo "Aggiorna ora" la pagina si
  *    ricarica sulla stessa etichetta e la stampa parte;
- *  - D67 (tutti i dispositivi): una preparazione annullata dice chi e perché e non si stampa.
+ *  - D67 (tutti i dispositivi): una preparazione annullata dice chi e perché e non si stampa, anche se
+ *    l'ha annullata un altro telefono con l'archivio già aperto qui.
  *
  * Stack E2E isolato (PostgreSQL 55433, backend 8010, frontend 5174). Credenziali dell'admin E2E
  * lette a runtime da .env.e2e (mai stampate), come negli altri spec.
@@ -251,6 +252,37 @@ test.describe('E2E D39/D40 - Anteprima e stampa dell\'etichetta', () => {
     await expect(page.getByRole('button', { name: 'Stampa etichetta' })).toBeDisabled();
     await page.waitForTimeout(1500);
     expect(await page.evaluate(() => (window as any).__prints)).toBe(0);
+  });
+
+  test('D67: annullata da un altro telefono con l\'archivio già aperto: l\'anteprima se ne accorge e non stampa', async ({ page }) => {
+    const prepId = await makePreparation();
+    const login = await api('/api/v1/auth/login', { method: 'POST', body: { username: E2E_ADMIN_EMAIL, password: E2E_ADMIN_PASSWORD } });
+    const token = (await login.json()).access_token;
+    const saved = await (await api(`/api/v1/preparations/${prepId}`, { token })).json();
+    await goTo(page, '/labels');
+    await page.getByPlaceholder('Nome prodotto o numero lotto...').fill(saved.label.foodNameSnapshot);
+    const card = page.getByTestId('preparation-card');
+    await expect(card).toHaveCount(1, { timeout: 15000 });
+    const print = page.getByRole('button', { name: 'Stampa etichetta' });
+
+    // Ancora valida: si stampa con un tocco.
+    await card.click({ position: { x: 20, y: 20 } });
+    await expect(print).toBeEnabled({ timeout: 15000 });
+    await print.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__prints)).toBe(1);
+    await page.locator('button:has-text("Chiudi")').last().click();
+    await expect(print).toHaveCount(0);
+
+    const voided = await api(`/api/v1/preparations/${prepId}/void`, { method: 'POST', token, body: { reason: 'Allergeni sbagliati' } });
+    expect(voided.status, await voided.clone().text()).toBe(200);
+    await expect(card).not.toContainText('Annullata');
+    await card.click({ position: { x: 20, y: 20 } });
+    await expect(page.getByTestId('label-voided')).toContainText('Allergeni sbagliati', { timeout: 15000 });
+    await expect(page.getByTestId('label-voided')).toBeInViewport();
+    await expect(print).toBeDisabled();
+    expect(await page.evaluate(() => (window as any).__prints)).toBe(1);
+    await page.locator('button:has-text("Chiudi")').last().click();
+    await expect(card).toContainText('Allergeni sbagliati');
   });
 
   test('D40: PDF di 1 sola pagina in A6 e in A4; blocco di stampa nascosto a schermo', async ({ page, browserName }, info) => {
