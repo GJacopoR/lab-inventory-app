@@ -2,6 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import { Button } from './ui/Button';
 import { RemoteSearchSelect } from './ui/RemoteSearchSelect';
 import { SEARCH_TOUCH_CLASS } from './catalog/shared';
+import { useSettling } from '../hooks/useSettling';
 import { LotOption, searchLotsOfProduct, usableLotsBackend } from '../repositories/traceabilityRepository';
 import { formatDecimal } from '../util/decimal';
 import { expiredOn, expiryText } from '../util/lotExpiry';
@@ -63,6 +64,9 @@ export const IngredientLots: React.FC<IngredientLotsProps> = ({
   const [reading, setReading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  /** Aumenta quando sotto il dito compaiono altri lotti: un secondo tocco ne sceglierebbe uno a caso. */
+  const [moved, setMoved] = useState(0);
+  const settling = useSettling(moved);
   const productIds = ingredients.map((i) => i.productId);
 
   useEffect(() => {
@@ -87,7 +91,7 @@ export const IngredientLots: React.FC<IngredientLotsProps> = ({
     onChange(chosen.some((l) => l.id === lot.id) ? chosen.filter((l) => l.id !== lot.id) : [...chosen, lot]);
 
   return (
-    <section aria-labelledby={titleId} data-testid="ingredient-lots" className="space-y-3 border-t border-gray-200 pt-3 dark:border-brand-700">
+    <section aria-labelledby={titleId} data-testid="ingredient-lots" className={`space-y-3 border-t border-gray-200 pt-3 dark:border-brand-700 ${settling ? 'pointer-events-none' : ''}`}>
       <div>
         <h3 id={titleId} className="font-semibold text-gray-900 dark:text-white">Lotti usati</h3>
         <p className="text-sm text-gray-600 dark:text-gray-400">{TEXTS[mode].hint}</p>
@@ -112,6 +116,7 @@ export const IngredientLots: React.FC<IngredientLotsProps> = ({
           refused={refused}
           disabled={disabled}
           onToggle={toggle}
+          onMoved={() => setMoved((n) => n + 1)}
         />
       ))}
     </section>
@@ -130,7 +135,9 @@ const IngredientGroup: React.FC<{
   refused: number[];
   disabled?: boolean;
   onToggle: (lot: LotOption) => void;
-}> = ({ ingredient, usable, reading, day, chosen, recorded, refused, disabled, onToggle }) => {
+  /** L'elenco si è allungato, o si è chiusa la ricerca che copriva gli altri lotti. */
+  onMoved: () => void;
+}> = ({ ingredient, usable, reading, day, chosen, recorded, refused, disabled, onToggle, onMoved }) => {
   const { name, productId } = ingredient;
   const [expanded, setExpanded] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -146,6 +153,7 @@ const IngredientGroup: React.FC<{
   const rows = [...first, ...others.values()];
 
   const pick = (lot: LotOption) => {
+    onMoved();
     setPicked((prev) => [...prev, lot]);
     if (!isChosen(lot)) onToggle(lot);
   };
@@ -177,7 +185,7 @@ const IngredientGroup: React.FC<{
       ))}
       <div className="flex flex-wrap gap-2">
         {hidden > 0 && (
-          <Button type="button" variant="secondary" className="min-h-[44px] text-sm" aria-label={`${hidden === 1 ? 'Mostra un altro lotto' : `Mostra altri ${hidden} lotti`} di ${name}`} onClick={() => setExpanded(true)}>
+          <Button type="button" variant="secondary" className="min-h-[44px] text-sm" aria-label={`${hidden === 1 ? 'Mostra un altro lotto' : `Mostra altri ${hidden} lotti`} di ${name}`} onClick={() => { setExpanded(true); onMoved(); }}>
             {hidden === 1 ? 'Mostra un altro' : `Mostra altri ${hidden}`}
           </Button>
         )}

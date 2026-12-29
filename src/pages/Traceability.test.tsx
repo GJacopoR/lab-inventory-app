@@ -318,6 +318,8 @@ describe('Correzione dei lotti', () => {
   });
   const box = (name: RegExp) => screen.getByRole('checkbox', { name });
   const save = () => fireEvent.submit(screen.getByTestId('correct-lots'));
+  /** La finestra ha appena cambiato contenuto: aspetta che i tocchi contino di nuovo. */
+  const settled = () => waitFor(() => expect(document.querySelector('.pointer-events-none')).toBeNull());
 
   /** Farina con F1 (senza più giacenza) registrato; il sale non è più nella ricetta di oggi. */
   const start = async () => {
@@ -361,8 +363,12 @@ describe('Correzione dei lotti', () => {
     fireEvent.click(box(/^F2/));
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.getByRole('alertdialog')).toHaveTextContent('Se chiudi adesso vanno persi.');
+    await settled();
     click('Continua a modificare');
+    // Secondo tocco di un doppio tocco: il lotto finito sotto il dito resta com'era.
+    if (!box(/^F2/).closest('.pointer-events-none')) fireEvent.click(box(/^F2/));
     expect(box(/^F2/)).toBeChecked();
+    await settled();
     click('Annulla');
     click('Chiudi senza salvare');
     expect(screen.queryByTestId('correct-lots')).toBeNull();
