@@ -123,6 +123,7 @@ describe('ProductLabelModal: conferma degli allergeni (D49)', () => {
     expect(screen.queryByRole('note')).toBeNull();
     fireEvent.click(button('Salva')!);
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(repo.updateProductLabelBackend).toHaveBeenCalledWith(7, { labelName: 'latte intero' });
   });
 
   it('elenco cambiato da un altro dispositivo: conferma rifiutata, si vede quello nuovo', async () => {
@@ -136,5 +137,158 @@ describe('ProductLabelModal: conferma degli allergeni (D49)', () => {
     await waitFor(() => expect(screen.getByTestId('allergens-confirm').textContent).toContain('Latte, Soia'));
     expect(screen.getByText(/cambiati nel frattempo/)).toBeTruthy();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProductLabelModal: due dispositivi (D58)', () => {
+  const conflict = {
+    response: { status: 409, data: { detail: { code: 'allergens_changed', message: 'Gli allergeni del prodotto sono cambiati nel frattempo: le modifiche non sono state salvate.' } } },
+  };
+  /** L'altro dispositivo ha aggiunto la soia e tolto le tracce. */
+  const byOther = { ...latte, allergens: ['milk', 'soybeans'] as repo.ProductLabelData['allergens'], mayContain: [] };
+
+  const lostItems = () => [...screen.getByTestId('allergens-conflict').querySelectorAll('li')].map((li) => li.textContent);
+
+  it('salvataggio degli allergeni: parte l\'elenco nuovo con quello visto all\'apertura, senza il nome', async () => {
+    open();
+    fireEvent.click(await screen.findByLabelText('Contiene Uova'));
+    fireEvent.click(button('Salva')!);
+    await waitFor(() => expect(repo.updateProductLabelBackend).toHaveBeenCalledWith(7, {
+      allergens: ['milk', 'eggs'], mayContain: ['nuts'], seenAllergens: ['milk'], seenMayContain: ['nuts'],
+    }));
+  });
+
+  it('elenco cambiato da un altro: si vede quello del server e le modifiche perse, da rifare', async () => {
+    vi.mocked(repo.updateProductLabelBackend).mockReset().mockRejectedValueOnce(conflict).mockResolvedValueOnce({ ...byOther, allergens: ['milk', 'eggs', 'soybeans'] });
+    open();
+    fireEvent.click(await screen.findByLabelText('Contiene Uova'));
+    fireEvent.click(box('Contiene Latte'));
+    fireEvent.click(box('Contiene Soia')); // già aggiunta anche dall'altro: non è da rifare
+    fireEvent.change(screen.getByLabelText('Nome in etichetta'), { target: { value: 'latte intero' } });
+    vi.mocked(repo.getProductLabelBackend).mockResolvedValue(byOther);
+    fireEvent.click(button('Salva')!);
+
+    const notice = await screen.findByTestId('allergens-conflict');
+    expect(notice.textContent).toContain('Qualcun altro ha cambiato gli allergeni');
+    expect(notice.textContent).toContain('Le tue modifiche non sono state salvate');
+    expect(lostItems()).toEqual([
+      'Contiene Uova: da aggiungere', 'Contiene Latte: da togliere', 'Nome in etichetta: «latte intero»',
+    ]);
+    expect(box('Contiene Soia').checked).toBe(true);
+    expect(box('Contiene Uova').checked).toBe(false);
+    expect(box('Contiene Latte').checked).toBe(true);
+    expect(box('Può contenere Frutta a guscio').checked).toBe(false);
+    expect((screen.getByLabelText('Nome in etichetta') as HTMLInputElement).value).toBe('');
+    expect(onSaved).not.toHaveBeenCalled();
+
+    // Rifatta sull'elenco nuovo: il salvataggio parte da ciò che si vede, le altre due restano da rifare.
+    fireEvent.click(box('Contiene Uova'));
+    expect(screen.getByTestId('allergens-conflict')).toBeTruthy();
+    fireEvent.click(button('Salva')!);
+    await waitFor(() => expect(repo.updateProductLabelBackend).toHaveBeenLastCalledWith(7, {
+      allergens: ['milk', 'soybeans', 'eggs'], mayContain: [], seenAllergens: ['milk', 'soybeans'], seenMayContain: [],
+    }));
+    await waitFor(() => expect(lostItems()).toEqual(['Contiene Latte: da togliere', 'Nome in etichetta: «latte intero»']));
+    expect(button('Confermo gli allergeni')).toBeDisabled();
+
+    // Rifatte anche quelle: niente più avviso e si può confermare.
+    vi.mocked(repo.updateProductLabelBackend).mockResolvedValueOnce({ ...byOther, labelName: 'latte intero', allergens: ['eggs', 'soybeans'] });
+    fireEvent.click(box('Contiene Latte'));
+    fireEvent.change(screen.getByLabelText('Nome in etichetta'), { target: { value: 'latte intero' } });
+    fireEvent.click(button('Salva')!);
+    await waitFor(() => expect(screen.queryByTestId('allergens-conflict')).toBeNull());
+    expect(button('Confermo gli allergeni')).toBeEnabled();
+  });
+
+  it('modifica rifiutata: non si conferma finché non si rifà o si dice che non serve', async () => {
+    vi.mocked(repo.getProductLabelBackend).mockReset().mockResolvedValueOnce(latte).mockResolvedValue(byOther);
+    vi.mocked(repo.updateProductLabelBackend).mockReset().mockRejectedValueOnce(conflict);
+    open();
+    fireEvent.click(await screen.findByLabelText('Contiene Uova'));
+    fireEvent.click(button('Salva')!);
+    await screen.findByTestId('allergens-conflict');
+    expect(lostItems()).toEqual(['Contiene Uova: da aggiungere']);
+    // Secondo tocco nello stesso punto: l'elenco senza le uova non si conferma.
+    expect(button('Confermo gli allergeni')).toBeDisabled();
+    fireEvent.click(button('Confermo gli allergeni')!);
+    expect(repo.confirmProductAllergensBackend).not.toHaveBeenCalled();
+    expect(button('Chiudi')).toBeEnabled();
+
+    fireEvent.click(button('Non servono più')!);
+    expect(screen.queryByTestId('allergens-conflict')).toBeNull();
+    fireEvent.click(button('Confermo gli allergeni')!);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(repo.confirmProductAllergensBackend).toHaveBeenCalledWith(7, { allergens: ['milk', 'soybeans'], mayContain: [], noAllergens: false });
+  });
+
+  it('prodotto già confermato dall\'altro: rifatto solo il nome, la finestra resta aperta con l\'allergene da rifare', async () => {
+    const confirmed = { ...byOther, verifiedAt: verified.verifiedAt, verifiedByName: 'anna@example.it' };
+    vi.mocked(repo.getProductLabelBackend).mockReset().mockResolvedValueOnce(latte).mockResolvedValue(confirmed);
+    vi.mocked(repo.updateProductLabelBackend).mockReset().mockRejectedValueOnce(conflict).mockImplementation(async (_id, d) => ({ ...confirmed, ...d }));
+    open();
+    fireEvent.click(await screen.findByLabelText('Contiene Uova'));
+    fireEvent.change(screen.getByLabelText('Nome in etichetta'), { target: { value: 'latte intero' } });
+    fireEvent.click(button('Salva')!);
+    await screen.findByTestId('allergens-conflict');
+    fireEvent.change(screen.getByLabelText('Nome in etichetta'), { target: { value: 'latte intero' } });
+    fireEvent.click(button('Salva')!);
+    await waitFor(() => expect(lostItems()).toEqual(['Contiene Uova: da aggiungere']));
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('salvataggio in corso: la finestra non si chiude e il rifiuto si vede', async () => {
+    let refuse: (err: unknown) => void = () => {};
+    vi.mocked(repo.getProductLabelBackend).mockReset().mockResolvedValueOnce(latte).mockResolvedValue(byOther);
+    vi.mocked(repo.updateProductLabelBackend).mockReset().mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+    open();
+    fireEvent.click(await screen.findByLabelText('Contiene Uova'));
+    fireEvent.click(button('Salva')!);
+    expect(button('Annulla')).toBeDisabled();
+    fireEvent.click(button('Annulla')!);
+    fireEvent.click(button('Chiudi')!); // la "X"
+    fireEvent.click(document.querySelector('.bg-black\\/50')!);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(box('Contiene Soia')).toBeDisabled(); // una spunta messa adesso andrebbe persa
+
+    refuse(conflict);
+    await screen.findByTestId('allergens-conflict');
+    expect(lostItems()).toEqual(['Contiene Uova: da aggiungere']);
+    expect(box('Contiene Soia')).toBeEnabled();
+    fireEvent.click(button('Chiudi')!);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('conflitto e rilettura fallita: le scelte restano, l\'errore dice che non è stato salvato nulla', async () => {
+    vi.mocked(repo.updateProductLabelBackend).mockReset().mockRejectedValue(conflict);
+    open();
+    fireEvent.click(await screen.findByLabelText('Contiene Uova'));
+    vi.mocked(repo.getProductLabelBackend).mockRejectedValue(networkError);
+    fireEvent.click(button('Salva')!);
+    expect(await screen.findByText(/le modifiche non sono state salvate/)).toBeTruthy();
+    expect(box('Contiene Uova').checked).toBe(true);
+    expect(button('Salva')).toBeEnabled();
+  });
+
+  it('solo il nome salvato: se gli allergeni sono cambiati lo si dice prima della conferma', async () => {
+    vi.mocked(repo.updateProductLabelBackend).mockReset().mockResolvedValue({ ...byOther, labelName: 'latte intero' });
+    open();
+    fireEvent.change(await screen.findByLabelText('Nome in etichetta'), { target: { value: 'latte intero' } });
+    fireEvent.click(button('Salva')!);
+    expect((await screen.findByTestId('allergens-conflict')).textContent).toContain('ricontrolla l\'elenco prima di confermare');
+    expect(screen.getByTestId('allergens-confirm').textContent).toContain('Contiene: Latte, Soia.');
+  });
+
+  it('chiusura senza salvare: la pagina sa se i dati del server si sono visti', async () => {
+    open();
+    await screen.findByTestId('allergens-state');
+    fireEvent.click(button('Chiudi')!);
+    expect(onClose).toHaveBeenLastCalledWith(true);
+    cleanup();
+    vi.mocked(repo.getProductLabelBackend).mockRejectedValue(networkError);
+    open();
+    await screen.findByTestId('product-label-load-error');
+    fireEvent.click(button('Chiudi')!);
+    expect(onClose).toHaveBeenLastCalledWith(false);
   });
 });

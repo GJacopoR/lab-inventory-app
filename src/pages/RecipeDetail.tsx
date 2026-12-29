@@ -428,7 +428,12 @@ const RecipeDetail: React.FC = () => {
         {labelProductId !== null && (
           <ProductLabelModal
             productId={labelProductId}
-            onClose={() => setLabelProductId(null)}
+            onClose={(loaded) => {
+              setLabelProductId(null);
+              // Un altro dispositivo può aver confermato o cambiato gli allergeni: si rilegge la ricetta
+              // (D58). Se la finestra non ha caricato nulla (rete assente) la pagina resta com'è.
+              if (loaded) loadDetail(recipe.id).then(() => setRefusedFor([]));
+            }}
             onSaved={() => {
               setLabelProductId(null);
               setRefusedFor([]);

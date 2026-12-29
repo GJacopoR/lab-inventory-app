@@ -91,6 +91,41 @@ class TestConfirm:
         assert r.status_code == 409, "anche le tracce devono coincidere"
         assert (await client.get(f"/api/v1/products/{crema['id']}")).json()["allergens_verified_at"] is None
 
+    async def test_saving_over_a_list_changed_by_another_device_is_refused(self, client: AsyncClient, test_user):
+        """D58: A apre [glutine], B aggiunge la soia e conferma, A salva il suo elenco vecchio."""
+        await login(client, OPERATORE)
+        farina = await new_product(client, "Farina", allergens=["cereals_containing_gluten"])
+        url = f"/api/v1/products/{farina['id']}"
+        seen_by_a = {"seen_allergens": farina["allergens"], "seen_may_contain": farina["may_contain"]}
+        r = await client.patch(url, json={"allergens": ["cereals_containing_gluten", "soybeans"], **seen_by_a})
+        assert r.status_code == 200, r.text
+        confirmed = (await confirm(client, r.json())).json()
+
+        r = await client.patch(url, json={
+            "label_name": "farina di grano", "allergens": ["cereals_containing_gluten", "eggs"], "may_contain": [], **seen_by_a})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "allergens_changed"
+        after = (await client.get(url)).json()
+        assert after == confirmed, "rifiutata per intero: soia, conferma e nome restano"
+
+        # Solo il nome: nessun elenco inviato, la soia e la conferma restano.
+        r = await client.patch(url, json={"label_name": "farina di grano"})
+        assert r.status_code == 200 and r.json()["label_name"] == "farina di grano"
+        assert r.json()["allergens"] == ["cereals_containing_gluten", "soybeans"] and r.json()["allergens_verified_at"]
+
+    async def test_seen_lists_cover_traces_and_are_optional(self, client: AsyncClient, test_user):
+        await login(client, OPERATORE)
+        latte = await new_product(client, "Latte", allergens=["milk"], may_contain=["nuts", "soybeans"])
+        url = f"/api/v1/products/{latte['id']}"
+        r = await client.patch(url, json={"allergens": ["milk", "eggs"], "seen_allergens": ["milk"], "seen_may_contain": ["nuts"]})
+        assert r.status_code == 409, "anche le tracce viste devono coincidere"
+        r = await client.patch(url, json={"allergens": ["milk", "eggs"], "seen_allergens": ["milk"], "seen_may_contain": ["soybeans", "nuts"]})
+        assert r.status_code == 200, "l'ordine non conta"
+        assert "seen_allergens" not in r.json()
+        assert (await client.patch(url, json={"seen_allergens": ["grano"]})).status_code == 422
+        # Client non aggiornati: senza gli elenchi visti si salva come prima.
+        r = await client.patch(url, json={"allergens": [], "may_contain": []})
+        assert r.status_code == 200 and r.json()["allergens"] == []
+
     @pytest.mark.parametrize("change, still_verified", [
         ({"allergens": ["milk", "eggs"]}, False),
         ({"allergens": []}, False),

@@ -104,7 +104,11 @@ async def update_product(
     current_user: None = Depends(require_capability(CapabilityEnum.CAN_EDIT)),
     db: AsyncSession = Depends(get_db),
 ) -> ProductResponse:
-    """Update an existing product. Cambiare allergeni o tracce riporta il prodotto a "da verificare"."""
+    """Update an existing product. Cambiare allergeni o tracce riporta il prodotto a "da verificare".
+
+    Con `seen_allergens`/`seen_may_contain` (gli elenchi visti da chi salva) la modifica è rifiutata
+    con 409 se nel frattempo un altro dispositivo li ha cambiati: nessun campo viene scritto (D58).
+    """
     # FOR UPDATE: una conferma contemporanea aspetta e poi vede l'elenco nuovo.
     result = await db.execute(select(Product).where(Product.id == product_id).with_for_update())
     product = result.scalar_one_or_none()
@@ -122,6 +126,15 @@ async def update_product(
 
     declared = (set(product.allergens or []), set(product.may_contain or []))
     update_data = product_in.model_dump(exclude_unset=True)
+    seen = (update_data.pop("seen_allergens", None), update_data.pop("seen_may_contain", None))
+    if any(s is not None and set(s) != stored for s, stored in zip(seen, declared)):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "allergens_changed",
+                "message": "Gli allergeni del prodotto sono cambiati nel frattempo: le modifiche non sono state salvate.",
+            },
+        )
     for field, value in update_data.items():
         if field in ("allergens", "may_contain") and value is None:
             value = []  # null esplicito = nessun allergene (colonne NOT NULL, PR-12a)

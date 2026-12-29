@@ -40,8 +40,12 @@ class ProductUpdate(BaseModel):
     label_name: Optional[str] = Field(None, max_length=200)
     allergens: Optional[List[str]] = None
     may_contain: Optional[List[str]] = None
+    # Elenchi visti dal dispositivo che salva (D58), mai scritti: se nel DB sono cambiati la modifica
+    # è rifiutata con 409. Assenti = nessun controllo.
+    seen_allergens: Optional[List[str]] = None
+    seen_may_contain: Optional[List[str]] = None
 
-    _allergens = field_validator("allergens", "may_contain")(_check_allergens)
+    _allergens = field_validator("allergens", "may_contain", "seen_allergens", "seen_may_contain")(_check_allergens)
 
 
 class AllergensConfirm(BaseModel):

@@ -75,7 +75,13 @@ The window works in two steps: "Salva" (`PATCH`), then "Confermo gli allergeni"
 (`POST /products/{id}/allergens/confirm`, `canEdit`), which records who and when. The confirmation carries
 the list seen on screen and gets 409 `allergens_changed` if the server has a different one; an empty
 list needs the explicit choice "Non contiene nessuno dei 14 allergeni". Any change to allergens or
-traces resets it. `POST /recipes/{id}/preparations` answers 409 `allergens_unverified` with the products
+traces resets it. "Salva" sends only the changed fields and, with the lists, the ones loaded when the
+window was opened (`seen_allergens`, `seen_may_contain`): if another device changed them meanwhile the
+server answers 409 `allergens_changed` and writes nothing, and the window shows the server list and the
+changes to redo (D58). The confirmation stays disabled until each of them is redone or given up with "Non
+servono più", and the window cannot be closed or edited while a request is running, so a refusal is always
+seen. Clients that do not send the `seen_*` fields are not checked. Closing the window
+reloads the recipe. `POST /recipes/{id}/preparations` answers 409 `allergens_unverified` with the products
 to verify; RecipeDetail lists them with a link to the window. New products (catalog, documents)
 start "to verify". Labels created before migration 014 can be reprinted, with a warning on screen.
 `LabelPreviewModal` receives the server snapshot as is (printed content: `docs/decisions/003-label-preview-flow.md`); date-only values
@@ -209,7 +215,7 @@ Recipes and Labels pages use these endpoints (see "Label/Recipe/Flow").
 | `POST /api/v1/recipes/{id}/preparations` (expiry, lot code, operator, plant code and label snapshot computed by the server) | `canCreate` |
 | `GET /api/v1/preparations` (newest first, `recipe_id`, `include_voided`), `GET /api/v1/preparations/{id}` | `canRead` |
 | `POST /api/v1/preparations/{id}/void` (reason required; stays readable) | `canDelete` |
-| `PATCH /api/v1/products/{id}` with `label_name`, `allergens`, `may_contain` | `canEdit` |
+| `PATCH /api/v1/products/{id}` with `label_name`, `allergens`, `may_contain` (optional `seen_allergens`, `seen_may_contain`: 409 if the lists changed) | `canEdit` |
 | `POST /api/v1/products/{id}/allergens/confirm` (records date and user; 409 if the list changed, 422 without the explicit "no allergens" choice) | `canEdit` |
 
 ## Backend-First: Suppliers and Products (M1B-B-SYNC-1)

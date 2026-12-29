@@ -113,6 +113,15 @@ describe('etichetta del prodotto', () => {
     expect(saved.labelName).toBe('farina 00');
   });
 
+  it('D58: si inviano solo i campi cambiati; con gli elenchi anche quelli visti', async () => {
+    patch.mockResolvedValue({ data: { id: 11, name: 'Farina 00' } } as never);
+    const sent = () => JSON.parse(JSON.stringify(patch.mock.calls.at(-1)![1]));
+    await updateProductLabelBackend(11, { labelName: ' farina ' });
+    expect(sent()).toEqual({ label_name: 'farina' });
+    await updateProductLabelBackend(11, { allergens: ['eggs'], mayContain: [], seenAllergens: [], seenMayContain: ['nuts'] });
+    expect(sent()).toEqual({ allergens: ['eggs'], may_contain: [], seen_allergens: [], seen_may_contain: ['nuts'] });
+  });
+
   it('conferma: invia l\'elenco visto e la scelta esplicita; legge chi e quando', async () => {
     post.mockResolvedValue({ data: { id: 11, name: 'Sale', allergens: [], may_contain: ['nuts'],
       allergens_verified_at: '2026-12-27T10:00:00Z', allergens_verified_by: 3, allergens_verified_by_name: 'anna' } } as never);

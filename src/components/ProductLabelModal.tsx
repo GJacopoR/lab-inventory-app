@@ -9,10 +9,43 @@ import {
   confirmProductAllergensBackend,
   describeApiError,
   getProductLabelBackend,
+  isAllergensChanged,
   updateProductLabelBackend,
 } from '../repositories/recipeBackendRepository';
 
 const sameTags = (a: AllergenTag[], b: AllergenTag[]) => a.length === b.length && a.every((t) => b.includes(t));
+
+/** Una modifica fatta a schermo, in parole; `missingIn` dice se in quei dati manca ancora. */
+interface Change {
+  id: string;
+  text: string;
+  missingIn: (p: ProductLabelData) => boolean;
+}
+
+/** Modifiche fatte a schermo (`mine`) rispetto ai dati caricati (`seen`). */
+function changesOf(
+  seen: ProductLabelData,
+  mine: Pick<ProductLabelData, 'labelName' | 'allergens' | 'mayContain'>,
+): Change[] {
+  const lists = [['allergens', 'Contiene'], ['mayContain', 'Può contenere']] as const;
+  const changes = lists.flatMap(([key, title]) =>
+    ALLERGEN_CODES.filter((c) => mine[key].includes(c) !== seen[key].includes(c)).map((c): Change => {
+      const wanted = mine[key].includes(c);
+      return {
+        id: `${key}:${c}`,
+        text: `${title} ${ALLERGEN_NAMES[c]}: ${wanted ? 'da aggiungere' : 'da togliere'}`,
+        missingIn: (p) => p[key].includes(c) !== wanted,
+      };
+    }));
+  if (mine.labelName !== seen.labelName) {
+    changes.push({
+      id: 'labelName',
+      text: `Nome in etichetta: ${mine.labelName ? `«${mine.labelName}»` : 'vuoto'}`,
+      missingIn: (p) => p.labelName !== mine.labelName,
+    });
+  }
+  return changes;
+}
 
 /**
  * Nome in etichetta e allergeni di un prodotto del magazzino (canEdit), in due passi (D49):
@@ -22,7 +55,13 @@ const sameTags = (a: AllergenTag[], b: AllergenTag[]) => a.length === b.length &
  *    allergeni serve la scelta esplicita "Non contiene nessuno dei 14 allergeni".
  *
  * Finché non è confermato il server rifiuta le preparazioni che usano il prodotto. Le etichette già
- * create restano uguali. `onSaved` chiude la finestra quando qualcosa è cambiato, `onClose` altrimenti.
+ * create restano uguali. `onSaved` chiude la finestra quando qualcosa è cambiato, `onClose` altrimenti
+ * (`loaded` = i dati del server si sono visti).
+ *
+ * Si inviano solo i campi cambiati, con gli elenchi visti all'apertura: se un altro dispositivo li ha
+ * cambiati il server rifiuta e la finestra mostra quelli nuovi e le modifiche da rifare (D58). Finché ne
+ * resta una non si conferma: o si rifà, o si tocca "Non servono più". Durante una richiesta la finestra
+ * non si chiude e i campi sono fermi: l'esito, anche un rifiuto, deve restare visibile.
  */
 export function ProductLabelModal({
   productId,
@@ -30,7 +69,7 @@ export function ProductLabelModal({
   onSaved,
 }: {
   productId: number | null;
-  onClose: () => void;
+  onClose: (loaded: boolean) => void;
   onSaved: () => void;
 }) {
   /** Dati sul server, dall'ultimo caricamento o salvataggio. */
@@ -48,6 +87,8 @@ export function ProductLabelModal({
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Allergeni cambiati da un altro dispositivo a finestra aperta; `lost`: modifiche rifiutate, da rifare. */
+  const [notice, setNotice] = useState<{ text: string; lost: Change[] } | null>(null);
   /** Qualcosa è già stato salvato: alla chiusura la pagina si ricarica. */
   const [changed, setChanged] = useState(false);
 
@@ -67,6 +108,7 @@ export function ProductLabelModal({
     setLoading(true);
     setLoadError(null);
     setError(null);
+    setNotice(null);
     getProductLabelBackend(productId)
       .then((p) => active && show(p))
       .catch((err) => active && setLoadError(describeApiError(err, 'Impossibile caricare il prodotto')))
@@ -81,42 +123,77 @@ export function ProductLabelModal({
     set(list.includes(code) ? list.filter((c) => c !== code) : [...list, code]);
   };
 
-  const close = () => (changed ? onSaved() : onClose());
+  const close = () => {
+    if (busy) return;
+    if (changed) onSaved();
+    else onClose(saved !== null);
+  };
 
   const allergensChanged = !!saved && !(sameTags(allergens, saved.allergens) && sameTags(mayContain, saved.mayContain));
-  const dirty = !!saved && (allergensChanged || labelName.trim() !== saved.labelName);
+  const labelChanged = !!saved && labelName.trim() !== saved.labelName;
+  const dirty = allergensChanged || labelChanged;
+  const toRedo = notice?.lost ?? [];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (productId === null || !saved || !dirty || busy) return;
+    const mine = changesOf(saved, { labelName: labelName.trim(), allergens, mayContain });
+    // Rifiutate prima e non toccate da questo salvataggio.
+    const others = toRedo.filter((l) => !mine.some((m) => m.id === l.id));
     setBusy(true);
     setError(null);
     try {
-      const updated = await updateProductLabelBackend(productId, { labelName, allergens, mayContain });
+      const updated = await updateProductLabelBackend(productId, {
+        ...(labelChanged && { labelName }),
+        ...(allergensChanged && {
+          allergens, mayContain, seenAllergens: saved.allergens, seenMayContain: saved.mayContain,
+        }),
+      });
       setChanged(true);
       show(updated);
-      // Ancora da confermare: la finestra resta aperta sul secondo passo.
-      if (updated.verifiedAt) onSaved();
+      const lost = others.filter((l) => l.missingIn(updated));
+      const text = [
+        !allergensChanged && !(sameTags(updated.allergens, saved.allergens) && sameTags(updated.mayContain, saved.mayContain))
+          && 'Nome salvato. Nel frattempo qualcun altro ha cambiato gli allergeni di questo prodotto: ricontrolla l\'elenco prima di confermare.',
+        lost.length > 0 && 'Queste altre tue modifiche non sono ancora state salvate.',
+      ].filter(Boolean).join(' ');
+      setNotice(text ? { text, lost } : null);
+      // Ancora da confermare, o con modifiche da rifare: la finestra resta aperta.
+      if (updated.verifiedAt && lost.length === 0) onSaved();
     } catch (err) {
-      setError(describeApiError(err, 'Impossibile salvare il prodotto'));
+      const fresh = isAllergensChanged(err) ? await getProductLabelBackend(productId).catch(() => null) : null;
+      if (fresh) {
+        const lost = [...others, ...mine].filter((l) => l.missingIn(fresh));
+        setNotice({
+          text: `Qualcun altro ha cambiato gli allergeni di questo prodotto mentre la finestra era aperta. Ora vedi l'elenco aggiornato. ${lost.length > 0
+            ? 'Le tue modifiche non sono state salvate.'
+            : 'Le tue modifiche ci sono già.'}`,
+          lost,
+        });
+        show(fresh);
+      } else {
+        // Anche il conflitto senza rilettura: le scelte restano a schermo e "Salva" riprova.
+        setError(describeApiError(err, 'Impossibile salvare il prodotto'));
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const handleConfirm = async () => {
-    if (productId === null || !saved || dirty || busy) return;
+    if (productId === null || !saved || dirty || busy || toRedo.length > 0) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await confirmProductAllergensBackend(productId, {
         allergens: saved.allergens, mayContain: saved.mayContain, noAllergens,
       });
       onSaved();
-    } catch (err: any) {
+    } catch (err) {
       setError(describeApiError(err, 'Impossibile confermare gli allergeni'));
       // Elenco cambiato da un altro dispositivo: si mostra quello nuovo, da ricontrollare.
-      if (err?.response?.data?.detail?.code === 'allergens_changed') {
+      if (isAllergensChanged(err)) {
         try {
           show(await getProductLabelBackend(productId));
         } catch {
@@ -163,6 +240,7 @@ export function ProductLabelModal({
               id="product-label-name"
               value={labelName}
               onChange={(e) => setLabelName(e.target.value)}
+              disabled={busy}
               placeholder={name}
               maxLength={200}
               className="w-full px-3 py-2 border border-gray-300 dark:border-brand-600 rounded-xl bg-white dark:bg-brand-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
@@ -187,6 +265,7 @@ export function ProductLabelModal({
                       aria-label={`Contiene ${ALLERGEN_NAMES[code]}`}
                       checked={allergens.includes(code)}
                       onChange={() => toggle(allergens, setAllergens, code)}
+                      disabled={busy}
                     />
                   </td>
                   <td className="py-1 text-center">
@@ -195,6 +274,7 @@ export function ProductLabelModal({
                       aria-label={`Può contenere ${ALLERGEN_NAMES[code]}`}
                       checked={mayContain.includes(code)}
                       onChange={() => toggle(mayContain, setMayContain, code)}
+                      disabled={busy}
                     />
                   </td>
                 </tr>
@@ -221,20 +301,37 @@ export function ProductLabelModal({
               </p>
               {saved.allergens.length === 0 && (
                 <label className="flex items-center gap-2 min-h-[44px]">
-                  <input type="checkbox" checked={noAllergens} onChange={(e) => setNoAllergens(e.target.checked)} />
+                  <input type="checkbox" checked={noAllergens} onChange={(e) => setNoAllergens(e.target.checked)} disabled={busy} />
                   Non contiene nessuno dei 14 allergeni
                 </label>
               )}
             </div>
           )}
 
+          {notice && (
+            <div role="alert" data-testid="allergens-conflict" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200">
+              <p>{notice.text}</p>
+              {toRedo.length > 0 && (
+                <>
+                  <ul className="mt-2 list-disc pl-5 break-words">
+                    {toRedo.map((l) => <li key={l.id}>{l.text}</li>)}
+                  </ul>
+                  <p className="my-2">
+                    Se servono ancora, rifalle e salva. Altrimenti tocca «Non servono più».
+                    {!saved.verifiedAt && ' Solo dopo puoi confermare gli allergeni.'}
+                  </p>
+                  <Button type="button" variant="secondary" onClick={() => setNotice(null)} disabled={busy}>Non servono più</Button>
+                </>
+              )}
+            </div>
+          )}
           {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={close}>{dirty ? 'Annulla' : 'Chiudi'}</Button>
+            <Button type="button" variant="secondary" onClick={close} disabled={busy}>{dirty ? 'Annulla' : 'Chiudi'}</Button>
             {dirty ? (
               <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Salvataggio…' : 'Salva'}</Button>
             ) : !saved.verifiedAt && (
-              <Button type="button" variant="primary" onClick={handleConfirm} disabled={busy || (saved.allergens.length === 0 && !noAllergens)}>
+              <Button type="button" variant="primary" onClick={handleConfirm} disabled={busy || toRedo.length > 0 || (saved.allergens.length === 0 && !noAllergens)}>
                 {busy ? 'Conferma in corso…' : 'Confermo gli allergeni'}
               </Button>
             )}

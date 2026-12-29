@@ -225,6 +225,36 @@ describe('Dettaglio ricetta', () => {
     expect(screen.getByRole('button', { name: 'Verifica Farina 00' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Prepara etichetta' })).toBeNull();
   });
+
+  it('D58: confermati da un altro dispositivo → chiudere la finestra senza salvare sblocca la pagina', async () => {
+    vi.mocked(repo.getRecipeBackend).mockResolvedValueOnce(flour(true)).mockResolvedValueOnce(flour(false)).mockResolvedValue(flour(true));
+    vi.mocked(repo.createPreparationBackend).mockRejectedValue(httpError(409, {
+      code: 'allergens_unverified', message: 'Allergeni da verificare: Farina 00.', products: [{ id: 11, name: 'Farina 00' }],
+    }));
+    vi.mocked(repo.getProductLabelBackend).mockResolvedValue({ ...flourLabel, verifiedAt: '2026-12-27T10:00:00Z', verifiedByName: 'anna' });
+    renderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepara e stampa etichetta' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepara etichetta' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Verifica Farina 00' }));
+    expect(await screen.findByTestId('allergens-state')).toHaveTextContent('Allergeni confermati il');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByTestId('allergens-to-verify')).toBeNull());
+    expect(screen.queryByText('Da verificare')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Prepara e stampa etichetta' })).toBeEnabled();
+  });
+
+  it('D58: finestra chiusa senza rete → la ricetta resta a schermo, senza ricaricarla', async () => {
+    vi.mocked(repo.getRecipeBackend).mockResolvedValueOnce(flour(false)).mockRejectedValue(new Error('Network Error'));
+    vi.mocked(repo.getProductLabelBackend).mockRejectedValue(new Error('Network Error'));
+    renderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Verifica Farina 00' }));
+    await screen.findByTestId('product-label-load-error');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Chiudi' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByTestId('product-label-load-error')).toBeNull());
+    expect(screen.queryByTestId('recipe-error')).toBeNull();
+    expect(screen.getByTestId('allergens-to-verify')).toBeInTheDocument();
+    expect(repo.getRecipeBackend).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Etichette', () => {
