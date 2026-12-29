@@ -200,8 +200,9 @@ class Supplier(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     products: Mapped[list["Product"]] = relationship("Product", back_populates="supplier")
-    lots: Mapped[list["Lot"]] = relationship("Lot", back_populates="supplier")
-    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="supplier")
+    # passive_deletes="all": eliminando il fornitore l'ORM non azzera i collegamenti, decide la FK (D67).
+    lots: Mapped[list["Lot"]] = relationship("Lot", back_populates="supplier", passive_deletes="all")
+    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="supplier", passive_deletes="all")
 
 
 class Product(Base):
@@ -269,7 +270,7 @@ class Lot(Base):
         Integer, ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     supplier_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer, ForeignKey("suppliers.id", ondelete="RESTRICT"), nullable=True, index=True
     )
     quantity: Mapped[float] = mapped_column(QuantityType(), nullable=False, default=0.0)
     expiry_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
@@ -281,7 +282,7 @@ class Lot(Base):
 
     product: Mapped["Product"] = relationship("Product", back_populates="lots")
     supplier: Mapped[Optional["Supplier"]] = relationship("Supplier", back_populates="lots")
-    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="lot")
+    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="lot", passive_deletes="all")
 
     __table_args__ = (
         UniqueConstraint("product_id", "lot_number", name="uq_lots_product_id_lot_number"),
@@ -296,6 +297,8 @@ class Movement(Base):
     Riferisce un prodotto obbligatorio, un fornitore e un lotto opzionali.
     I tipi minimi sono IN (entrata) e OUT (uscita).
     Non introduce calcoli automatici di giacenza.
+    Un movimento non si elimina né si riscrive: si annulla (voided_at, voided_by, void_reason, D67).
+    Ogni calcolo di giacenza esclude i movimenti annullati.
     """
     __tablename__ = "movements"
 
@@ -304,17 +307,26 @@ class Movement(Base):
         Integer, ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     supplier_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer, ForeignKey("suppliers.id", ondelete="RESTRICT"), nullable=True, index=True
     )
     lot_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("lots.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer, ForeignKey("lots.id", ondelete="RESTRICT"), nullable=True, index=True
     )
     type: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
     quantity: Mapped[float] = mapped_column(QuantityType(), nullable=False)
     note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     document_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer, ForeignKey("documents.id", ondelete="RESTRICT"), nullable=True, index=True
     )
+    # Chi l'ha registrato; NULL = sconosciuto (movimenti precedenti alla migrazione 016).
+    created_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL", name="fk_movements_created_by_users"), nullable=True
+    )
+    voided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_by: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL", name="fk_movements_voided_by_users"), nullable=True
+    )
+    void_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -329,6 +341,7 @@ class Movement(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0 AND quantity <> 'NaN'", name="ck_movements_quantity_positive"),
         CheckConstraint("type IN ('IN', 'OUT')", name="ck_movements_type_in_out"),
+        CheckConstraint("(voided_at IS NULL) = (void_reason IS NULL)", name="ck_movements_void_reason"),
     )
 
 
@@ -369,7 +382,7 @@ class Document(Base):
     )
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="document")
+    movements: Mapped[list["Movement"]] = relationship("Movement", back_populates="document", passive_deletes="all")
 
     __table_args__ = (
         CheckConstraint(
