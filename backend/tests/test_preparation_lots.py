@@ -499,6 +499,23 @@ class TestConcurrency:
             await s1.commit()
         assert _code(await asyncio.wait_for(task, timeout=15)) == "lot_load_voided"
 
+    async def test_lot_moved_to_another_product_waits_for_an_unload_without_deadlock(self, live_client):  # noqa: F811
+        """Lo scarico blocca prima il prodotto e poi il lotto: chi sposta il lotto non deve tenerlo già bloccato."""
+        from app.api.v1.movements import _lock_stock_buckets
+        from app.database import AsyncSessionLocal
+
+        data = await _committed()
+        lot, product_id = data["free"], await _other_product()
+        async with AsyncSessionLocal() as s1:
+            await _lock_stock_buckets(s1, {(product_id, None)})
+            task = asyncio.create_task(live_client.patch(f"/api/v1/lots/{lot.id}", json={"product_id": product_id}))
+            await asyncio.sleep(1.0)
+            assert not task.done()
+            await _lock_stock_buckets(s1, {(None, lot.id)})
+            await s1.commit()
+        r = await asyncio.wait_for(task, timeout=15)
+        assert r.status_code == 200 and r.json()["product_id"] == product_id
+
     async def test_two_corrections_only_one_wins(self, live_client):  # noqa: F811
         data = await _committed()
         lot, free, product = data["lot"], data["free"], data["product"]

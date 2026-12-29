@@ -129,20 +129,25 @@ async def update_lot(
     db: AsyncSession = Depends(get_db),
 ) -> LotResponse:
     """Update an existing lot. Il prodotto non cambia più se il lotto ha movimenti o preparazioni (D69)."""
+    # Prima il prodotto e poi il lotto, come movimenti e preparazioni: scrivere il prodotto nel lotto lo
+    # blocca comunque (chiave esterna), e nell'ordine inverso ci sarebbe uno stallo con uno scarico.
+    product_missing = False
+    if lot_in.product_id is not None:
+        product = await db.execute(
+            select(Product.id).where(Product.id == lot_in.product_id).with_for_update(read=True, key_share=True)
+        )
+        product_missing = product.first() is None
     # Riga bloccata: un movimento o una preparazione nello stesso istante si vede nei controlli qui sotto.
     result = await db.execute(select(Lot).where(Lot.id == lot_id).with_for_update())
     lot = result.scalar_one_or_none()
     if not lot:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lotto non trovato")
 
-    # Validate product exists if being changed
-    if lot_in.product_id is not None:
-        result = await db.execute(select(Product).where(Product.id == lot_in.product_id))
-        if result.scalar_one_or_none() is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Prodotto di riferimento non esistente",
-            )
+    if product_missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Prodotto di riferimento non esistente",
+        )
 
     # Validate supplier exists if being changed
     if lot_in.supplier_id is not None:
