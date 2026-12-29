@@ -699,6 +699,15 @@ toccato "Aggiorna ora". I movimenti già registrati non dicono chi li ha fatti; 
 dell'update non tornano. Il rollback non cambia le giacenze: per ogni movimento annullato aggiunge quello
 opposto, con una nota che dice chi, quando e perché; si perde solo chi ha registrato i movimenti.
 
+**Update alla migrazione 017 (lotti nelle preparazioni)**: preparando un'etichetta l'app chiede quali lotti si
+stanno usando. Nessuno è già scelto e non è obbligatorio: se manca un lotto, o è scaduto, l'app lo elenca e si
+può preparare lo stesso. Le giacenze non cambiano e l'etichetta stampata è quella di prima. La pagina nuova
+"Tracciabilità" trova le etichette partendo dal lotto del fornitore; i lotti dimenticati si aggiungono da lì. Le
+preparazioni fatte prima dell'update non hanno lotti: si possono indicare a mano, tranne quelle importate dal
+vecchio archivio. Un telefono con l'app non aggiornata prepara senza indicare lotti: va toccato "Aggiorna ora".
+Il rollback conserva i lotti indicati, che tornano visibili al prossimo update; intanto la versione precedente
+non li mostra e lascia eliminare un lotto senza movimenti anche se era indicato: in quel caso la sua riga si perde.
+
 ### 9.3 Rollback
 
 ```bash

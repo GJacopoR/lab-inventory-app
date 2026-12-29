@@ -17,6 +17,7 @@ src/
 │   ├── RecipeDetail.tsx  # Preparation workflow + inline label preview
 │   ├── Documents.tsx     # OCR-assisted intake
 │   ├── Labels.tsx        # Label archive + shared preview modal
+│   ├── Traceability.tsx  # From a lot number to the labels and back, correction of the lots (D69)
 │   ├── Settings.tsx      # Backup/restore UI
 │   ├── MigrationPage.tsx # Admin-only migration Dexie → PostgreSQL
 │   └── Login.tsx         # Auth entry
@@ -32,6 +33,7 @@ src/
 │   ├── productRepository.ts      # Product: backend-first (PostgreSQL source, IndexedDB cache)
 │   ├── recipeRepository.ts
 │   ├── supplierRepository.ts     # Supplier: backend-first (PostgreSQL source, IndexedDB cache)
+│   ├── traceabilityRepository.ts # Lots of a preparation and search by lot (D69): backend only, no cache
 │   └── lotRepository.ts          # Lot: backend-first write-through (PostgreSQL source, IndexedDB cache)
 └── domain/               # Domain types (recipeTypes.ts, inventoryTypes.ts, documentTypes.ts)
 ```
@@ -46,7 +48,7 @@ src/
 ## Label/Recipe/Flow
 
 1. **RecipeDetail**: View recipe (from `GET /api/v1/recipes/{id}`), click "Prepara e stampa etichetta"
-2. **Modal**: Enter quantity, production date (today each time the modal opens, editable; a date already changed is kept when the server refused for unverified allergens), shelf life, storage; the resulting expiry is shown before confirming (D43, `src/util/labelDates.ts`)
+2. **Modal**: Enter quantity, production date (today each time the modal opens, editable; a date already changed is kept when the server refused for unverified allergens), shelf life, storage; the resulting expiry is shown before confirming (D43, `src/util/labelDates.ts`). "Lotti usati" asks which lots went in; missing or expired ones are listed in a confirmation, never a block (D69)
 3. **Create**: `POST /api/v1/recipes/{id}/preparations` (`recipeBackendRepository.createPreparationBackend`); the server computes lot code, expiry, operator, plant code and the label snapshot (PR-12b; before PR-12b the preparation was saved in IndexedDB)
 4. **Redirect**: Navigate to `/labels?prep=<id>` (backend preparation id)
 5. **Labels page**: Auto-opens preview modal once per `?prep=` id and, once the server has confirmed that the preparation is not voided (`useLabelPreview`, D67), triggers `window.print()` after 500ms, once. "Chiudi" removes `?prep=` with `navigate('/labels', { replace: true })`, so the modal does not reopen and Back does not return to it (D39)
@@ -263,6 +265,24 @@ stock changes, and the label snapshot and the printed label do not contain the l
 - **Downgrade** keeps the rows in the snapshot of each preparation (key `ingredientLots`, ignored by the
   previous version); the next upgrade moves them back, except those of lots deleted meanwhile.
 
+In the app:
+
+- **Choice** (`src/components/IngredientLots.tsx`, preparation form and "Correggi lotti"): one group per
+  ingredient with the lots in stock, **none preselected**, not even a single one. The first 5 are shown, then
+  "Mostra altri N"; "Altri lotti" searches every lot of the product (`usable=true`), because stock is not
+  consumed by preparations and a lot really used may have none on paper. If the lots cannot be read the
+  preparation can still be made. After a refusal about a lot the window keeps what was typed, reads the lots
+  again and marks the refused ones; the choice also survives a refusal for the allergens, and is emptied when
+  the form is closed. A lot that expired after the production day is not a warning.
+- **`/traceability`** (`src/pages/Traceability.tsx`, every role): the state is in the URL (`?q=`, `?lot=<id>`,
+  `?preparation=<id>`), so Back works. Typing replaces the history entry, opening a result adds one. The view of a
+  lot warns above the lists when valid preparations with that product have no lot recorded, and always says what
+  was not checked: it never states that a lot was not used. Lots in Inventory and Catalog ("Dove è stato usato") and
+  preparations in Labels and RecipeDetail ("Lotti usati") link here, never through `/labels?prep=`, which prints.
+- **Correction** (`src/components/CorrectLots.tsx`, `canEdit`): sends the lots read when the window was opened. On
+  409 `lots_changed` the preparation is read again and the window shows what is recorded now, keeps the user's
+  choice and saves it only on a second tap.
+
 ## Backend-First: Suppliers and Products (M1B-B-SYNC-1)
 
 Starting with M1B-B-SYNC-1, `suppliers` and `products` use PostgreSQL as the source of truth, exposed via REST API under `/api/v1/suppliers` and `/api/v1/products`. IndexedDB is a read-only cache in the `cache_suppliers` / `cache_products` tables (see "Backend cache rules").
@@ -364,7 +384,7 @@ Rules:
 - Layout (D38): below `md` products and their "Lotti con giacenza" are stacked cards (lot number, quantity, expiry, supplier) that wrap long values and never exceed the screen; from `md` up both are tables. Dates use the app language (`it-IT`), not the device locale. Covered by `tests/e2e/inventory-mobile.spec.ts` on the `mobile-iphone` and `mobile-android` Playwright projects.
 - `lot_count` and `earliest_expiry` count only lots with positive stock; products whose stock is zero are not listed.
 - `Lot.quantity` is **not** stock: a lot created via `POST /lots` without movements does not appear (column still disconnected, audit D08 → PR-9).
-- The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>` and, with `canEdit`, to the product in the catalog (`/catalog?product=<id>`). The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
+- The page has **no write actions**: lots are created by `create-lots` from Documents, loads and unloads from Movements. The detail links to `/movements?product_id=<id>` and, with `canEdit`, to the product in the catalog (`/catalog?product=<id>`); each lot links to `/traceability?lot=<id>` (D69). The local lot form (`LotFormModal`), the local movement history and the "+ Nuovo prodotto" local item form were removed.
 - Recipes and Labels read products and stock from the backend since PR-12b; the local inventory tables are legacy data, written only by the development seed.
 
 ## Catalog: products, suppliers and lots (D68)

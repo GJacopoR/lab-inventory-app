@@ -17,7 +17,7 @@ See `README.md` for key commands and `docs/runbook.md` for the full command chec
 - **Repositories**: `src/repositories/` - productRepository, supplierRepository, lotRepository (backend-first write-through), backupRepository (export/import, validation)
 - **PWA config**: `vite.config.mts` - base path via GITHUB_PAGES env var
 - **Backup**: `src/repositories/backupRepository.ts` (export/import, validation)
-- **Pages**: `src/pages/` - Dashboard, Inventory, Movements, Catalog, Recipes, Labels, Settings, Documents, Migration
+- **Pages**: `src/pages/` - Dashboard, Inventory, Movements, Catalog, Recipes, Labels, Traceability, Settings, Documents, Migration
 
 **Key flows**: See `docs/architecture.md` for diagram of label preview flow.
 
@@ -120,6 +120,7 @@ Permission checks use `useCapabilities()` hook which reads from `AuthContext`. E
 - Documents "Carica documento" (upload → OCR → review → crea lotti, `DocumentReviewPanel`): `canCreate` required (invisible for lettura)
 - Recipes create button: `canCreate` required
 - Recipe preparation form: `canCreate` required
+- Traceability (`/traceability`, D69): read for every role; "Correggi lotti" of a preparation `canEdit`, never on voided or imported ones
 - Allergens window (`ProductLabelModal`): save and confirm need `canEdit` (operatore, admin); lettura gets 403
 - Documents: delete a document in `ocr_error` (panel "Elimina documento" and history "Elimina"): `canCreate`; any other document only `canDelete` (backend `DELETE /documents/{id}`, D42), and nobody deletes one from which goods were loaded (409, D67)
 - Movements "Annulla movimento" and Labels "Annulla preparazione" (`VoidDialog`, reason required): `canDelete`. Lots and suppliers with movements are never deleted (409, D67)
