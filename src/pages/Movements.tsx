@@ -150,6 +150,8 @@ export const MovementsPage: React.FC = () => {
 
   // Scarta le risposte di un caricamento superato da uno più recente (cambio di filtro).
   const requestSeq = useRef(0);
+  // La giacenza si rilegge anche da sola, a ogni annullamento: conta l'ultima richiesta partita.
+  const stockSeq = useRef(0);
 
   const fetchPage = useCallback(
     (beforeId?: number) =>
@@ -167,12 +169,14 @@ export const MovementsPage: React.FC = () => {
   /** Giacenza derivata per il filtro corrente: via apiClient (token + refresh), errore visibile. */
   const loadStock = useCallback(async () => {
     const seq = requestSeq.current;
+    const stockRequest = ++stockSeq.current;
+    const superseded = () => seq !== requestSeq.current || stockRequest !== stockSeq.current;
     try {
       setStockError(null);
       const rows = await getStockFromBackend({ product_id: filterProduct, lot_id: filterLot });
-      if (seq === requestSeq.current) setStock(rows);
+      if (!superseded()) setStock(rows);
     } catch (err: any) {
-      if (seq !== requestSeq.current) return;
+      if (superseded()) return;
       setStock([]);
       setStockError(readError(err, 'Impossibile caricare la giacenza'));
     }

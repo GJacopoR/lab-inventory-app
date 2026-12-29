@@ -379,6 +379,25 @@ describe('Movimenti: annullamento (D67)', () => {
     expect(screen.getByText('Movimento annullato.')).toBeInTheDocument();
   });
 
+  it('due annullamenti di fila: la risposta lenta del primo non riporta la giacenza di prima', async () => {
+    const total = (quantity: number) => [{ product_id: 7, lot_id: null, quantity, movements_count: 1, last_movement_at: null }];
+    const answers: ((rows: ReturnType<typeof total>) => void)[] = [];
+    list.mockResolvedValue([mov(2, { quantity: 10 }), mov(1, { quantity: 10 })]);
+    vi.mocked(repo.getStockFromBackend).mockResolvedValueOnce(total(20))
+      .mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    voidMovement.mockResolvedValue(voided);
+    renderPage();
+    for (const left of [1, 0]) {
+      await openDialog();
+      confirm('carico doppio');
+      await waitFor(() => expect(screen.queryAllByRole('button', { name: 'Annulla movimento' })).toHaveLength(left));
+    }
+    expect(answers).toHaveLength(2);
+    await act(async () => answers[1](total(0)));
+    await act(async () => answers[0](total(10)));
+    expect(screen.getByTestId('stock-total')).toHaveTextContent(/^0[,.]00$/);
+  });
+
   it('merce già usata: il rifiuto resta nella finestra; alla chiusura l\'elenco si rilegge', async () => {
     voidMovement.mockRejectedValue(httpError(409, {
       code: 'insufficient_stock', message: 'Impossibile annullare il carico: questa merce è già stata usata (ne restano 4, da togliere 10). Annulla prima gli scarichi.',
