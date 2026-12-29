@@ -20,6 +20,7 @@ from app.schemas.movement import (
     StockItem,
     StockByDocument,
 )
+from app.units import canonical_unit
 
 VALID_MOVEMENT_TYPES = {"IN", "OUT"}
 
@@ -338,15 +339,35 @@ async def create_movement(
     current_user: User = Depends(require_capability(CapabilityEnum.CAN_CREATE)),
     db: AsyncSession = Depends(get_db),
 ) -> MovementResponse:
-    """Create a new movement."""
-    _validate_movement_type(movement_in.type)
+    """Create a new movement.
 
-    # Validate product exists (mandatory)
-    result = await db.execute(select(Product).where(Product.id == movement_in.product_id))
-    if result.scalar_one_or_none() is None:
+    `unit` è l'unità vista da chi scrive la quantità: se intanto è cambiata il movimento è rifiutato
+    con 409, mai convertito (D70). Assente = nessun controllo (telefoni con l'app precedente).
+    """
+    _validate_movement_type(movement_in.type)
+    movement_type = movement_in.type.upper()
+    if movement_type == "OUT":
+        # Lock di uno scarico presi subito e non dopo il KEY SHARE qui sotto: due scarichi che lo
+        # avessero entrambi si aspetterebbero a vicenda per passare a FOR UPDATE (deadlock).
+        await _lock_stock_buckets(db, {(movement_in.product_id, movement_in.lot_id)})
+
+    # Validate product exists (mandatory). FOR KEY SHARE: l'unità letta qui non cambia fino al commit (D70).
+    result = await db.execute(
+        select(Product.id, Product.default_unit)
+        .where(Product.id == movement_in.product_id)
+        .with_for_update(read=True, key_share=True)
+    )
+    product = result.first()
+    if product is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Prodotto di riferimento non esistente",
+        )
+    if movement_in.unit is not None and canonical_unit(movement_in.unit) != canonical_unit(product.default_unit):
+        raise _conflict(
+            "product_unit_changed",
+            f"L'unità di questo prodotto è cambiata da {movement_in.unit.strip()} a {product.default_unit.strip()} "
+            "mentre la finestra era aperta: controlla la quantità e salva di nuovo.",
         )
 
     # Validate supplier exists if provided (optional)
@@ -358,22 +379,31 @@ async def create_movement(
                 detail="Fornitore di riferimento non esistente",
             )
 
-    # Validate lot exists if provided (optional)
+    # Validate lot exists if provided (optional). Di un altro prodotto falserebbe la giacenza per (prodotto, lotto).
     if movement_in.lot_id is not None:
-        result = await db.execute(select(Lot).where(Lot.id == movement_in.lot_id))
-        if result.scalar_one_or_none() is None:
+        result = await db.execute(
+            select(Lot.product_id).where(Lot.id == movement_in.lot_id).with_for_update(read=True, key_share=True)
+        )
+        lot_product_id = result.scalar_one_or_none()
+        if lot_product_id is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Lotto di riferimento non esistente",
             )
+        if lot_product_id != movement_in.product_id:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "lot_not_of_product",
+                    "message": "Questo lotto è di un altro prodotto: scegli un lotto del prodotto indicato.",
+                },
+            )
 
     await _validate_document_ref(db, movement_in.document_id)
 
-    movement_type = movement_in.type.upper()
     if movement_type == "OUT":
         # Scarico: blocco con 409 se supera la giacenza della stessa riga (prodotto, lotto).
-        # Il lock serializza gli scarichi concorrenti fino al commit.
-        await _lock_stock_buckets(db, {(movement_in.product_id, movement_in.lot_id)})
+        # Il lock preso all'inizio serializza gli scarichi concorrenti fino al commit.
         available = await _bucket_stock(db, movement_in.product_id, movement_in.lot_id)
         if round(movement_in.quantity, STOCK_DECIMALS) > round(available, STOCK_DECIMALS):
             raise _insufficient_stock(
