@@ -691,6 +691,12 @@ oppure "Senza scadenza". Un telefono con l'app non aggiornata riceve un rifiuto 
 "Aggiorna ora". I lotti già caricati senza data risultano "Non indicata" in Inventario. Il rollback toglie
 solo la scelta "Senza scadenza"; date, fornitori e giacenze restano.
 
+**Update alla migrazione 016 (movimenti annullati)**: i movimenti non si eliminano più, un amministratore li
+annulla con un motivo. Su un telefono con l'app non aggiornata "Elimina" viene rifiutato con un messaggio: va
+toccato "Aggiorna ora". I movimenti già registrati non dicono chi li ha fatti; quelli eliminati prima
+dell'update non tornano. Il rollback non cambia le giacenze: per ogni movimento annullato aggiunge quello
+opposto, con una nota che dice chi, quando e perché; si perde solo chi ha registrato i movimenti.
+
 ### 9.3 Rollback
 
 ```bash

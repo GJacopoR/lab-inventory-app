@@ -267,11 +267,12 @@ Tentativi di scriverli vengono ignorati.
 ### DELETE /documents/{id}
 
 Elimina il documento e il suo file (il file resta se è fuori da `UPLOAD_DIR` o se lo usa anche un
-altro documento, D55). `canDelete` (admin): qualsiasi documento. `canCreate`
+altro documento, D55). Il file si toglie solo dopo il commit. `canDelete` (admin): qualsiasi documento
+senza merce caricata. `canCreate`
 (operatore): **solo** un documento in `ocr_error` (D42, nessun lotto collegato); per gli altri
 **403** "Puoi eliminare solo i documenti con errore OCR; per gli altri serve un amministratore.".
-Ruolo lettura: 403. Documento inesistente: 404. I movimenti che lo citano restano
-(`document_id` → `NULL`).
+Ruolo lettura: 403. Documento inesistente: 404. Documento `linked`, o citato da un movimento anche
+annullato: **409** `{"code": "document_in_use", "message"}`, riga e file restano (D67).
 
 ---
 
@@ -351,7 +352,7 @@ lettura, 401 se non autenticato.
 | Né `expiryDate` né `noExpiry` | 422 `expiry_missing` con `lineIndex`: nessun lotto creato |
 | `expiryDate` e `noExpiry` insieme | 422 `expiry_conflict` con `lineIndex` |
 | `quantity` non finita, con più di 3 decimali o ≥ 10^11 | 422 (errore di validazione Pydantic) |
-| `lotNumber` già esistente per quel prodotto | 409 "Riga N: lotto già esistente '...'" (N conta da 1, come le schede della revisione) |
+| `lotNumber` già esistente per quel prodotto (salvo che i suoi movimenti siano tutti annullati, sotto) | 409 "Riga N: lotto già esistente '...'" (N conta da 1, come le schede della revisione) |
 | `newProduct.sku` già usato da un altro prodotto | 409 con `lineIndex` ("Riga N: SKU già esistente '...'") |
 | più di 500 item | 422 |
 | `productId` + `newProduct` entrambi presenti | 422 con `lineIndex` |
@@ -402,6 +403,10 @@ vincolo copre la gara tra due documenti diversi elaborati in parallelo con lo st
 **409** "Riga N: lotto già esistente" e la sua transazione viene annullata per intero
 (nessun prodotto, lotto o movimento creato; il documento resta `reviewed`).
 
+Un lotto che ha movimenti, tutti annullati, si riusa (D67): stessa riga in `lots`, con quantità, fornitore
+e scadenza del carico nuovo. Così un carico sbagliato si annulla e si rifà con lo stesso numero di lotto,
+da un nuovo caricamento del documento (quello vecchio resta `linked`).
+
 ### Lock ottimistico
 La transizione `reviewed` → `linked` è atomica:
 ```sql
@@ -422,17 +427,18 @@ modificate da questo endpoint.
 
 - **Errori strutturati**: alcuni 409 hanno `detail` come oggetto `{ "code": ..., "message": ... }` (più campi specifici). Il frontend mostra `detail.message` (`apiErrorMessage` in `src/util/online.ts`).
 - **`integrity_conflict`** (409): qualunque violazione di vincolo DB non gestita dall'endpoint. La transazione viene annullata e la risposta non contiene SQL né nomi di tabelle o vincoli.
-- **Movimenti** (`POST/PATCH/DELETE /api/v1/movements`), regola di giacenza (decisione Q3):
+- **Movimenti** (`POST /api/v1/movements`, `POST /api/v1/movements/{id}/void`), regola di giacenza (decisione Q3):
   - uno scarico (`OUT`) oltre la giacenza → **409** `{"code": "insufficient_stock", "message", "available", "requested"}`;
   - la giacenza è quella di `GET /movements/stock` per la stessa coppia (prodotto, lotto): IN − OUT, confronto arrotondato a 6 decimali. Uno scarico **senza lotto** usa solo i movimenti senza lotto; la merce caricata su un lotto va scaricata indicando il lotto (altrimenti la riga senza lotto di `/stock` diventerebbe negativa);
-  - `PATCH` (quantità, tipo, prodotto, lotto) e `DELETE` di un carico sono rifiutati con lo stesso 409 se una riga di giacenza diventerebbe negativa (`requested` = riduzione richiesta, `available` = giacenza attuale della riga);
+  - l'annullamento di un carico è rifiutato con lo stesso 409 se la riga di giacenza diventerebbe negativa (`requested` = quantità del carico, `available` = giacenza attuale della riga);
   - gli scarichi concorrenti sono serializzati con `SELECT ... FOR UPDATE` sulla riga del prodotto e del lotto, nella stessa transazione;
   - `document_id` inesistente → **400** "Documento di riferimento non esistente" (come prodotto, fornitore e lotto di riferimento inesistenti nello stesso endpoint).
-- **`DELETE /api/v1/products/{id}`** con lotti o movimenti → **409** `{"code": "product_in_use", "message"}` (prima: 500).
+- **Annullamento dei movimenti (D67)**: `POST /movements/{id}/void` con `{"reason": "..."}` (`canDelete`; 3-500 caratteri senza gli spazi ai bordi, altrimenti **422**) → movimento con `voided_at`, `voided_by_name`, `void_reason`; già annullato → **409** `movement_voided`. Un movimento annullato non conta in nessuna giacenza né in `movements_count`. `DELETE /movements/{id}` risponde sempre **409** `movement_void_required`. `PATCH /movements/{id}` cambia solo `note` (**409** `movement_voided` su un annullato); un valore diverso negli altri campi → **409** `movement_immutable`, uno uguale è accettato. `created_by_name` è chi ha registrato il movimento (`null` prima della migrazione 016).
+- **`DELETE /api/v1/products/{id}`** con lotti o movimenti → **409** `{"code": "product_in_use", "message"}` (prima: 500). Allo stesso modo `DELETE /lots/{id}` con movimenti, anche annullati → `lot_in_use`, e `DELETE /suppliers/{id}` con lotti o movimenti → `supplier_in_use` (D67).
 - **Vincoli DB (PR-9, migrazione 012, audit D08)**: `UNIQUE (product_id, lot_number)` sui lotti; SKU univoco quando valorizzato (indice parziale: `NULL` e stringa vuota restano ripetibili; il confronto è esatto, maiuscole e spazi contano); `movements.quantity > 0`; `movements.type IN ('IN','OUT')`; `lots.quantity >= 0`; `documents.status` in `draft, saved, processing, ocr_done, ocr_error, reviewed, linked`. Le violazioni che arrivano dall'API (es. `POST /lots` con un numero di lotto già usato per il prodotto, `POST`/`PATCH /products` con uno SKU già usato, `PATCH /lots` che rinomina su un lotto esistente) → **409** `integrity_conflict`, mai 500.
 - **Quantità** (lotti, movimenti, create-lots): nel DB `numeric(14,3)`, nel JSON **numeri** (es. `10.5`, mai `"10.5"`), in ingresso e in uscita, in tutte le risposte (lotti, movimenti, `/movements/stock`, `/movements/stock-by-document`, `/inventory`, create-lots). In ingresso: finite, al massimo 3 decimali e meno di 11 cifre intere, altrimenti **422**; il rumore della virgola mobile viene arrotondato a 3 decimali.
-- **`PATCH /api/v1/lots/{id}`**: `quantity` è la quantità iniziale del lotto e non entra nella giacenza (che si ricava dal ledger). Se il lotto ha già movimenti, una `quantity` diversa da quella attuale → **409** `{"code": "lot_quantity_locked", "message"}`; la stessa quantità (payload completo) e gli altri campi restano modificabili. La giacenza si corregge con un movimento di rettifica.
-- **Liste paginate** (`GET` di prodotti, fornitori, lotti, documenti): ordinate per `id` crescente; `skip`/`limit` danno pagine senza duplicati né buchi. `GET /movements` è ordinata per `id` **decrescente** (dal più recente, D52) e accetta `before_id`: solo i movimenti con id minore, cioè la pagina dopo l'ultima riga ricevuta anche se intanto ne arrivano di nuovi. Ogni riga ha `created_at`, `product_name`, `product_unit`, `lot_number` e `supplier_name` (questi due `null` se assenti).
+- **`PATCH /api/v1/lots/{id}`**: `quantity` è la quantità iniziale del lotto e non entra nella giacenza (che si ricava dal ledger). Se il lotto ha già movimenti non annullati, una `quantity` diversa da quella attuale → **409** `{"code": "lot_quantity_locked", "message"}`; la stessa quantità (payload completo) e gli altri campi restano modificabili. La giacenza si corregge con un movimento di rettifica.
+- **Liste paginate** (`GET` di prodotti, fornitori, lotti, documenti): ordinate per `id` crescente; `skip`/`limit` danno pagine senza duplicati né buchi. `GET /movements` è ordinata per `id` **decrescente** (dal più recente, D52) e accetta `before_id`: solo i movimenti con id minore, cioè la pagina dopo l'ultima riga ricevuta anche se intanto ne arrivano di nuovi. Ogni riga ha `created_at`, `product_name`, `product_unit`, `lot_number` e `supplier_name` (questi due `null` se assenti), più `created_by_name`, `voided_at`, `voided_by_name` e `void_reason` (D67): gli annullati restano al loro posto, `include_voided=false` li esclude.
 
 ## 8. Configurazione backend
 | Variabile | Default | Descrizione |

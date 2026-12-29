@@ -16,6 +16,8 @@ Single `LabelPreviewModal` component in `src/components/ui/LabelPreviewModal.tsx
 - Labels page auto-triggers `window.print()` after 500ms when `?prep=` URL param present
 - No print, by button or automatic, while a new version of the app is waiting (D62, `printIfCurrent` in
   `src/util/appUpdate.ts`): the preview asks to update first (`docs/pwa-and-deploy.md`)
+- A voided preparation (D67, `voided` prop) shows a screen-only warning with author, date and reason; it is
+  not auto-printed and "Stampa etichetta" is disabled. The printed markup does not change
 - Two preview modes: inline modal (RecipeDetail) vs auto-modal + auto-print (Labels with param)
 
 ## Label content (audit D44, 2026-12-26)
