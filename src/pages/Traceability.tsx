@@ -332,7 +332,7 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
         <Preparations rows={preparations} linkTo={linkTo} lotNumber={lot.number} />
         <Shown shown={preparations.length} total={preparationsTotal} />
         <p data-testid="trace-limits" className={`${HINT_CLASS} [overflow-wrap:anywhere]`}>
-          {possibleTotal === 0 && `Dal ${since}, nessuna preparazione con ${lot.productName} è senza lotto o ne indica uno che non risulta arrivato. `}
+          {possibleTotal === 0 && `Dal ${since}, ${preparationsTotal > 0 ? "nessun'altra" : 'nessuna'} preparazione con ${lot.productName} è senza lotto o ne indica uno che non risulta arrivato. `}
           Non sono controllate le preparazioni senza lotto fatte prima {possibleTotal === 0 ? 'di quel giorno' : `del ${since}`}, quelle
           annullate e quelle del vecchio archivio: se non indicano questo lotto, qui non compaiono. Se la stessa merce è registrata
           anche con un altro prodotto, cerca anche lì.
@@ -372,7 +372,8 @@ const LotView: React.FC<{ id: number; linkTo: LinkTo }> = ({ id, linkTo }) => {
           <h2 className={H2_CLASS}>Potrebbero averlo usato</h2>
           <p className={HINT_CLASS}>
             Non hanno il lotto di {lot.productName}, oppure ne indicano uno con il carico annullato, che quel giorno non risultava
-            arrivato. Aprile e controlla: se ricordi quello giusto, indicalo.
+            arrivato. Aprile e controlla: se ricordi quello giusto, indicalo. Se era giusto quello che c&apos;è, toglilo, salva e
+            indicalo di nuovo.
           </p>
           <Preparations rows={possible} linkTo={linkTo} />
           <Shown shown={possible.length} total={possibleTotal} />

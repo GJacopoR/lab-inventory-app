@@ -277,6 +277,19 @@ describe('Un lotto', () => {
     expect(region('Usato in').getAllByRole('link')[0]).toHaveAttribute('href', '/traceability?preparation=1');
   });
 
+  it('carico annullato: la preparazione che lo indica è qui sopra, è il resto a essere a posto', async () => {
+    answers['/traceability/lots/7'] = lotTrace({
+      lot: { ...foundLot({ load_voided: true }), expired: false, stock: 0, unit: 'kg' },
+      loads: [load({ voided_at: '2026-12-28T08:00:00Z', voided_by_name: 'luca', void_reason: 'numero sbagliato' })],
+      preparations: [traced(1, { recorded_lot_number: 'F1-bis' })], preparations_total: 1,
+    });
+    open('?lot=7');
+    await screen.findByTestId('lot-trace');
+    expect(region('Lotto').getByText('Carico annullato: la merce non risulta arrivata.')).toBeInTheDocument();
+    expect(screen.getByTestId('trace-limits')).toHaveTextContent(
+      "Dal 27/12/2026, giorno del primo carico, nessun'altra preparazione con Farina 00 è senza lotto o ne indica uno che non risulta arrivato.");
+  });
+
   it.each([
     [1, 3, 'Altre 3 preparazioni con Farina 00 potrebbero averlo usato'],
     [0, 3, '3 preparazioni con Farina 00 potrebbero averlo usato'],
@@ -294,7 +307,8 @@ describe('Un lotto', () => {
     const data = region('Lotto').getByText('Giacenza');
     expect(screen.getByTestId('possible-warning').compareDocumentPosition(data), 'prima dei dati').toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(region('Potrebbero averlo usato').getAllByTestId('traced-preparation')).toHaveLength(possible);
-    expect(region('Potrebbero averlo usato').getByText(/^Non hanno il lotto di Farina 00, oppure ne indicano uno con il carico annullato/)).toBeInTheDocument();
+    expect(region('Potrebbero averlo usato').getByText(/^Non hanno il lotto di Farina 00, oppure ne indicano uno con il carico annullato/))
+      .toHaveTextContent(/Aprile e controlla: se ricordi quello giusto, indicalo\. Se era giusto quello che c'è, toglilo, salva e indicalo di nuovo\.$/);
     expect(screen.getByTestId('trace-limits')).toHaveTextContent(
       /^Non sono controllate le preparazioni senza lotto fatte prima del 27\/12\/2026, giorno del primo carico, quelle annullate/);
   });
