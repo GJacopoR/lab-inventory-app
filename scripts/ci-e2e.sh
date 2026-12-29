@@ -14,6 +14,9 @@ export JWT_SECRET E2E_ADMIN_PASSWORD
 export E2E_ADMIN_EMAIL="e2e-admin@local.test"
 export DATABASE_URL="postgresql+asyncpg://postgres:postgres@127.0.0.1:55433/inventory_e2e"
 export ENVIRONMENT=test
+# Lo stack è in HTTP: Chromium accetta comunque i cookie Secure su localhost, WebKit su Linux no, e la
+# sessione non si riprende dopo una ricarica (prova D62 su iPhone).
+export COOKIE_SECURE=false
 export CORS_ORIGINS='["http://localhost:5174"]'
 export OCR_SERVICE_URL="http://127.0.0.1:8008"
 export UPLOAD_DIR="$RUNNER_TEMP/e2e-uploads"
