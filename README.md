@@ -1,11 +1,11 @@
 # Lab Inventory PWA
 
-A local-first Progressive Web App for kitchen/lab inventory and recipe management.
+A Progressive Web App for kitchen/lab inventory, recipes and labels. Data lives on the lab server (FastAPI + PostgreSQL): without the server the app cannot read or save anything.
 
 ## Tech Stack
 
 - **React 18** + **TypeScript** + **Vite**
-- **Dexie.js** (IndexedDB wrapper) for local data
+- **Dexie.js** (IndexedDB wrapper) for the read-only cache and the old local data to migrate
 - **Tailwind CSS** for styling
 - **React Router v6** for navigation
 - **vite-plugin-pwa** for service worker and manifest

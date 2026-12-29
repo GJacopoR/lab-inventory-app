@@ -68,9 +68,11 @@ interface DocumentLineItem {
 
 | Status | Description | Response Body |
 |--------|-------------|---------------|
-| 400 | Invalid file (not an image/PDF, too large, corrupt) | `{ "error": "Invalid file", "message": "..." }` |
-| 422 | Unprocessable entity (valid file but OCR cannot parse) | `{ "error": "Unprocessable", "message": "..." }` |
-| 500 | OCR processing failed (internal error) | `{ "error": "Internal error", "message": "..." }` |
+| 400 | Invalid file (not an image/PDF, too large, corrupt) | `{ "detail": "..." }` |
+| 422 | Unprocessable entity (valid file but OCR cannot parse) | `{ "detail": "..." }` (a list when the request itself is malformed) |
+| 500 | OCR processing failed (internal error) | `{ "detail": "..." }` |
+
+The service is a FastAPI app: the text is always in `detail`. The backend proxy reads it in `_ocr_error_detail` (`backend/app/api/v1/documents.py`), shows it to the user only for 4xx and never for 5xx.
 
 ## Network Errors
 - Backend unreachable: handle gracefully with retry option
